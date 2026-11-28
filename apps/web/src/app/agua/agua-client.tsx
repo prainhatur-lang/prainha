@@ -457,6 +457,28 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
             comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.
           </div>
         )}
+        {(() => {
+          // Regra do dono (28/11/2026): sempre uma válvula aberta e uma fechada.
+          // Só fala com leitura nova das duas; sem isso, fica calado.
+          if (!tuya || tuyaVelha) return null;
+          const v1 = tuya.valvulas.find((v) => v.id === 1);
+          const v2 = tuya.valvulas.find((v) => v.id === 2);
+          if (!v1 || !v2 || v1.erro || v2.erro || v1.online === false || v2.online === false) return null;
+          if (v1.comando == null || v2.comando == null) return null;
+          if (v1.comando !== v2.comando) {
+            return (
+              <div className="mt-1 text-xs text-slate-500">
+                Válvulas como devem ficar: uma ligada e a outra desligada.
+              </div>
+            );
+          }
+          return (
+            <div className="mt-1 text-xs font-semibold text-red-600">
+              Atenção: as duas válvulas estão {v1.comando ? 'ligadas' : 'desligadas'}. Tem que ficar sempre uma aberta e
+              uma fechada — confira no local.
+            </div>
+          );
+        })()}
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-4">
