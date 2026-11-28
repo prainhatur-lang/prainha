@@ -34227,9 +34227,11 @@ async function initAgua() {
 //   /api/retro?a=parar     interrompe e volta pra FILTRAR
 //   /api/tudo              volta pra FILTRAR
 //
-// Posição normal FILTRAR: TODOS os relés desligados — o 5 e o 6 FECHAM as
-// válvulas A e B (a placa responde 'R5 - fecha A', 'R6 - fecha B' e chama o
-// repouso de 'Parada (filtrando)'; conferido na placa em 28/11/2026).
+// Posição normal FILTRAR: quem diz é a PLACA, no nome de cada relé. O firmware
+// v4 responde 'R5 - abre A (fio 614) - normal: LIGADO' (filtrar = 5 e 6
+// ligados); o v3 respondia 'R5 - fecha A', sem a marca, e filtrava com tudo
+// desligado. Relé cujo nome traz 'normal: LIGADO' fica ligado na posição de
+// filtrar; os outros, desligados. Sem nomes, vale o do documento (5 e 6).
 // O relé 4 põe a bomba 4 em MODO RETROLAVAGEM (pula as boias da superior e
 // corta a dosadora) — por isso a retrolavagem pelo sistema fica travada até
 // alguém marcar que as válvulas dos filtros estão instaladas.
@@ -34238,7 +34240,12 @@ async function initAgua() {
 // ============================================================================
 const AGUA_FILIAL_BAR = '7c5c66ce-cceb-4e89-9c6d-d0785255c4f9';
 const AGUA_PLACA_PADRAO = 'http://prainha-agua.local';
-const AGUA_FILTRAR = [0, 0, 0, 0, 0, 0];
+const AGUA_FILTRAR = [0, 0, 0, 0, 1, 1];
+function aguaPosicaoFiltrar(e) {
+  const n = e && Array.isArray(e.nomes) ? e.nomes : [];
+  if (n.length < 6) return AGUA_FILTRAR;
+  return n.slice(0, 6).map((v) => (/normal:\s*ligado/i.test(String(v)) ? 1 : 0));
+}
 const AGUA_ACOES = {
   retrolavar: '/api/retro?a=iniciar',
   retro_teste: '/api/retro?a=teste',
@@ -34279,7 +34286,7 @@ function aguaPlacaNormaliza(j) {
   const txt = (v, n = 120) => (v === null || v === undefined ? '' : String(v).slice(0, n));
   return {
     reles: j.reles.slice(0, 6).map((v) => (v === 1 || v === true || v === '1' ? 1 : 0)),
-    nomes: Array.isArray(j.nomes) ? j.nomes.slice(0, 6).map((v) => txt(v, 40)) : [],
+    nomes: Array.isArray(j.nomes) ? j.nomes.slice(0, 6).map((v) => txt(v, 80)) : [],
     rssi: Number.isFinite(Number(j.rssi)) ? Number(j.rssi) : null,
     ip: txt(j.ip, 40), hora: txt(j.hora, 20),
     chip: j.chip === false ? false : (j.chip === true ? true : null),
@@ -34369,13 +34376,14 @@ async function aguaPlacaAvaliar() {
     await aguaAbrir('placa_chip', 'critico', 'Falha no acionamento dos relés dos filtros',
       'A placa de controle avisou que não consegue acionar os relés. As válvulas dos filtros e a bomba 4 em retrolavagem podem não obedecer. Chame a manutenção do quadro.');
   } else await aguaFechar('placa_chip');
-  const normal = e.reles.every((v, i) => v === AGUA_FILTRAR[i]);
+  const posicao = aguaPosicaoFiltrar(e);
+  const normal = e.reles.every((v, i) => v === posicao[i]);
   if (e.ciclo.ativo || normal) { aguaPlaca.foraDesde = 0; await aguaFechar('filtros_fora_posicao'); }
   else {
     if (!aguaPlaca.foraDesde) aguaPlaca.foraDesde = Date.now();
     if (Date.now() - aguaPlaca.foraDesde > 120000) {
       await aguaAbrir('filtros_fora_posicao', 'aviso', 'Filtros fora da posição normal',
-        'Não há retrolavagem em andamento e os relés não estão na posição de filtrar (todos desligados). Use "Voltar a filtrar" na tela da água.');
+        'Não há retrolavagem em andamento e os relés não estão na posição de filtrar. Use "Voltar a filtrar" na tela da água.');
     }
   }
 }
@@ -34814,7 +34822,9 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
  function hora(s){if(!s)return '—';var d=new Date(s);return d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}
  function telaEntrar(){APP.innerHTML='<div class="card entrar"><h1>Água do Prainha</h1><div class="sub">Entre como gerente para ver as caixas e as bombas.</div><a href="/gerente">Entrar como gerente</a><div class="peq" style="margin-top:14px">Depois de entrar, volte para esta tela.</div></div>'}
  function valv(v){return v==null?'—':(v?'aberta':'fechada')}
- var RELES=['Lavar filtro 1 (válvulas C1 e D1)','Lavar filtro 2 (válvulas C2 e D2)','Descarte do enxágue (válvula E)','Bomba 4 em modo retrolavagem','Fecha a entrada do filtro 1 (válvula A)','Fecha a saída pra caixa superior (válvula B)'];
+ var RELES=['Lavar filtro 1 (válvulas C1 e D1)','Lavar filtro 2 (válvulas C2 e D2)','Descarte do enxágue (válvula E)','Bomba 4 em modo retrolavagem','Entrada do filtro 1 (válvula A)','Saída pra caixa superior (válvula B)'];
+ function posFiltrar(pe){var n=pe.nomes||[],r=[],i;if(n.length<6)return '000011';for(i=0;i<6;i++)r.push(String(n[i]).toUpperCase().indexOf('NORMAL: LIGADO')>=0?'1':'0');return r.join('')}
+ function nomeRele(pe,i){var n=(pe.nomes||[])[i];if(!n)return RELES[i];n=String(n);var k=n.indexOf(' - ');return k>=0&&k<4?n.substring(k+3):n}
  var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',config:'Configuração'};
  var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
@@ -34824,13 +34834,13 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   if(!pe){
    h+='<div style="font-size:14px"><b class="'+(pl.respondeu?'critico':'fraco')+'">'+(pl.respondeu?'A placa dos filtros parou de responder.':'A placa dos filtros ainda não respondeu.')+'</b> Endereço: <code>'+esc(pl.url)+'</code>'+(pl.vistaEm?' · última resposta '+hora(pl.vistaEm):'')+(pl.erro?'<div class="peq">'+esc(pl.erro)+'</div>':'')+'</div>';
   }else{
-   var ci=pe.ciclo||{},normal=pe.reles.join('')==='000000';
+   var ci=pe.ciclo||{},normal=pe.reles.join('')===posFiltrar(pe);
    if(roda){var pc=ci.total?Math.round(100*Math.max(0,ci.passo-1)/ci.total):0;
     h+='<div class="geral aviso">'+(ci.teste?'Teste rápido':'Retrolavagem')+' em andamento</div><div style="font-size:14px;margin-top:4px">Passo '+ci.passo+' de '+ci.total+': <b>'+esc(ci.nome)+'</b> · faltam '+tempo(ci.resta)+' neste passo</div><div class="barra"><i style="width:'+pc+'%"></i></div>'}
    else h+='<div class="geral '+(normal?'ok':'aviso')+'">'+(normal?'Filtrando (posição normal)':'Fora da posição normal de filtrar')+'</div>';
    if(pe.chip===false)h+='<div style="margin-top:6px;font-size:14px"><b class="critico">Falha no acionamento dos relés.</b> A placa avisou que não consegue comandar as válvulas.</div>';
    h+='<div class="reles">';
-   RELES.forEach(function(n,i){var on=pe.reles[i]===1;h+='<div class="rele'+(on?' on':'')+'"><b>R'+(i+1)+'</b> · '+n+'<span>'+(on?'ligado':'desligado')+'</span></div>'});
+   RELES.forEach(function(n0,i){var on=pe.reles[i]===1,n=esc(nomeRele(pe,i));h+='<div class="rele'+(on?' on':'')+'"><b>R'+(i+1)+'</b> · '+n+'<span>'+(on?'ligado':'desligado')+'</span></div>'});
    h+='</div><div class="peq" style="margin-top:8px">Última retrolavagem (pela placa): '+esc(pe.ultima||'—')+' · Agenda: '+esc(pe.agenda||'—')+' · Wi-Fi '+(pe.rssi==null?'—':pe.rssi+' dBm')+' · relógio da placa '+esc(pe.hora||'—')+' · '+esc(pe.ip||pl.url)+'</div>';
   }
   h+='<div class="acoes"><button type="button" data-acao="retrolavar"'+(!pe||roda||!fi.instalados?' disabled':'')+'>Iniciar retrolavagem (9 min)</button>';
@@ -34901,7 +34911,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
    ['Válvulas V1 e V2 (pelo menos uma aberta)',!l||(l.v1Aberta==null&&l.v2Aberta==null)?null:!!(l.v1Aberta||l.v2Aberta)],
    ['Bombas sem falha',d.bombas.every(function(b){return !b.falha})],['Todas as bombas em automático e liberadas',d.bombas.every(function(b){return b.modo==='auto'&&b.liberada})]];
   if(pl.url){chk.push(['Placa dos filtros respondendo',pl.respondeu?!!pe:null]);
-   chk.push(['Filtros na posição normal (ou em retrolavagem)',pe?(pe.ciclo.ativo||pe.reles.join('')==='000000'):null]);
+   chk.push(['Filtros na posição normal (ou em retrolavagem)',pe?(pe.ciclo.ativo||pe.reles.join('')===posFiltrar(pe)):null]);
    chk.push(['Acionamento dos relés dos filtros',pe&&pe.chip!=null?pe.chip:null])}
   chk.forEach(function(k){h+='<div class="chk"><b class="'+(k[1]==null?'fraco':(k[1]?'ok':'critico'))+'">'+(k[1]==null?'Sem leitura':(k[1]?'OK':'Problema'))+'</b>'+k[0]+'</div>'});
   h+='<div class="peq" style="margin-top:8px">Última leitura: '+(l?hora(l.criadoEm):'nenhuma ainda')+'</div></div>';

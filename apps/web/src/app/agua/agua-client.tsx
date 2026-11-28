@@ -38,11 +38,20 @@ const RELES = [
   'R2 · Lavar filtro 2 (C2 e D2)',
   'R3 · Descarte do enxágue (E)',
   'R4 · Bomba 4 em retrolavagem',
-  'R5 · Fecha a entrada do filtro 1 (A)',
-  'R6 · Fecha a saída pra caixa superior (B)',
+  'R5 · Entrada do filtro 1 (A)',
+  'R6 · Saída pra caixa superior (B)',
 ];
-/** Posição normal (filtrando): todos os relés desligados — R5 e R6 FECHAM A e B (conferido na placa, 28/11/2026). */
-const FILTRANDO = [0, 0, 0, 0, 0, 0];
+/**
+ * Posição normal (filtrando): quem diz é a placa, no nome de cada relé — o
+ * firmware v4 manda 'R5 - abre A (fio 614) - normal: LIGADO'. Relé com essa
+ * marca fica ligado ao filtrar; os outros, desligados (o v3 não marcava nenhum
+ * e filtrava com tudo desligado). Sem nomes, vale R5 e R6 ligados.
+ */
+const FILTRANDO = [0, 0, 0, 0, 1, 1];
+function posicaoFiltrar(nomes?: string[]): number[] {
+  if (!nomes || nomes.length < 6) return FILTRANDO;
+  return nomes.slice(0, 6).map((n) => (/normal:\s*ligado/i.test(n) ? 1 : 0));
+}
 const PEDIDOS: Record<string, string> = {
   retrolavar: 'Iniciar retrolavagem',
   retro_parar: 'Parar retrolavagem',
@@ -83,7 +92,7 @@ function CartaoFiltros({
   const idadeMin = agora ? (agora - new Date(placa.atualizadoEm).getTime()) / 60_000 : null;
   const velha = idadeMin != null && idadeMin > 5;
   const ciclo = e?.ciclo;
-  const foraDaPosicao = !!e && !ciclo?.ativo && e.reles.some((v, i) => (v ? 1 : 0) !== FILTRANDO[i]);
+  const foraDaPosicao = !!e && !ciclo?.ativo && e.reles.some((v, i) => (v ? 1 : 0) !== posicaoFiltrar(e.nomes)[i]);
 
   let tom: Tom = 'ok';
   let titulo = 'Filtrando';
@@ -103,7 +112,7 @@ function CartaoFiltros({
   } else if (foraDaPosicao) {
     tom = 'aviso';
     titulo = 'Fora da posição de filtrar';
-    detalhe = 'Os relés não estão na posição normal (todos desligados).';
+    detalhe = 'Os relés não estão na posição normal de filtrar.';
   }
 
   async function pedir(tipo: string) {
@@ -149,9 +158,9 @@ function CartaoFiltros({
       {e && (
         <>
           <div className="mt-3 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-            {RELES.map((nome, i) => (
+            {RELES.map((padrao, i) => e.nomes?.[i] || padrao).map((nome, i) => (
               <div
-                key={nome}
+                key={i}
                 className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-sm ${
                   e.reles[i] ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-200 text-slate-500'
                 }`}

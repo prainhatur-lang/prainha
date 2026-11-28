@@ -85,7 +85,7 @@ const Placa = z.object({
   estado: z
     .object({
       reles: z.array(z.coerce.number().int().min(0).max(1)).length(6),
-      nomes: z.array(z.string().max(40)).max(6).default([]),
+      nomes: z.array(z.string().max(80)).max(6).default([]),
       rssi: z.coerce.number().nullable().optional(),
       ip: z.string().max(40).optional(),
       hora: z.string().max(20).optional(),
