@@ -29,6 +29,8 @@ function estadoBomba(b: AguaBomba, amp: number | null, correnteZero: number): [T
   if (b.falha) return ['critico', 'Desarmada'];
   if ((amp ?? 0) > correnteZero) return ['ok', 'Ligada'];
   if (!b.liberada) return ['aviso', 'Bloqueada'];
+  // sem medição de corrente não dá pra dizer que está parada
+  if (amp == null) return ['fraco', 'Sem leitura'];
   return ['fraco', 'Parada'];
 }
 

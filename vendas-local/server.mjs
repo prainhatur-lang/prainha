@@ -34213,6 +34213,13 @@ async function initAgua() {
     ('max_tentativas', 3, 'Tentativas seguidas antes de travar a bomba'),
     ('reaviso_min', 30, 'Minutos para o aviso em tela cheia voltar depois de confirmado')
     ON CONFLICT (chave) DO NOTHING`;
+  // medidor (ADAM, lido pela placa dos filtros): a sonda dá metros de água; o
+  // percentual da caixa sai da altura de água com ela cheia. 0 = não informada.
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('altura_terrea', 0, 'Altura de água com a caixa térrea cheia, em metros (0 = ainda não informada)'),
+    ('altura_intermediaria', 0, 'Altura de água com a caixa intermediária cheia, em metros (0 = ainda não informada)'),
+    ('altura_superior', 0, 'Altura de água com a caixa superior cheia, em metros (0 = ainda não informada)')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`CREATE TABLE IF NOT EXISTS agua_alarmes (id bigserial PRIMARY KEY, codigo text NOT NULL,
     gravidade text NOT NULL, titulo text NOT NULL, detalhe text, bomba_id smallint,
     aberto_em timestamptz NOT NULL DEFAULT now(), visto_em timestamptz, visto_por text,
@@ -34318,6 +34325,15 @@ function aguaPlacaNormaliza(j) {
     ip: txt(j.ip, 40), hora: txt(j.hora, 20),
     chip: j.chip === false ? false : (j.chip === true ? true : null),
     ultima: txt(j.ultima), agenda: txt(j.agenda, 60),
+    // medidor ADAM (firmware v4 em diante): 6 canais 4-20 mA lidos pela placa
+    adam: j.adam && typeof j.adam === 'object' && Array.isArray(j.adam.canais) ? {
+      ok: j.adam.ok === true,
+      canais: j.adam.canais.slice(0, 6).map((k) => ({ nome: txt(k && k.nome, 40),
+        ma: Number.isFinite(Number(k && k.ma)) ? Number(k.ma) : null,
+        valor: Number.isFinite(Number(k && k.valor)) ? Number(k.valor) : null,
+        un: txt(k && k.un, 8), estado: txt(k && k.estado, 30) })),
+    } : null,
+    versao: txt(j.versao, 12),
     ciclo: { ativo: c.ativo === true, teste: c.teste === true, passo: int(c.passo), total: int(c.total, 10) || 10,
       nome: txt(c.nome, 80), resta: Math.max(0, int(c.resta)) },
   };
@@ -34337,11 +34353,36 @@ async function aguaPlacaLer(caminho) {
       cfgSet('agua_placa_vista_em', String(aguaPlaca.lidoEm)).catch(() => {});
     }
     aguaPlacaAcompanha(e).catch((x) => console.error('[agua] retrolavagem:', x && x.message));
+    aguaAdamGrava(e).catch((x) => console.error('[agua] medidor:', x && x.message));
     return e;
   } catch (x) {
     aguaPlaca.erro = String((x && x.message) || x).slice(0, 160);
     throw x;
   }
+}
+// Medidor ADAM: uma leitura por minuto vai pra agua_leituras (mesma tabela que
+// a rota /api/agua/leitura grava), e daí seguem os alarmes e a cópia pra nuvem.
+// Canais 0-2 = sondas de nível (m de água) → % pela altura cadastrada da caixa;
+// canais 3-5 = pressões (bar). Só entra canal com sinal ('ok'); caixa sem
+// altura cadastrada não grava percentual. Nada válido = não grava nada.
+let aguaAdamGravadoEm = 0;
+async function aguaAdamGrava(e) {
+  const a = e && e.adam;
+  if (!aguaPronta || !a || !a.ok || Date.now() - aguaAdamGravadoEm < 55000) return;
+  const c = await aguaCfg();
+  const canal = (i, un) => { const k = a.canais[i]; return k && k.estado === 'ok' && k.un === un && k.valor !== null ? k.valor : null; };
+  const pct = (i, chave) => {
+    const m = canal(i, 'm'), alt = Number(c[chave]);
+    if (m === null || !(alt > 0)) return null;
+    return Math.max(-5, Math.min(150, Math.round(m / alt * 1000) / 10));
+  };
+  const l = { nt: pct(0, 'altura_terrea'), ni: pct(1, 'altura_intermediaria'), ns: pct(2, 'altura_superior'),
+    p1: canal(3, 'bar'), p2: canal(4, 'bar'), p3: canal(5, 'bar') };
+  if (Object.values(l).every((v) => v === null)) return;
+  aguaAdamGravadoEm = Date.now();
+  await sql`INSERT INTO agua_leituras (nivel_terrea, nivel_intermediaria, nivel_superior, pressao_1, pressao_2, pressao_3)
+    VALUES (${l.nt}, ${l.ni}, ${l.ns}, ${l.p1}, ${l.p2}, ${l.p3})`;
+  aguaAvaliar().catch(() => {});
 }
 // Histórico das retrolavagens, pelo que a placa conta: ciclo começou → abre a
 // linha; ciclo acabou → fecha dizendo se foi até o último passo.
@@ -34489,6 +34530,16 @@ async function apiAguaConfig(b, quem) {
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
       VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'válvulas dos filtros instaladas: ' + (v ? 'sim' : 'não')}, true)`;
   }
+  // altura de água de cada caixa cheia (m) — é dela que sai o percentual
+  for (const [k, nome] of [['altura_terrea', 'térrea'], ['altura_intermediaria', 'intermediária'], ['altura_superior', 'superior']]) {
+    if (!tem(k)) continue;
+    const v = String(b[k] ?? '').trim() === '' ? 0 : aguaNum(b[k], 0, 20);
+    if (v === null) return { ok: false, erro: 'Altura da caixa ' + nome + ': informe em metros, de 0 a 20 (ex.: 1,80).' };
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES (${k}, ${v}, ${'Altura de água com a caixa ' + nome + ' cheia, em metros'})
+      ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+      VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'altura da caixa ' + nome + ' cheia: ' + (v ? String(v).replace('.', ',') + ' m' : 'não informada')}, true)`;
+  }
   return { ok: true };
 }
 
@@ -34536,7 +34587,7 @@ async function aguaAvaliar() {
   const b4 = bombas.find((b) => b.id === 4);
   const cont = (await sql`SELECT count(*)::int AS total,
       count(*) FILTER (WHERE nivel_superior < ${cfg('superior_liga', 50) - 5}
-        AND coalesce(corrente_4, 0) < ${cfg('corrente_zero', 0.3)}
+        AND corrente_4 IS NOT NULL AND corrente_4 < ${cfg('corrente_zero', 0.3)}
         AND nivel_terrea > ${cfg('terrea_minimo', 15)})::int AS ruins
     FROM agua_leituras
     WHERE criado_em > now() - (${Math.round(cfg('minutos_boia', 5))}::int * interval '1 minute')`)[0];
@@ -34897,6 +34948,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   var b=ev.target&&ev.target.closest?ev.target.closest('[data-acao]'):null;if(!b||b.disabled)return;
   var a=b.getAttribute('data-acao');
   if(a==='salvar-url'){var i=document.getElementById('placa-url');mandar('/api/agua/config',{placa_url:i?i.value:''},'Endereço da placa salvo.');return}
+  if(a==='salvar-alturas'){var o={};['altura_terrea','altura_intermediaria','altura_superior'].forEach(function(k){var i=document.getElementById(k);if(i)o[k]=i.value});mandar('/api/agua/config',o,'Altura das caixas salva.');return}
   if(a==='retrolavar'&&!confirm('Iniciar a retrolavagem dos filtros agora? Dura 9 minutos; a bomba 4 roda 8 min 20 s sem as boias da caixa superior e a dosadora fica cortada.'))return;
   if(a==='retro_teste'&&!confirm('Rodar o teste rápido (43 segundos)? Os relés vão estalar na sequência da retrolavagem, inclusive o da bomba 4 em modo retrolavagem.'))return;
   if(a==='retro_parar'&&!confirm('Parar a retrolavagem e voltar a filtrar?'))return;
@@ -34917,19 +34969,31 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   // a placa dos filtros chegou antes do módulo de medição: sem leitura, mas ela já fala
   if(!l&&d.alarmes.length){tom=crit?'critico':'aviso';tit=crit?'Atenção: há problema no sistema':'Avisos'}
   else if(!l&&pl.respondeu){tom='ok';tit='Placa dos filtros ligada — medição ainda não instalada'}
+  var ad=pe&&pe.adam&&pe.adam.ok?pe.adam:null;
+  if(!l&&ad&&!d.alarmes.length)tit='Placa dos filtros e medidor ligados';
   var idade=l?(new Date(d.agora).getTime()-new Date(l.criadoEm).getTime())/60000:null;
   var h='<div class="topo"><div><h1>Água do Prainha</h1><div class="sub">Caixas, bombas dos poços e de recalque. Lido do servidor da loja — funciona sem internet.</div></div><a href="/gerente">Painel do gerente</a></div>';
   h+='<div class="card b-'+tom+'"><div class="geral '+tom+'">'+tit+'</div>';
-  if(!l&&pl.respondeu)h+='<div class="sub" style="font-size:14px;margin-top:6px">A placa de controle dos filtros já responde na rede da loja. Os níveis das caixas, as pressões e a corrente das bombas ainda não têm leitura: o módulo de medição não foi instalado. Avisos de nível e de bomba só começam quando ele chegar.</div>';
+  if(!l&&ad)h+='<div class="sub" style="font-size:14px;margin-top:6px">O medidor (ADAM) já conversa com a placa. O que cada sonda lê aparece embaixo de cada caixa. O percentual e os avisos de nível começam quando houver sonda com sinal e a altura da caixa cheia estiver informada (no fim do cartão das caixas). A corrente das bombas ainda não tem leitura.</div>';
+  else if(!l&&pl.respondeu)h+='<div class="sub" style="font-size:14px;margin-top:6px">A placa de controle dos filtros já responde na rede da loja. Os níveis das caixas, as pressões e a corrente das bombas ainda não têm leitura: o módulo de medição não foi instalado. Avisos de nível e de bomba só começam quando ele chegar.</div>';
   else if(!l)h+='<div class="sub" style="font-size:14px;margin-top:6px">Nenhuma leitura chegou ainda. Os níveis, as pressões e a corrente das bombas aparecem aqui quando a placa do quadro estiver ligada na rede da loja. Até lá nenhum aviso é disparado.</div>';
   d.alarmes.forEach(function(a){h+='<div style="margin-top:8px;font-size:14px"><b class="'+(a.gravidade==='critico'?'critico':'aviso')+'">'+esc(a.titulo)+'.</b> '+esc(a.detalhe)+'</div>'});
   h+='</div><div class="card"><h2>Caixas</h2><div class="caixas">';
+  var IDX={nivelTerrea:0,nivelIntermediaria:1,nivelSuperior:2},ALT={nivelTerrea:'altura_terrea',nivelIntermediaria:'altura_intermediaria',nivelSuperior:'altura_superior'};
+  function n2(v){return v==null?'—':Number(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
+  function sonda(k){if(!ad)return '';var q=ad.canais[IDX[k]];if(!q)return '';
+   if(q.estado!=='ok')return '<div class="peq">Sonda: '+esc(q.estado||'sem sinal')+' ('+n2(q.ma)+' mA)</div>';
+   return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
-   h+='<div><b>'+k[1]+'</b><div class="tanque"><div class="agua" style="height:'+alt+'%"></div><div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div class="peq">'+k[3]+'</div></div>'});
-  h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(l&&l.v1Aberta)+' · V2 irrigação '+valv(l&&l.v2Aberta)+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div></div>';
-  h+='<div class="card"><h2>Bombas</h2><div class="bombas">';
+   h+='<div><b>'+k[1]+'</b><div class="tanque"><div class="agua" style="height:'+alt+'%"></div><div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div class="peq">'+k[3]+'</div>'+sonda(k[0])+'</div>'});
+  h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(l&&l.v1Aberta)+' · V2 irrigação '+valv(l&&l.v2Aberta)+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+  if(pe&&pe.adam){h+='<div class="peq" style="margin-top:6px">Medidor (ADAM): '+(ad?'conversando com a placa':'sem comunicação com a placa')+(pe.versao?' · programa da placa '+esc(pe.versao):'')+'</div>';
+   h+='<div style="margin-top:10px;font-size:14px">Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
+   [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
+   h+='<button type="button" class="btn2 sec" data-acao="salvar-alturas">Salvar</button></div><div class="peq">Meça do ponto onde a sonda encosta no fundo até o nível da água com a caixa cheia. Em branco, a caixa não mostra percentual nem dispara aviso de nível.</div></div>'}
+  h+='</div><div class="card"><h2>Bombas</h2><div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
-   if(!l){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(!b.liberada){t='aviso';r='Bloqueada'}
+   if(!l){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
    h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="'+t+'" style="font-weight:600;font-size:14px">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div><button type="button" disabled title="Ligar em manual só é possível na chave do quadro" style="margin-top:8px;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#f1f5f9;color:#94a3b8;font-size:13px;cursor:not-allowed">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
   h+='</div></div>';
   if(pl.url)h+=cartaoFiltros(d);
@@ -34946,8 +35010,12 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   h+='<div class="card"><h2>Cópia na nuvem</h2><div class="sub" style="font-size:14px">'+(!nv.ligada?'Este servidor não está ligado ao Concilia online.':(!l&&!pl.respondeu?'Começa a enviar quando chegar a primeira leitura.':('Último envio: '+hora(nv.ultimoEnvio)+(nv.pendentes?' · <b class="aviso">'+nv.pendentes+' leitura(s) esperando a internet voltar</b>':' · tudo enviado'))))+'</div>';
   h+='<div class="peq" style="margin-top:10px">Para a placa do quadro gravar a leitura (rede interna): POST <code>'+esc(location.origin)+'/api/agua/leitura</code> com a senha <code>'+esc(d.placa&&d.placa.token)+'</code> no cabeçalho <code>x-agua-token</code>.</div></div>';
   var cu=document.getElementById('placa-url'),foco=!!cu&&document.activeElement===cu,dig=foco?cu.value:null;
+  // altura das caixas: o que está sendo digitado não some no redesenho
+  var ALTS=['altura_terrea','altura_intermediaria','altura_superior'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
+   av=af?ALTS.map(function(k){var i=document.getElementById(k);return i?i.value:null}):null;
   APP.innerHTML=h;
   if(foco){cu=document.getElementById('placa-url');if(cu){cu.value=dig;cu.focus()}}
+  if(af){ALTS.forEach(function(k,n){var i=document.getElementById(k);if(i&&av[n]!=null)i.value=av[n]});var fi=document.getElementById(af);if(fi)fi.focus()}
   // durante a retrolavagem acompanha passo a passo
   if(RAPIDO){clearTimeout(RAPIDO);RAPIDO=null}
   if(pe&&pe.ciclo&&pe.ciclo.ativo)RAPIDO=setTimeout(carregar,3000);
