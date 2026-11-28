@@ -356,6 +356,29 @@ export async function POST(request: Request) {
             .insert(schema.aguaPlaca)
             .values({ id: 1, ...campos })
             .onConflictDoUpdate({ target: schema.aguaPlaca.id, set: campos });
+          // Histórico por bomba (uma linha por leitura nova): é dele que saem
+          // os limites de corrente e tensão. Só o que a Tuya respondeu de fato.
+          try {
+            const n = (v: number | null) => (v == null ? null : String(v));
+            const hist = lido.bombas
+              .filter((b) => !b.erro && b.online != null)
+              .map((b) => ({
+                lidoEm: campos.tuyaLidoEm,
+                bomba: b.id,
+                online: b.online,
+                ligado: b.ligado,
+                tensaoV: n(b.tensaoV),
+                correnteA: n(b.correnteA),
+                potenciaW: n(b.potenciaW),
+                energiaKwh: n(b.energiaKwh),
+                temperaturaC: n(b.temperaturaC),
+                falha: b.falha,
+                fugaMa: n(b.fugaMa),
+              }));
+            if (hist.length) await db.insert(schema.aguaTuyaLeituras).values(hist).onConflictDoNothing();
+          } catch (err) {
+            console.error('[agua] histórico da Tuya falhou', err instanceof Error ? err.message : err);
+          }
         }
       }
     } catch (err) {

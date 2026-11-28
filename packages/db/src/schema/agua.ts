@@ -139,3 +139,28 @@ export const aguaPlaca = pgTable('agua_placa', {
   tuya: jsonb('tuya'),
   tuyaLidoEm: timestamp('tuya_lido_em', { withTimezone: true }),
 });
+
+/**
+ * Histórico dos disjuntores das bombas (Tuya): uma linha por bomba a cada
+ * leitura nova da nuvem (~1 por minuto). Serve pra tirar os limites de
+ * corrente/tensão com número real. Só existe na nuvem: a Tuya só responde aqui.
+ */
+export const aguaTuyaLeituras = pgTable(
+  'agua_tuya_leituras',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    lidoEm: timestamp('lido_em', { withTimezone: true }).notNull(),
+    /** 1 a 3 = poços 1 a 3; 4 = bomba de recalque (dono 28/11/2026). */
+    bomba: smallint('bomba').notNull(),
+    online: boolean('online'),
+    ligado: boolean('ligado'),
+    tensaoV: numeric('tensao_v', { precision: 6, scale: 1 }),
+    correnteA: numeric('corrente_a', { precision: 7, scale: 3 }),
+    potenciaW: numeric('potencia_w', { precision: 8, scale: 1 }),
+    energiaKwh: numeric('energia_kwh', { precision: 12, scale: 2 }),
+    temperaturaC: numeric('temperatura_c', { precision: 5, scale: 1 }),
+    falha: bigint('falha', { mode: 'number' }),
+    fugaMa: numeric('fuga_ma', { precision: 7, scale: 1 }),
+  },
+  (t) => [uniqueIndex('agua_tuya_leituras_bomba_lido').on(t.bomba, t.lidoEm)],
+);
