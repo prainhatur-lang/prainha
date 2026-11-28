@@ -34167,6 +34167,11 @@ async function initAgua() {
   await sql`INSERT INTO agua_bombas (id, nome, fases) VALUES
     (1, 'Poço 1', 'R-S'), (2, 'Poço 2', 'S-T'), (3, 'Poço 3', 'T-R'), (4, 'Bomba 4', 'a definir')
     ON CONFLICT (id) DO NOTHING`;
+  // disjuntores inteligentes (Tuya) das bombas do Prainha Bar: só preenche o
+  // que está em branco, nunca troca um ID já cadastrado
+  if (FILIAL_ID === '7c5c66ce-cceb-4e89-9c6d-d0785255c4f9') {
+    for (const [bid, dev] of AGUA_TUYA_BOMBAS) await sql`UPDATE agua_bombas SET tuya_device_id=${dev} WHERE id=${bid} AND tuya_device_id IS NULL`;
+  }
   await sql`CREATE TABLE IF NOT EXISTS agua_leituras (id bigserial PRIMARY KEY,
     criado_em timestamptz NOT NULL DEFAULT now(),
     nivel_terrea numeric(5,1), nivel_intermediaria numeric(5,1), nivel_superior numeric(5,1),
@@ -34681,6 +34686,7 @@ async function apiAguaEstado() {
     alarmes: alarmes.map((a) => ({ id: Number(a.id), codigo: a.codigo, gravidade: a.gravidade, titulo: a.titulo,
       detalhe: a.detalhe, abertoEm: new Date(a.aberto_em).toISOString(), avisar: !!a.avisar })),
     config,
+    tuya: aguaTuya,
     nuvem: { ligada: !!(FILIAL_ID && PAGAR_MESA_SECRET), ultimoEnvio: (await cfgGet('agua_nuvem_em', '')) || null, pendentes: pend },
     placa: {
       token: await cfgGet('agua_token', ''),
@@ -34716,6 +34722,21 @@ async function apiAguaCiente(b, quem) {
 // abertos. Sem internet não faz nada e não perde nada: o cursor só anda quando
 // a nuvem confirma. Loja que nunca recebeu leitura não manda nada (as outras
 // casas rodam este mesmo servidor e não têm quadro de água).
+// DISJUNTORES E VÁLVULAS INTELIGENTES (Tuya) — SÓ LEITURA. A Tuya só fala pela
+// nuvem, então a loja pede a leitura junto do envio de cada minuto e guarda o
+// retrato que voltou (tensão, corrente, potência, consumo, ligado/desligado).
+// Daqui não sai comando nenhum pra bomba nem pra válvula. Sem internet a tela
+// mostra "sem leitura nova" — o resto da água segue igual.
+const AGUA_TUYA_BOMBAS = [[1, 'eb225bebd89dd2ed60l82v'], [2, 'eb5b4a2dc8c9a67fd0w41e'], [3, 'ebe65483866748b7c946nj'], [4, 'eb49a8fc87e4374778qswp']];
+const AGUA_TUYA_VALVULAS = [[1, 'eb72ec1e67cce8539crw4r'], [2, 'eb2cd9b1b129bb3363vajo']];
+let aguaTuya = null;
+async function aguaTuyaPedido() {
+  const bs = await sql`SELECT id, tuya_device_id FROM agua_bombas WHERE tuya_device_id IS NOT NULL ORDER BY id`;
+  const ok = (v) => /^[a-z0-9]{10,40}$/i.test(String(v || ''));
+  const bombas = bs.filter((b) => ok(b.tuya_device_id)).map((b) => ({ id: Number(b.id), device: String(b.tuya_device_id) }));
+  const valvulas = FILIAL_ID === AGUA_FILIAL_BAR ? AGUA_TUYA_VALVULAS.map(([id, device]) => ({ id, device })) : [];
+  return bombas.length || valvulas.length ? { bombas, valvulas } : null;
+}
 let aguaNuvemRodando = false;
 async function loopAguaNuvem() {
   if (!aguaPronta || aguaNuvemRodando) return;
@@ -34723,7 +34744,9 @@ async function loopAguaNuvem() {
   aguaNuvemRodando = true;
   try {
     // placa dos filtros que já respondeu também conta (ela chegou antes do módulo de medição)
-    if (!(await sql`SELECT 1 FROM agua_leituras LIMIT 1`).length && !aguaPlaca.vistaEm) return;
+    // casa com disjuntor inteligente cadastrado também conversa (pra trazer a leitura deles)
+    const tuyaPedido = await aguaTuyaPedido().catch(() => null);
+    if (!(await sql`SELECT 1 FROM agua_leituras LIMIT 1`).length && !aguaPlaca.vistaEm && !tuyaPedido) return;
     for (let volta = 0; volta < 10; volta++) {
       const ate = Number(await cfgGet('agua_nuvem_ate', '0')) || 0;
       const leituras = await sql`SELECT id, criado_em, nivel_terrea, nivel_intermediaria, nivel_superior,
@@ -34777,6 +34800,8 @@ async function loopAguaNuvem() {
             id_nuvem: Number(x.id_nuvem), executado_em: new Date(x.executado_em).toISOString(),
             resultado: x.resultado, ok: !!x.ok,
           })),
+          // leitura dos disjuntores e válvulas: uma vez por rodada (a conta Tuya tem cota de chamadas)
+          tuya: volta === 0 && tuyaPedido ? tuyaPedido : undefined,
         }),
         signal: AbortSignal.timeout(25000),
       });
@@ -34784,6 +34809,7 @@ async function loopAguaNuvem() {
       if (!r.ok || !d || !d.ok) { console.error('[agua] nuvem recusou:', r.status, d && d.erro); return; }
       if (leituras.length) await cfgSet('agua_nuvem_ate', String(leituras[leituras.length - 1].id));
       await cfgSet('agua_nuvem_em', new Date().toISOString());
+      if (d.tuya && typeof d.tuya === 'object' && d.tuya.lidoEm && Array.isArray(d.tuya.bombas) && Array.isArray(d.tuya.valvulas)) aguaTuya = d.tuya;
       for (const x of feitos) await sql`UPDATE agua_comandos SET nuvem_avisada = true WHERE id = ${x.id}`;
       // pedidos feitos no Concilia online: a nuvem não alcança a placa, então
       // entrega aqui e a loja executa. Só as ações de retrolavagem; o teste
@@ -34960,14 +34986,22 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
    h+='<div><b>'+k[1]+'</b><div class="tanque"><div class="agua" style="height:'+alt+'%"></div><div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div class="peq">'+k[3]+'</div>'+sonda(k[0])+'</div>'});
   h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(l&&l.v1Aberta)+' · V2 irrigação '+valv(l&&l.v2Aberta)+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+  var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
+  function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
+  function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
+  function disj(t){if(!t)return '';if(t.erro)return '<div class="peq">Disjuntor: sem leitura ('+esc(t.erro)+')</div>';
+   if(tuVelha)return '<div class="peq">Disjuntor: sem leitura nova desde '+hora(tu.lidoEm)+'</div>';
+   return '<div class="peq">Disjuntor <b>'+(t.ligado==null?'—':(t.ligado?'ligado':'desligado'))+'</b>'+(t.online===false?' · <b class="critico">fora do ar (sem Wi-Fi)</b>':'')+'</div><div class="peq">'+n1(t.tensaoV)+' V · '+(t.potenciaW==null?'—':Math.round(t.potenciaW).toLocaleString('pt-BR'))+' W · '+n2(t.energiaKwh)+' kWh</div><div class="peq">'+(t.temperaturaC==null?'':Math.round(t.temperaturaC)+' °C · ')+(t.fugaMa==null?'':'fuga '+Math.round(t.fugaMa)+' mA · ')+(t.falha?'<b class="critico">disjuntor acusa falha (código '+esc(t.falha)+')</b>':'sem falha no disjuntor')+'</div>'}
+  if(tu&&tu.valvulas.length)h+='<div class="peq" style="margin-top:6px">Válvulas inteligentes: Válvula 01 '+tuV(1)+' · Válvula 02 '+tuV(2)+'. É o último comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.</div>';
   if(pe&&pe.adam){h+='<div class="peq" style="margin-top:6px">Medidor (ADAM): '+(ad?'conversando com a placa':'sem comunicação com a placa')+(pe.versao?' · programa da placa '+esc(pe.versao):'')+'</div>';
    h+='<div style="margin-top:10px;font-size:14px">Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
    [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
    h+='<button type="button" class="btn2 sec" data-acao="salvar-alturas">Salvar</button></div><div class="peq">Meça do ponto onde a sonda encosta no fundo até o nível da água com a caixa cheia. Em branco, a caixa não mostra percentual nem dispara aviso de nível.</div></div>'}
-  h+='</div><div class="card"><h2>Bombas</h2><div class="bombas">';
+  h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Só leitura: daqui não se liga nem desliga bomba.')+'</div>':'')+'<div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
-   if(!l){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="'+t+'" style="font-weight:600;font-size:14px">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div><button type="button" disabled title="Ligar em manual só é possível na chave do quadro" style="margin-top:8px;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#f1f5f9;color:#94a3b8;font-size:13px;cursor:not-allowed">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
+   var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
+   if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="'+t+'" style="font-weight:600;font-size:14px">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro" style="margin-top:8px;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#f1f5f9;color:#94a3b8;font-size:13px;cursor:not-allowed">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
   h+='</div></div>';
   if(pl.url)h+=cartaoFiltros(d);
   h+='<div class="card"><h2>Checklist do sistema</h2>';

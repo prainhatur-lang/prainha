@@ -143,6 +143,31 @@ export async function listarAparelhosDaConta(deviceIdConhecido: string): Promise
   return tuyaFetch<TuyaAparelhoConta[]>('GET', `/v1.0/users/${info.uid}/devices`, undefined, token);
 }
 
+export interface TuyaAparelhoComStatus {
+  id: string;
+  name?: string;
+  online?: boolean;
+  status?: TuyaStatusItem[];
+}
+
+/**
+ * Vários aparelhos numa chamada só (até 20): devolve se está online e todos os
+ * datapoints de cada um. Uma chamada em vez de duas por aparelho — a água lê 6
+ * aparelhos por minuto e a conta da Tuya tem cota de chamadas.
+ */
+export async function getAparelhosComStatus(ids: string[]): Promise<TuyaAparelhoComStatus[]> {
+  const limpos = ids.filter((i) => /^[a-z0-9]{10,40}$/i.test(i)).slice(0, 20);
+  if (limpos.length === 0) return [];
+  const token = await getAccessToken();
+  const r = await tuyaFetch<{ devices?: TuyaAparelhoComStatus[] }>(
+    'GET',
+    `/v1.0/devices?device_ids=${limpos.join(',')}&page_size=20`,
+    undefined,
+    token,
+  );
+  return r.devices ?? [];
+}
+
 /** Manda um comando de datapoint (ex: { code: 'switch_1', value: true }). */
 export async function sendCommands(
   tuyaDeviceId: string,

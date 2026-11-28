@@ -4,6 +4,7 @@
 
 import { db, schema } from '@concilia/db';
 import { and, asc, desc, eq, inArray, isNull, lt, or } from 'drizzle-orm';
+import type { AguaTuya } from '@/lib/agua-tuya';
 
 export interface AguaLeitura {
   criadoEm: string;
@@ -92,6 +93,8 @@ export interface AguaEstado {
   retrolavagens?: AguaRetrolavagem[];
   /** Pedidos feitos aqui no online (a loja busca e executa). */
   comandos?: AguaComando[];
+  /** Disjuntores das bombas e válvulas na Tuya (só leitura); null = nunca lido. */
+  tuya?: AguaTuya | null;
 }
 
 /** O que o online pode pedir pra placa dos filtros (a loja executa). */
@@ -99,7 +102,7 @@ export const AGUA_TIPOS_PLACA = ['retrolavar', 'retro_parar', 'filtrar'] as cons
 export type AguaTipoPlaca = (typeof AGUA_TIPOS_PLACA)[number];
 
 /** Placa dos filtros, retrolavagens e pedidos. Vazio se a migration da placa não rodou. */
-async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos'>> {
+async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos' | 'tuya'>> {
   try {
     const [placas, retros, comandos] = await Promise.all([
       db.select().from(schema.aguaPlaca).where(eq(schema.aguaPlaca.id, 1)),
@@ -113,7 +116,10 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
     ]);
     const p = placas[0];
     return {
-      placa: p
+      tuya: (p?.tuya as AguaTuya | null | undefined) ?? null,
+      // linha criada só pela leitura da Tuya (a loja nunca mandou a placa) não
+      // vira cartão dos filtros
+      placa: p && (p.estado != null || p.lidoEm != null || p.erro != null)
         ? {
             estado: (p.estado as AguaPlacaEstado | null) ?? null,
             lidoEm: p.lidoEm ? p.lidoEm.toISOString() : null,
@@ -143,7 +149,7 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
     };
   } catch (e) {
     console.error('[agua] placa dos filtros indisponível', e instanceof Error ? e.message : e);
-    return { placa: null, retrolavagens: [], comandos: [] };
+    return { placa: null, retrolavagens: [], comandos: [], tuya: null };
   }
 }
 

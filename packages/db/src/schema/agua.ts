@@ -135,4 +135,7 @@ export const aguaPlaca = pgTable('agua_placa', {
   lidoEm: timestamp('lido_em', { withTimezone: true }),
   erro: text('erro'),
   atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
+  /** Retrato dos disjuntores das bombas e das válvulas na Tuya (só leitura). */
+  tuya: jsonb('tuya'),
+  tuyaLidoEm: timestamp('tuya_lido_em', { withTimezone: true }),
 });

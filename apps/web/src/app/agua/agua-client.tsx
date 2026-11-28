@@ -4,6 +4,39 @@
 
 import { useEffect, useState } from 'react';
 import type { AguaBomba, AguaEstado, AguaPlaca, AguaRetrolavagem, AguaComando } from '@/lib/agua';
+import type { AguaTuyaBomba } from '@/lib/agua-tuya';
+
+/** Leitura dos disjuntores mais velha que isso não vale como "agora". */
+const TUYA_VALE_MIN = 5;
+const dec = (n: number | null | undefined, casas: number) =>
+  n == null ? '—' : n.toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+
+/** O que o disjuntor inteligente da bomba mede (só leitura). */
+function LinhaDisjuntor({ t, velha, quandoLido }: { t: AguaTuyaBomba | null; velha: boolean; quandoLido: string }) {
+  if (!t) return null;
+  if (t.erro) return <div className="mt-1 text-xs text-amber-700">Disjuntor: sem leitura ({t.erro})</div>;
+  if (velha) return <div className="mt-1 text-xs text-amber-700">Disjuntor: sem leitura nova desde {quandoLido}</div>;
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+      <div>
+        Disjuntor{' '}
+        <b className={t.ligado === false ? 'text-amber-700' : 'text-slate-800'}>
+          {t.ligado == null ? '—' : t.ligado ? 'ligado' : 'desligado'}
+        </b>
+        {t.online === false && <b className="text-red-700"> · fora do ar (sem Wi-Fi)</b>}
+      </div>
+      <div>
+        {dec(t.tensaoV, 1)} V · {t.potenciaW == null ? '—' : Math.round(t.potenciaW).toLocaleString('pt-BR')} W ·{' '}
+        {dec(t.energiaKwh, 2)} kWh
+      </div>
+      <div>
+        {t.temperaturaC == null ? '' : `${dec(t.temperaturaC, 0)} °C · `}
+        {t.fugaMa == null ? '' : `fuga ${dec(t.fugaMa, 0)} mA · `}
+        {t.falha ? <b className="text-red-700">disjuntor acusa falha (código {t.falha})</b> : 'sem falha no disjuntor'}
+      </div>
+    </div>
+  );
+}
 
 const INTERVALO_MS = 30_000;
 const FUSO = 'America/Maceio';
@@ -309,6 +342,17 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
   const superiorCritico = config.superior_critico ?? 20;
   const maxTentativas = config.max_tentativas ?? 3;
   const semLeitura = !leitura;
+  // disjuntores das bombas e válvulas (Tuya): só leitura
+  const tuya = estado.tuya ?? null;
+  const tuyaIdadeMin = tuya && agora ? (agora - new Date(tuya.lidoEm).getTime()) / 60_000 : null;
+  const tuyaVelha = tuyaIdadeMin != null && tuyaIdadeMin > TUYA_VALE_MIN;
+  const tuyaValvula = (id: number) => {
+    const v = tuya?.valvulas.find((x) => x.id === id);
+    if (!v) return null;
+    if (v.erro || tuyaVelha) return 'sem leitura';
+    if (v.online === false) return 'fora do ar';
+    return v.comando == null ? '—' : v.comando ? 'comando ligado' : 'comando desligado';
+  };
   const criticos = alarmes.some((a) => a.gravidade === 'critico');
   const idadeMin = leitura && agora ? (agora - new Date(leitura.criadoEm).getTime()) / 60_000 : null;
 
@@ -407,14 +451,37 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
           V1 térrea {valvula(leitura?.v1Aberta)} · V2 irrigação {valvula(leitura?.v2Aberta)} · Pressão nos filtros:{' '}
           {pressao(leitura?.pressao1)} / {pressao(leitura?.pressao2)} / {pressao(leitura?.pressao3)} bar
         </div>
+        {tuya && tuya.valvulas.length > 0 && (
+          <div className="mt-1 text-xs text-slate-500">
+            Válvulas inteligentes: Válvula 01 {tuyaValvula(1) ?? '—'} · Válvula 02 {tuyaValvula(2) ?? '—'}. É o último
+            comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <h2 className="mb-3 text-lg font-semibold text-slate-900">Bombas</h2>
+        {tuya && (
+          <div className="-mt-2 mb-3 text-xs text-slate-500">
+            {tuya.erro
+              ? `Disjuntores inteligentes sem leitura: ${tuya.erro}`
+              : `Tensão, corrente e consumo lidos dos disjuntores inteligentes em ${quando(tuya.lidoEm)}. Só leitura: daqui não se liga nem desliga bomba.`}
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {bombas.map((b) => {
-            const amp = leitura?.correntes[b.id] ?? null;
-            const [tom, rotulo] = semLeitura ? (['fraco', 'Sem leitura'] as [Tom, string]) : estadoBomba(b, amp, correnteZero);
+            // corrente: a do disjuntor inteligente quando a leitura é nova; senão a da cópia da loja
+            const tb = tuya?.bombas.find((x) => x.id === b.id) ?? null;
+            const tbVale = !!tb && !tb.erro && !tuyaVelha && tb.online !== false;
+            const amp = tbVale && tb.correnteA != null ? tb.correnteA : (leitura?.correntes[b.id] ?? null);
+            const [tom, rotulo] =
+              tbVale && tb.correnteA != null
+                ? tb.ligado === false && !b.falha
+                  ? (['aviso', 'Disjuntor desligado'] as [Tom, string])
+                  : estadoBomba(b, amp, correnteZero)
+                : semLeitura
+                  ? (['fraco', 'Sem leitura'] as [Tom, string])
+                  : estadoBomba(b, amp, correnteZero);
             return (
               <div key={b.id} className={`rounded-lg border border-l-4 border-slate-200 p-3 ${TOM[tom].faixa}`}>
                 <div className="flex items-baseline justify-between gap-2">
@@ -430,6 +497,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                   {b.falha ? ` · ${b.falha.replace(/_/g, ' ')}, tentativa ${b.tentativas} de ${maxTentativas}` : ''}
                 </div>
                 {!b.temDisjuntor && <div className="mt-1 text-xs text-amber-700">Disjuntor inteligente ainda não cadastrado</div>}
+                <LinhaDisjuntor t={tb} velha={tuyaVelha} quandoLido={tuya ? quando(tuya.lidoEm) : '—'} />
                 <button
                   type="button"
                   disabled

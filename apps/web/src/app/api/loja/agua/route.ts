@@ -120,6 +120,16 @@ const ComandoFeito = z.object({
   resultado: z.string().max(300).nullable().optional(),
   ok: z.boolean(),
 });
+// Disjuntores das bombas e válvulas (Tuya): a loja diz quais aparelhos quer
+// lidos. Só leitura — aqui não entra nenhum comando.
+const AparelhoTuya = z.object({
+  id: z.coerce.number().int().min(1).max(4),
+  device: z.string().regex(/^[a-z0-9]{10,40}$/i),
+});
+const PedidoTuya = z.object({
+  bombas: z.array(AparelhoTuya).max(4).default([]),
+  valvulas: z.array(AparelhoTuya).max(2).default([]),
+});
 const Body = z.object({
   f: z.string(),
   e: z.coerce.number(),
@@ -131,7 +141,10 @@ const Body = z.object({
   placa: Placa.optional(),
   retrolavagens: z.array(Retrolavagem).max(50).default([]),
   comandos_feitos: z.array(ComandoFeito).max(60).default([]),
+  tuya: PedidoTuya.optional(),
 });
+/** Leitura da Tuya mais nova que isso é reaproveitada (cota de chamadas da conta). */
+const TUYA_REUSO_SEG = 40;
 
 /** Pedidos do online que a loja executa na placa. Relé avulso e teste não passam. */
 const TIPOS_DA_PLACA = ['retrolavar', 'retro_parar', 'filtrar'];
@@ -156,6 +169,7 @@ export async function POST(request: Request) {
   const parsed = Body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ ok: false, erro: 'corpo inválido' }, { status: 400 });
   const { f, e, s, leituras, bombas, config, alarmes, placa, retrolavagens, comandos_feitos } = parsed.data;
+  const pedidoTuya = parsed.data.tuya;
   if (!autoriza(f, e, s)) return NextResponse.json({ ok: false, erro: 'assinatura inválida' }, { status: 403 });
   const soEssa = process.env.AGUA_FILIAL_ID || FILIAL_PRAINHA_BAR;
   if (soEssa.toLowerCase() !== f.toLowerCase()) {
@@ -321,7 +335,34 @@ export async function POST(request: Request) {
       console.error('[agua] placa dos filtros: cópia falhou', err instanceof Error ? err.message : err);
     }
 
-    return NextResponse.json({ ok: true, leituras: linhas.length, comandos });
+    // Disjuntores das bombas e válvulas: a loja não alcança a Tuya (as chaves
+    // ficam aqui), então a nuvem lê e devolve o retrato. Bloco à parte e só
+    // leitura: falha aqui não derruba a cópia nem a fila da placa.
+    let tuya: unknown = undefined;
+    try {
+      if (pedidoTuya && pedidoTuya.bombas.length + pedidoTuya.valvulas.length > 0) {
+        const [atual] = await db
+          .select({ tuya: schema.aguaPlaca.tuya, lidoEm: schema.aguaPlaca.tuyaLidoEm })
+          .from(schema.aguaPlaca)
+          .where(sql`${schema.aguaPlaca.id} = 1`);
+        if (atual?.tuya && atual.lidoEm && Date.now() - atual.lidoEm.getTime() < TUYA_REUSO_SEG * 1000) {
+          tuya = atual.tuya;
+        } else {
+          const { lerTuyaDaAgua } = await import('@/lib/agua-tuya');
+          const lido = await lerTuyaDaAgua(pedidoTuya);
+          tuya = lido;
+          const campos = { tuya: lido, tuyaLidoEm: new Date(lido.lidoEm) };
+          await db
+            .insert(schema.aguaPlaca)
+            .values({ id: 1, ...campos })
+            .onConflictDoUpdate({ target: schema.aguaPlaca.id, set: campos });
+        }
+      }
+    } catch (err) {
+      console.error('[agua] leitura da Tuya falhou', err instanceof Error ? err.message : err);
+    }
+
+    return NextResponse.json({ ok: true, leituras: linhas.length, comandos, tuya });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[agua] cópia da loja falhou', msg);
