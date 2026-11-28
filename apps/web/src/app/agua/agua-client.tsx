@@ -468,13 +468,15 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
           if (v1.comando !== v2.comando) {
             return (
               <div className="mt-1 text-xs text-slate-500">
-                Válvulas como devem ficar: uma ligada e a outra desligada.
+                {/* Dono (28/11/2026): ligada = aberta, desligada = fechada. */}
+                Válvulas como devem ficar: <b>Válvula {v1.comando ? '01' : '02'} aberta</b> (ligada) e Válvula{' '}
+                {v1.comando ? '02' : '01'} fechada (desligada).
               </div>
             );
           }
           return (
             <div className="mt-1 text-xs font-semibold text-red-600">
-              Atenção: as duas válvulas estão {v1.comando ? 'ligadas' : 'desligadas'}. Tem que ficar sempre uma aberta e
+              Atenção: as duas válvulas estão {v1.comando ? 'ligadas (abertas)' : 'desligadas (fechadas)'}. Tem que ficar sempre uma aberta e
               uma fechada — confira no local.
             </div>
           );
