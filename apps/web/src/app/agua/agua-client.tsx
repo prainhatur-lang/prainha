@@ -38,11 +38,11 @@ const RELES = [
   'R2 · Lavar filtro 2 (C2 e D2)',
   'R3 · Descarte do enxágue (E)',
   'R4 · Bomba 4 em retrolavagem',
-  'R5 · Entrada do filtro 1 (A)',
-  'R6 · Saída pra caixa superior (B)',
+  'R5 · Fecha a entrada do filtro 1 (A)',
+  'R6 · Fecha a saída pra caixa superior (B)',
 ];
-/** Posição normal (filtrando): só R5 e R6 ligados. */
-const FILTRANDO = [0, 0, 0, 0, 1, 1];
+/** Posição normal (filtrando): todos os relés desligados — R5 e R6 FECHAM A e B (conferido na placa, 28/11/2026). */
+const FILTRANDO = [0, 0, 0, 0, 0, 0];
 const PEDIDOS: Record<string, string> = {
   retrolavar: 'Iniciar retrolavagem',
   retro_parar: 'Parar retrolavagem',
@@ -103,7 +103,7 @@ function CartaoFiltros({
   } else if (foraDaPosicao) {
     tom = 'aviso';
     titulo = 'Fora da posição de filtrar';
-    detalhe = 'Os relés não estão na posição normal (só R5 e R6 ligados).';
+    detalhe = 'Os relés não estão na posição normal (todos desligados).';
   }
 
   async function pedir(tipo: string) {
