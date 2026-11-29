@@ -353,6 +353,16 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
     if (v.online === false) return 'fora do ar';
     return v.comando == null ? '—' : v.comando ? 'comando ligado' : 'comando desligado';
   };
+  // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026).
+  // Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura nova).
+  const valvulaEstado = (n: 1 | 2): boolean | null => {
+    const doQuadro = leitura ? (n === 1 ? leitura.v1Aberta : leitura.v2Aberta) : null;
+    if (doQuadro != null) return doQuadro;
+    if (!tuya || tuyaIdadeMin == null || tuyaVelha) return null;
+    const v = tuya.valvulas.find((x) => x.id === n);
+    if (!v || v.erro || v.online === false || v.comando == null) return null;
+    return !!v.comando;
+  };
   const criticos = alarmes.some((a) => a.gravidade === 'critico');
   const idadeMin = leitura && agora ? (agora - new Date(leitura.criadoEm).getTime()) / 60_000 : null;
 
@@ -381,9 +391,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
     ],
     [
       'Válvulas V1 e V2 (pelo menos uma aberta)',
-      semLeitura || (leitura.v1Aberta == null && leitura.v2Aberta == null)
-        ? null
-        : !!(leitura.v1Aberta || leitura.v2Aberta),
+      valvulaEstado(1) == null && valvulaEstado(2) == null ? null : !!(valvulaEstado(1) || valvulaEstado(2)),
     ],
     ['Bombas sem falha', bombas.every((b) => !b.falha)],
     ['Todas as bombas em automático e liberadas', bombas.every((b) => b.modo === 'auto' && b.liberada)],
@@ -448,7 +456,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
           })}
         </div>
         <div className="mt-3 text-sm text-slate-500">
-          V1 térrea {valvula(leitura?.v1Aberta)} · V2 irrigação {valvula(leitura?.v2Aberta)} · Pressão nos filtros:{' '}
+          V1 térrea {valvula(valvulaEstado(1))} · V2 irrigação {valvula(valvulaEstado(2))} · Pressão nos filtros:{' '}
           {pressao(leitura?.pressao1)} / {pressao(leitura?.pressao2)} / {pressao(leitura?.pressao3)} bar
         </div>
         {tuya && tuya.valvulas.length > 0 && (

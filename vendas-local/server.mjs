@@ -35012,10 +35012,12 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
    return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
    h+='<div><b>'+k[1]+'</b><div class="tanque"><div class="agua" style="height:'+alt+'%"></div><div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div class="peq">'+k[3]+'</div>'+sonda(k[0])+'</div>'});
-  h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(l&&l.v1Aberta)+' · V2 irrigação '+valv(l&&l.v2Aberta)+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+  h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(vE(1))+' · V2 irrigação '+valv(vE(2))+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
   var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
+  // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026). Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura de até 5 min).
+  function vE(n){var lv=l?(n===1?l.v1Aberta:l.v2Aberta):null;if(lv!=null)return lv;var t=d.tuya,i,v=null;if(!t||!t.valvulas||(new Date(d.agora).getTime()-new Date(t.lidoEm).getTime())>5*60000)return null;for(i=0;i<t.valvulas.length;i++)if(t.valvulas[i].id===n)v=t.valvulas[i];return !v||v.erro||v.online===false||v.comando==null?null:!!v.comando}
   function disj(t){if(!t)return '';if(t.erro)return '<div class="peq">Disjuntor: sem leitura ('+esc(t.erro)+')</div>';
    if(tuVelha)return '<div class="peq">Disjuntor: sem leitura nova desde '+hora(tu.lidoEm)+'</div>';
    return '<div class="peq">Disjuntor <b>'+(t.ligado==null?'—':(t.ligado?'ligado':'desligado'))+'</b>'+(t.online===false?' · <b class="critico">fora do ar (sem Wi-Fi)</b>':'')+'</div><div class="peq">'+n1(t.tensaoV)+' V · '+(t.potenciaW==null?'—':Math.round(t.potenciaW).toLocaleString('pt-BR'))+' W · '+n2(t.energiaKwh)+' kWh</div><div class="peq">'+(t.temperaturaC==null?'':Math.round(t.temperaturaC)+' °C · ')+(t.fugaMa==null?'':'fuga '+Math.round(t.fugaMa)+' mA · ')+(t.falha?'<b class="critico">disjuntor acusa falha (código '+esc(t.falha)+')</b>':'sem falha no disjuntor')+'</div>'}
@@ -35037,7 +35039,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   if(pl.url)h+=cartaoFiltros(d);
   h+='<div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
-   ['Válvulas V1 e V2 (pelo menos uma aberta)',!l||(l.v1Aberta==null&&l.v2Aberta==null)?null:!!(l.v1Aberta||l.v2Aberta)],
+   ['Válvulas V1 e V2 (pelo menos uma aberta)',vE(1)==null&&vE(2)==null?null:!!(vE(1)||vE(2))],
    ['Bombas sem falha',d.bombas.every(function(b){return !b.falha})],['Todas as bombas em automático e liberadas',d.bombas.every(function(b){return b.modo==='auto'&&b.liberada})]];
   if(pl.url){chk.push(['Placa dos filtros respondendo',pl.respondeu?!!pe:null]);
    chk.push(['Filtros na posição normal (ou em retrolavagem)',pe?(pe.ciclo.ativo||pe.reles.join('')===posFiltrar(pe)):null]);
