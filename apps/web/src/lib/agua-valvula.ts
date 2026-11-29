@@ -83,7 +83,7 @@ export async function redeDasValvulas() {
   const r = await getAparelhosRede([APARELHO[1], APARELHO[2]]);
   return ([1, 2] as NumeroValvula[]).map((n) => {
     const a = r.find((x) => x.id === APARELHO[n]);
-    return { valvula: n, device: APARELHO[n], mac: a?.mac ?? null, sub: a?.sub ?? null, categoria: a?.categoria ?? null, produto: a?.produto ?? null, chave: a?.chave ?? null, erro: a?.erro ?? 'sem resposta' };
+    return { valvula: n, device: APARELHO[n], mac: a?.mac ?? null, sub: a?.sub ?? null, categoria: a?.categoria ?? null, produto: a?.produto ?? null, chave: a?.chave ?? null, erro: a ? a.erro : 'sem resposta' };
   });
 }
 

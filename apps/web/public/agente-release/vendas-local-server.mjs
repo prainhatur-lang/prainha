@@ -15,7 +15,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 import net from 'node:net';
 import dgram from 'node:dgram';
-import { createHmac, createHash, createDecipheriv, generateKeyPairSync, sign, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, createHash, createDecipheriv, createCipheriv, generateKeyPairSync, sign, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, existsSync, createReadStream, statSync,
   readdirSync, rmSync, openSync, renameSync, copyFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -34227,6 +34227,7 @@ async function initAgua() {
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
+  aguaRedeIniciar();
 }
 
 // ============================================================================
@@ -34974,6 +34975,243 @@ function aguaValvulaEstado(r, n) {
   if (!v || v.erro || v.online !== true || typeof v.comando !== 'boolean') return null;
   return v.comando;
 }
+// ── VÁLVULAS PELA REDE DA LOJA (Tuya LAN 3.5) — dono, 29/11/2026 ──
+// A conta Tuya recusa o comando das válvulas pela nuvem (limite de aparelhos),
+// então a loja fala com as duas direto pela rede dela, sem internet: porta TCP
+// 6668, protocolo 3.5 (quadro 6699, AES-GCM, sessão negociada com a chave
+// local). Conferido com as válvulas reais em 29/11/2026 (ler, abrir, fechar).
+// As válvulas NÃO se anunciam na rede: são achadas pelo endereço físico (MAC).
+// O MAC e a chave local vêm da nuvem uma vez (rota assinada, ação 'rede') e
+// ficam SÓ no banco da loja (agua_valvula_rede), que não é copiado pra nuvem.
+// A regra não muda: FECHAR só com a outra lida NA HORA e aberta. Quando a rede
+// não alcança a válvula, a troca cai no caminho antigo (nuvem), que continua.
+const AGUA_REDE = { ap: null, fila: Promise.resolve(), tabela: false, nuvemEm: 0, procurouEm: 0, erro: null, okEm: null };
+const aguaMacLimpo = (m) => String(m || '').toLowerCase().split(/[:-]/).map((x) => (x.length === 1 ? '0' + x : x)).join('').replace(/[^0-9a-f]/g, '');
+async function aguaRedeCarregar() {
+  if (!AGUA_REDE.tabela) {
+    await sql`CREATE TABLE IF NOT EXISTS agua_valvula_rede (valvula int PRIMARY KEY, device text NOT NULL, mac text, chave text, ip text, atualizado_em timestamptz NOT NULL DEFAULT now())`;
+    AGUA_REDE.tabela = true;
+  }
+  if (!AGUA_REDE.ap) {
+    AGUA_REDE.ap = new Map();
+    for (const r of await sql`SELECT valvula, device, mac, chave, ip FROM agua_valvula_rede`) {
+      AGUA_REDE.ap.set(Number(r.valvula), { device: r.device, mac: r.mac || '', chave: r.chave || '', ip: r.ip || '' });
+    }
+  }
+}
+// MAC e chave local: pede à nuvem quando falta, ou de novo se a chave deixou de valer
+async function aguaRedeDaNuvem(forcar) {
+  const tem = [1, 2].every((n) => { const a = AGUA_REDE.ap.get(n); return a && a.chave && a.mac; });
+  if ((tem && !forcar) || Date.now() - AGUA_REDE.nuvemEm < 10 * 60000) return;
+  AGUA_REDE.nuvemEm = Date.now();
+  const d = await aguaValvulaNuvem('rede', 1);
+  if (!d || d.ok !== true || !Array.isArray(d.valvulas)) return;
+  for (const v of d.valvulas) {
+    const n = Number(v && v.valvula);
+    const certo = AGUA_TUYA_VALVULAS.find(([id]) => id === n);
+    if (!certo || v.device !== certo[1] || !v.chave) continue;
+    const antes = AGUA_REDE.ap.get(n) || {};
+    const a = { device: v.device, mac: aguaMacLimpo(v.mac) || antes.mac || '', chave: String(v.chave), ip: antes.ip || '' };
+    AGUA_REDE.ap.set(n, a);
+    await sql`INSERT INTO agua_valvula_rede (valvula, device, mac, chave, ip) VALUES (${n}, ${a.device}, ${a.mac}, ${a.chave}, ${a.ip})
+      ON CONFLICT (valvula) DO UPDATE SET device=EXCLUDED.device, mac=EXCLUDED.mac, chave=EXCLUDED.chave, atualizado_em=now()`;
+  }
+}
+// acha o endereço de cada válvula: pelo anúncio (se houver) ou pelo MAC na tabela ARP
+async function aguaRedeProcurar() {
+  if (Date.now() - AGUA_REDE.procurouEm < 60000) return;
+  AGUA_REDE.procurouEm = Date.now();
+  const achou = new Map();
+  for (const [n, a] of AGUA_REDE.ap) { const v = aguaTuyaRede.vistos.get(a.device); if (v && v.ip) achou.set(n, v.ip); }
+  if (achou.size < AGUA_REDE.ap.size) {
+    const redes = [];
+    for (const lista of Object.values(os.networkInterfaces())) for (const i of lista || []) {
+      if (i.family !== 'IPv4' || i.internal || i.address.startsWith('100.') || i.address.startsWith('169.254.')) continue;
+      const base = i.address.split('.').slice(0, 3).join('.');
+      if (!redes.includes(base) && redes.length < 3) redes.push(base);
+    }
+    // bate na porta 6668 de cada endereço só pra rede aprender os MACs (não envia nada)
+    await Promise.all(redes.flatMap((b) => Array.from({ length: 254 }, (_, k) => new Promise((ok) => {
+      const s = net.connect({ host: b + '.' + (k + 1), port: 6668 });
+      const fim = () => { try { s.destroy(); } catch {} ok(); };
+      s.setTimeout(900, fim); s.once('connect', fim); s.once('error', fim);
+    }))));
+    const saida = await new Promise((ok) => execFile('arp', [process.platform === 'win32' ? '-a' : '-an'], { timeout: 15000, windowsHide: true }, (e, o) => ok(e ? '' : String(o))));
+    for (const l of saida.split('\n')) {
+      const ip = (l.match(/(\d{1,3}(?:\.\d{1,3}){3})/) || [])[1];
+      const mac = (l.match(/([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})/i) || [])[1];
+      if (!ip || !mac) continue;
+      const m = aguaMacLimpo(mac);
+      for (const [n, a] of AGUA_REDE.ap) if (a.mac && a.mac === m && !achou.has(n)) achou.set(n, ip);
+    }
+  }
+  for (const [n, ip] of achou) {
+    const a = AGUA_REDE.ap.get(n);
+    if (a.ip === ip) continue;
+    a.ip = ip;
+    await sql`UPDATE agua_valvula_rede SET ip=${ip}, atualizado_em=now() WHERE valvula=${n}`;
+  }
+}
+function aguaRedeQuadro(k, seq, cmd, dados) {
+  const iv = randomBytes(12);
+  const h = Buffer.alloc(18); h.writeUInt32BE(0x6699, 0); h.writeUInt32BE(seq, 6); h.writeUInt32BE(cmd, 10); h.writeUInt32BE(12 + dados.length + 16, 14);
+  const c = createCipheriv('aes-128-gcm', k, iv); c.setAAD(h.subarray(4));
+  const ct = Buffer.concat([c.update(dados), c.final()]);
+  return Buffer.concat([h, iv, ct, c.getAuthTag(), Buffer.from('00009966', 'hex')]);
+}
+function aguaRedeAbrirQuadro(k, f) {
+  const len = f.readUInt32BE(14);
+  const d = createDecipheriv('aes-128-gcm', k, f.subarray(18, 30)); d.setAAD(f.subarray(4, 18)); d.setAuthTag(f.subarray(18 + len - 16, 18 + len));
+  return { cmd: f.readUInt32BE(10), dados: Buffer.concat([d.update(f.subarray(30, 18 + len - 16)), d.final()]) };
+}
+// abre a sessão com um aparelho; erro.semConexao = não alcançou; erro.chave = a chave não vale
+async function aguaRedeSessao(ip, chaveTxt) {
+  const chave = Buffer.from(chaveTxt, 'utf8');
+  if (chave.length !== 16) throw Object.assign(new Error('chave local inválida'), { chave: true });
+  const s = await new Promise((ok, no) => {
+    const x = net.connect({ host: ip, port: 6668 });
+    const falha = (m) => { try { x.destroy(); } catch {} no(Object.assign(new Error(m), { semConexao: true })); };
+    x.setTimeout(5000, () => falha('a válvula não atendeu em ' + ip));
+    x.once('error', (e) => falha('sem conexão com ' + ip + ' (' + ((e && e.code) || 'erro') + ')'));
+    x.once('connect', () => { x.setTimeout(0); x.removeAllListeners('error'); x.on('error', () => {}); ok(x); });
+  });
+  let buf = Buffer.alloc(0); const fila = []; let esp = null; let fechou = false;
+  s.on('data', (d) => {
+    buf = Buffer.concat([buf, d]);
+    while (buf.length >= 18) {
+      if (buf.readUInt32BE(0) !== 0x6699) { buf = buf.subarray(1); continue; }
+      const t = 18 + buf.readUInt32BE(14) + 4;
+      if (t > 4096) { buf = Buffer.alloc(0); break; }
+      if (buf.length < t) break;
+      const f = buf.subarray(0, t); buf = buf.subarray(t);
+      if (esp) { const e = esp; esp = null; e(f); } else fila.push(f);
+    }
+  });
+  s.on('close', () => { fechou = true; if (esp) { const e = esp; esp = null; e(null); } });
+  const le = () => new Promise((ok, no) => {
+    if (fila.length) return ok(fila.shift());
+    if (fechou) return no(new Error('a válvula fechou a conexão'));
+    const t = setTimeout(() => { esp = null; no(new Error('a válvula não respondeu')); }, 5000);
+    esp = (f) => { clearTimeout(t); if (f) ok(f); else no(new Error('a válvula fechou a conexão')); };
+  });
+  try {
+    const meu = randomBytes(16);
+    s.write(aguaRedeQuadro(chave, 1, 3, meu));
+    let r;
+    try { r = aguaRedeAbrirQuadro(chave, await le()); }
+    catch (e) { throw Object.assign(new Error('a válvula não aceitou a chave local'), { chave: true }); }
+    let p = r.dados; if (p.length === 52) p = p.subarray(4);
+    const hm = (d) => createHmac('sha256', chave).update(d).digest();
+    if (r.cmd !== 4 || p.length < 48 || !p.subarray(16, 48).equals(hm(meu))) throw Object.assign(new Error('a válvula não provou a chave local'), { chave: true });
+    const dele = p.subarray(0, 16);
+    s.write(aguaRedeQuadro(chave, 2, 5, hm(dele)));
+    const x = Buffer.alloc(16); for (let i = 0; i < 16; i++) x[i] = meu[i] ^ dele[i];
+    const c = createCipheriv('aes-128-gcm', chave, meu.subarray(0, 12));
+    const sk = Buffer.concat([c.update(x), c.final()]).subarray(0, 16);
+    let seq = 3;
+    return {
+      async pede(cmd, dados) {
+        s.write(aguaRedeQuadro(sk, seq++, cmd, dados));
+        for (let i = 0; i < 6; i++) { const m = aguaRedeAbrirQuadro(sk, await le()); if (m.cmd === cmd) return m; }
+        throw new Error('a válvula não respondeu ao pedido');
+      },
+      fecha() { try { s.destroy(); } catch {} },
+    };
+  } catch (e) { try { s.destroy(); } catch {} throw e; }
+}
+// uma conversa com a válvula n: lê (aberta = true/false) ou manda abrir/fechar
+async function aguaRedeFala(n, mandar) {
+  const a = AGUA_REDE.ap.get(n);
+  if (!a || !a.chave) throw Object.assign(new Error('sem a chave local da válvula'), { chave: true });
+  if (!a.ip) throw Object.assign(new Error('válvula não encontrada na rede da loja'), { semConexao: true });
+  const se = await aguaRedeSessao(a.ip, a.chave);
+  try {
+    if (typeof mandar === 'boolean') {
+      const corpo = Buffer.from(JSON.stringify({ protocol: 5, t: Math.floor(Date.now() / 1000), data: { dps: { 1: mandar } } }));
+      const r = await se.pede(0x0d, Buffer.concat([Buffer.from('3.5'), Buffer.alloc(12), corpo]));
+      const cod = r.dados.length >= 4 ? r.dados.readUInt32BE(0) : -1;
+      if (cod !== 0) throw new Error('a válvula recusou o comando (código ' + cod + ')');
+      return mandar;
+    }
+    const id = a.device;
+    const r = await se.pede(0x10, Buffer.from(JSON.stringify({ gwId: id, devId: id, uid: id, t: String(Math.floor(Date.now() / 1000)) })));
+    const t = r.dados.toString('utf8'); const i = t.indexOf('{');
+    const j = i >= 0 ? JSON.parse(t.slice(i)) : null;
+    const v = j && j.dps ? j.dps['1'] : undefined;
+    if (typeof v !== 'boolean') throw new Error('a válvula não informou o estado');
+    return v;
+  } finally { se.fecha(); }
+}
+// com uma nova tentativa: não alcançou → procura de novo na rede; chave recusada → pede de novo à nuvem
+async function aguaRedeTenta(n, mandar) {
+  try { return await aguaRedeFala(n, mandar); }
+  catch (e) {
+    if (e && e.semConexao) { AGUA_REDE.procurouEm = Math.min(AGUA_REDE.procurouEm, Date.now() - 50000); await aguaRedeProcurar(); }
+    else if (e && e.chave) await aguaRedeDaNuvem(true);
+    else await aguaEspera(700);
+    return await aguaRedeFala(n, mandar);
+  }
+}
+async function aguaRedeLerDuas() {
+  const vs = [];
+  for (const n of [1, 2]) vs.push({ id: n, comando: await aguaRedeTenta(n), online: true, erro: null });
+  return { valvulas: vs, lidoEm: new Date().toISOString() };
+}
+// mesma resposta da nuvem ({ ok, erro, outraNaoConfirmada, valvulas, lidoEm }); null = a rede não serviu
+async function aguaValvulaRedeFaz(acao, n) {
+  try {
+    await aguaRedeCarregar();
+    await aguaRedeDaNuvem(false);
+    if (![1, 2].every((i) => { const a = AGUA_REDE.ap.get(i); return a && a.chave; })) { AGUA_REDE.erro = 'sem a chave local das válvulas'; return null; }
+    if (![1, 2].every((i) => AGUA_REDE.ap.get(i).ip)) await aguaRedeProcurar();
+    const outra = n === 1 ? 2 : 1;
+    let l = await aguaRedeLerDuas();
+    const est = (i) => l.valvulas.find((v) => v.id === i).comando;
+    if (acao === 'abrir') {
+      await aguaRedeTenta(n, true);
+    } else if (acao === 'fechar') {
+      // a trava: fechar só com a outra lida agora e aberta
+      if (est(outra) !== true) {
+        aguaValvulasGuardar(l.valvulas, l.lidoEm);
+        return { ok: false, outraNaoConfirmada: true, viaRede: true, erro: 'não fechou a ' + AGUA_VALVULA_NOME[n] + ': a ' + AGUA_VALVULA_NOME[outra] + ' não está confirmada aberta', ...l };
+      }
+      await aguaRedeTenta(n, false);
+    }
+    let ok = true; let erro;
+    if (acao !== 'ler') {
+      const quer = acao === 'abrir';
+      const ate = Date.now() + 8000;
+      do { await aguaEspera(1200); l = await aguaRedeLerDuas(); ok = est(n) === quer; } while (!ok && Date.now() < ate);
+      if (!ok) erro = 'a válvula ' + AGUA_VALVULA_NOME[n] + ' não confirmou que ' + (quer ? 'abriu' : 'fechou');
+      console.log('[agua] válvula pela rede da loja:', acao, n, ok ? 'ok' : erro);
+    }
+    aguaValvulasGuardar(l.valvulas, l.lidoEm);
+    AGUA_REDE.erro = null; AGUA_REDE.okEm = Date.now();
+    return { ok, erro, viaRede: true, ...l };
+  } catch (e) {
+    AGUA_REDE.erro = String((e && e.message) || e).slice(0, 160);
+    return null;
+  }
+}
+function aguaValvulaRede(acao, n) {
+  const p = AGUA_REDE.fila.then(() => aguaValvulaRedeFaz(acao, n));
+  AGUA_REDE.fila = p.catch(() => null);
+  return p;
+}
+// o que a TROCA usa: primeiro a rede da loja; não servindo, a nuvem (como era)
+async function aguaValvula(acao, n) {
+  const r = await aguaValvulaRede(acao, n).catch(() => null);
+  if (r) return r;
+  const d = await aguaValvulaNuvem(acao, n);
+  if (d && d.ok !== true && AGUA_REDE.erro) d.erro = (d.erro || 'sem resposta') + '; pela rede da loja: ' + AGUA_REDE.erro;
+  return d;
+}
+// leitura de minuto em minuto pela rede, pra tela mostrar as válvulas sem internet
+function aguaRedeIniciar() {
+  if (!aguaTrocaPode() || AGUA_REDE.relogio) return;
+  AGUA_REDE.relogio = setInterval(() => { if (!aguaTroca) aguaValvulaRede('ler', 1).catch(() => {}); }, 60000);
+  setTimeout(() => { if (!aguaTroca) aguaValvulaRede('ler', 1).catch(() => {}); }, 8000);
+}
 async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
   if (destino !== 1 && destino !== 2) return { ok: false, erro: 'válvula desconhecida' };
@@ -35027,7 +35265,7 @@ async function aguaTrocaPassos(t) {
   // 1) como estão agora
   let r = null;
   for (let i = 0; i < 3; i++) {
-    r = await aguaValvulaNuvem('ler', d);
+    r = await aguaValvula('ler', d);
     if (r.ok) break;
     if (i < 2) await aguaEspera(AGUA_TROCA.passoMs);
   }
@@ -35037,7 +35275,7 @@ async function aguaTrocaPassos(t) {
   t.fase = 'abrir';
   let abriu = false;
   for (let i = 0; i < 3 && !abriu; i++) {
-    r = await aguaValvulaNuvem('abrir', d);
+    r = await aguaValvula('abrir', d);
     abriu = r.ok === true && aguaValvulaEstado(r, d) === true;
     if (!abriu) t.erro = r.erro || '';
     if (r.cota) break; // limite da conta Tuya: insistir não resolve
@@ -35055,7 +35293,7 @@ async function aguaTrocaPassos(t) {
   t.fase = 'fechar';
   const ate = Date.now() + AGUA_TROCA.desistirMs;
   for (;;) {
-    r = await aguaValvulaNuvem('fechar', o);
+    r = await aguaValvula('fechar', o);
     if (r.ok === true) break;
     t.erro = r.erro || '';
     // limite da conta Tuya (dono, 29/11/2026): insistir não resolve, avisa logo o que fazer
@@ -35067,7 +35305,7 @@ async function aguaTrocaPassos(t) {
   if (aguaValvulaEstado(r, d) === false) {
     let voltou = false;
     for (let i = 0; i < 6 && !voltou; i++) {
-      const x = await aguaValvulaNuvem('abrir', d);
+      const x = await aguaValvula('abrir', d);
       voltou = x.ok === true;
       if (!voltou) await aguaEspera(AGUA_TROCA.passoMs);
     }
