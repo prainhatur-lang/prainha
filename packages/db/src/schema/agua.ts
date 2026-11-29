@@ -138,6 +138,9 @@ export const aguaPlaca = pgTable('agua_placa', {
   /** Retrato dos disjuntores das bombas e das válvulas na Tuya (só leitura). */
   tuya: jsonb('tuya'),
   tuyaLidoEm: timestamp('tuya_lido_em', { withTimezone: true }),
+  /** Aparelhos Tuya que a loja ouviu se anunciando na rede dela (endereço e versão). */
+  tuyaRede: jsonb('tuya_rede'),
+  tuyaRedeEm: timestamp('tuya_rede_em', { withTimezone: true }),
 });
 
 /**

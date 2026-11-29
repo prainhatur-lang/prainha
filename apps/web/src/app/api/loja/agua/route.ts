@@ -144,6 +144,26 @@ const Body = z.object({
   tuya: PedidoTuya.optional(),
   /** A loja sabe conduzir a troca das válvulas (versão nova do servidor). */
   valvulas_v: z.coerce.number().optional(),
+  /** Aparelhos Tuya que a loja ouviu se anunciando na rede dela (só escuta). */
+  tuya_rede: z
+    .object({
+      escutando: z.boolean(),
+      erro: z.string().max(200).nullable().optional(),
+      desde: z.string().max(40).nullable().optional(),
+      aparelhos: z
+        .array(
+          z.object({
+            device: z.string().max(40),
+            ip: z.string().max(45),
+            versao: z.string().max(8),
+            produto: z.string().max(40).nullable().optional(),
+            papel: z.string().max(20).nullable().optional(),
+            visto_em: z.string().max(40),
+          }),
+        )
+        .max(60),
+    })
+    .optional(),
 });
 /** Leitura da Tuya mais nova que isso é reaproveitada (cota de chamadas da conta). */
 const TUYA_REUSO_SEG = 40;
@@ -388,6 +408,21 @@ export async function POST(request: Request) {
       }
     } catch (err) {
       console.error('[agua] leitura da Tuya falhou', err instanceof Error ? err.message : err);
+    }
+
+    // O que a loja ouviu dos aparelhos Tuya na rede dela. Bloco à parte: se a
+    // migration ainda não rodou, o resto segue valendo.
+    try {
+      const rede = parsed.data.tuya_rede;
+      if (rede) {
+        const campos = { tuyaRede: rede, tuyaRedeEm: new Date() };
+        await db
+          .insert(schema.aguaPlaca)
+          .values({ id: 1, ...campos })
+          .onConflictDoUpdate({ target: schema.aguaPlaca.id, set: campos });
+      }
+    } catch (err) {
+      console.error('[agua] rede Tuya da loja não gravou', err instanceof Error ? err.message : err);
     }
 
     return NextResponse.json({ ok: true, leituras: linhas.length, comandos, tuya });

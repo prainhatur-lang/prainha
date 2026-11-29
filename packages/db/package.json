@@ -165,6 +165,7 @@
     "migrate:agua-placa": "tsx scripts/migrate-agua-placa.ts",
     "migrate:agua-tuya": "tsx scripts/migrate-agua-tuya.ts",
     "migrate:agua-tuya-historico": "tsx scripts/migrate-agua-tuya-historico.ts",
+    "migrate:agua-tuya-rede": "tsx scripts/migrate-agua-tuya-rede.ts",
     "migrate:loja-saude": "tsx scripts/migrate-loja-saude.ts",
     "migrate:fidelidade": "tsx scripts/migrate-fidelidade.ts",
     "migrate:fidelidade-convite": "tsx scripts/migrate-fidelidade-convite.ts",

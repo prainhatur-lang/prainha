@@ -15,7 +15,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 import net from 'node:net';
 import dgram from 'node:dgram';
-import { createHmac, createHash, generateKeyPairSync, sign, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, createHash, createDecipheriv, generateKeyPairSync, sign, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, existsSync, createReadStream, statSync,
   readdirSync, rmSync, openSync, renameSync, copyFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -34226,6 +34226,7 @@ async function initAgua() {
     ON CONFLICT (chave) DO NOTHING`;
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
+  aguaTuyaRedeEscutar();
 }
 
 // ============================================================================
@@ -34754,6 +34755,81 @@ async function aguaTuyaPedido() {
   const valvulas = FILIAL_ID === AGUA_FILIAL_BAR ? AGUA_TUYA_VALVULAS.map(([id, device]) => ({ id, device })) : [];
   return bombas.length || valvulas.length ? { bombas, valvulas } : null;
 }
+// ---- Aparelhos Tuya na REDE DA LOJA (29/11/2026) ---------------------------
+// A conta Tuya recusa comandar as válvulas pela nuvem (limite de aparelhos do
+// plano; o plano que libera custa US$ 25 mil por ano). O caminho é falar com as
+// válvulas direto pela rede da loja. Primeiro passo, este: SÓ ESCUTA. Aparelho
+// Tuya com Wi-Fi anuncia de tempos em tempos, por UDP, o endereço e a versão do
+// protocolo que fala. Aqui a loja ouve esses anúncios e conta pra nuvem o que
+// ouviu. Não envia nada pra aparelho nenhum, não comanda válvula nem bomba.
+const AGUA_TUYA_UDP_CHAVE = createHash('md5').update('yGAdlopoPVldABfn').digest();
+const aguaTuyaRede = { escutando: false, erro: null, desde: null, vistos: new Map() };
+/** Tira o JSON de um anúncio Tuya (3.1 em claro; 3.3/3.4 AES-ECB; 3.5 AES-GCM). */
+function aguaTuyaRedeDecifrar(m) {
+  try {
+    if (!Buffer.isBuffer(m) || m.length < 28) return null;
+    const pre = m.readUInt32BE(0);
+    let claro = null;
+    if (pre === 0x000055aa) {
+      const corpo = m.subarray(20, m.length - 8);
+      if (corpo[0] === 0x7b) claro = corpo;
+      else {
+        const d = createDecipheriv('aes-128-ecb', AGUA_TUYA_UDP_CHAVE, null);
+        claro = Buffer.concat([d.update(corpo), d.final()]);
+      }
+    } else if (pre === 0x00006699) {
+      if (m.length < 18 + 12 + 16 + 4) return null;
+      const d = createDecipheriv('aes-128-gcm', AGUA_TUYA_UDP_CHAVE, m.subarray(18, 30));
+      d.setAAD(m.subarray(4, 18));
+      d.setAuthTag(m.subarray(m.length - 20, m.length - 4));
+      claro = Buffer.concat([d.update(m.subarray(30, m.length - 20)), d.final()]);
+    } else return null;
+    const t = claro.toString('utf8');
+    const i = t.indexOf('{'), f = t.lastIndexOf('}');
+    if (i < 0 || f <= i) return null;
+    const j = JSON.parse(t.slice(i, f + 1));
+    return j && typeof j === 'object' ? j : null;
+  } catch { return null; }
+}
+function aguaTuyaRedeOuvir(m, de) {
+  const j = aguaTuyaRedeDecifrar(m);
+  if (!j) return;
+  const device = String(j.gwId || j.devId || '');
+  if (!/^[a-z0-9]{10,40}$/i.test(device)) return;
+  const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(String(j.ip || '')) ? String(j.ip) : String((de && de.address) || '');
+  if (!aguaTuyaRede.vistos.has(device) && aguaTuyaRede.vistos.size >= 60) return;
+  aguaTuyaRede.vistos.set(device, {
+    device, ip, versao: String(j.version || '').slice(0, 8),
+    produto: j.productKey ? String(j.productKey).slice(0, 40) : null, vistoEm: Date.now(),
+  });
+}
+function aguaTuyaRedeEscutar() {
+  if (FILIAL_ID !== AGUA_FILIAL_BAR || aguaTuyaRede.desde) return;
+  aguaTuyaRede.desde = Date.now();
+  let abertas = 0;
+  for (const porta of [6666, 6667, 7000]) {
+    try {
+      const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      // socket UDP sem tratador de erro derruba o processo
+      s.on('error', (e) => { aguaTuyaRede.erro = `porta ${porta}: ${String((e && e.message) || e).slice(0, 120)}`; try { s.close(); } catch {} });
+      s.on('message', (m, de) => { try { aguaTuyaRedeOuvir(m, de); } catch {} });
+      s.bind(porta, () => { abertas++; aguaTuyaRede.escutando = true; });
+    } catch (e) { aguaTuyaRede.erro = `porta ${porta}: ${String((e && e.message) || e).slice(0, 120)}`; }
+  }
+}
+/** O que a loja ouviu, pra nuvem guardar. null = esta casa não escuta. */
+function aguaTuyaRedeRetrato() {
+  if (!aguaTuyaRede.desde) return undefined;
+  const nossos = new Map([...AGUA_TUYA_VALVULAS.map(([n, d]) => [d, `valvula ${n}`]), ...AGUA_TUYA_BOMBAS.map(([n, d]) => [d, `bomba ${n}`])]);
+  return {
+    escutando: aguaTuyaRede.escutando, erro: aguaTuyaRede.erro,
+    desde: new Date(aguaTuyaRede.desde).toISOString(),
+    aparelhos: [...aguaTuyaRede.vistos.values()].map((a) => ({
+      device: a.device, ip: a.ip, versao: a.versao, produto: a.produto,
+      papel: nossos.get(a.device) || null, visto_em: new Date(a.vistoEm).toISOString(),
+    })),
+  };
+}
 let aguaNuvemRodando = false;
 async function loopAguaNuvem() {
   if (!aguaPronta || aguaNuvemRodando) return;
@@ -34821,6 +34897,8 @@ async function loopAguaNuvem() {
           tuya: volta === 0 && tuyaPedido ? tuyaPedido : undefined,
           // esta versão sabe conduzir a troca das válvulas (só o Bar)
           valvulas_v: aguaTrocaPode() ? 1 : undefined,
+          // aparelhos Tuya que se anunciaram na rede da loja (só escuta)
+          tuya_rede: volta === 0 ? aguaTuyaRedeRetrato() : undefined,
         }),
         signal: AbortSignal.timeout(25000),
       });
