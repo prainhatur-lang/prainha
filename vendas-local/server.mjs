@@ -34248,7 +34248,11 @@ async function initAgua() {
     ('filtros_instalados', 0, 'Válvulas dos filtros instaladas no campo (1 libera a retrolavagem pelo sistema)')
     ON CONFLICT (chave) DO NOTHING`;
   aguaPlaca.vistaEm = Number(await cfgGet('agua_placa_vista_em', '0')) || 0;
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('valvula_giro_seg', 120, 'Segundos de espera pro giro da válvula antes de fechar a outra')
+    ON CONFLICT (chave) DO NOTHING`;
   aguaPronta = true;
+  aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
 }
 
 // ============================================================================
@@ -34545,6 +34549,15 @@ async function apiAguaConfig(b, quem) {
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
       VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'altura da caixa ' + nome + ' cheia: ' + (v ? String(v).replace('.', ',') + ' m' : 'não informada')}, true)`;
   }
+  // tempo de giro da válvula: quanto a troca espera antes de fechar a outra
+  if (tem('valvula_giro_seg')) {
+    const v = aguaNum(b.valvula_giro_seg, 30, 300);
+    if (v === null) return { ok: false, erro: 'Tempo de giro: informe de 30 a 300 segundos.' };
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('valvula_giro_seg', ${v}, 'Segundos de espera pro giro da válvula antes de fechar a outra')
+      ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+      VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'tempo de giro da válvula: ' + v + ' s'}, true)`;
+  }
   return { ok: true };
 }
 
@@ -34714,6 +34727,9 @@ async function apiAguaEstado() {
       detalhe: a.detalhe, abertoEm: new Date(a.aberto_em).toISOString(), avisar: !!a.avisar })),
     config,
     tuya: aguaTuya,
+    valvulas: { podeComandar: aguaTrocaPode() },
+    troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por,
+      faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
     nuvem: { ligada: !!(FILIAL_ID && PAGAR_MESA_SECRET), ultimoEnvio: (await cfgGet('agua_nuvem_em', '')) || null, pendentes: pend },
     placa: {
       token: await cfgGet('agua_token', ''),
@@ -34752,7 +34768,8 @@ async function apiAguaCiente(b, quem) {
 // DISJUNTORES E VÁLVULAS INTELIGENTES (Tuya) — SÓ LEITURA. A Tuya só fala pela
 // nuvem, então a loja pede a leitura junto do envio de cada minuto e guarda o
 // retrato que voltou (tensão, corrente, potência, consumo, ligado/desligado).
-// Daqui não sai comando nenhum pra bomba nem pra válvula. Sem internet a tela
+// Daqui não sai comando nenhum pra bomba; válvula só pela TROCA (aguaTroca, mais
+// abaixo), que também depende da internet. Sem internet a tela
 // mostra "sem leitura nova" — o resto da água segue igual.
 const AGUA_TUYA_BOMBAS = [[1, 'eb225bebd89dd2ed60l82v'], [2, 'eb5b4a2dc8c9a67fd0w41e'], [3, 'ebe65483866748b7c946nj'], [4, 'eb49a8fc87e4374778qswp']];
 const AGUA_TUYA_VALVULAS = [[1, 'eb72ec1e67cce8539crw4r'], [2, 'eb2cd9b1b129bb3363vajo']];
@@ -34787,7 +34804,7 @@ async function loopAguaNuvem() {
       const retros = await sql`SELECT id, iniciado_em, terminado_em, resultado, teste, origem, solicitado_por
         FROM agua_retrolavagens ORDER BY id DESC LIMIT 20`;
       const feitos = await sql`SELECT id, id_nuvem, executado_em, resultado, ok FROM agua_comandos
-        WHERE id_nuvem IS NOT NULL AND nuvem_avisada = false ORDER BY id LIMIT 50`;
+        WHERE id_nuvem IS NOT NULL AND nuvem_avisada = false AND executado_em IS NOT NULL ORDER BY id LIMIT 50`;
       const e = Math.floor(Date.now() / 1000) + 120;
       const r = await fetch(`${PAGAR_MESA_URL}/api/loja/agua`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -34829,6 +34846,8 @@ async function loopAguaNuvem() {
           })),
           // leitura dos disjuntores e válvulas: uma vez por rodada (a conta Tuya tem cota de chamadas)
           tuya: volta === 0 && tuyaPedido ? tuyaPedido : undefined,
+          // esta versão sabe conduzir a troca das válvulas (só o Bar)
+          valvulas_v: aguaTrocaPode() ? 1 : undefined,
         }),
         signal: AbortSignal.timeout(25000),
       });
@@ -34836,7 +34855,11 @@ async function loopAguaNuvem() {
       if (!r.ok || !d || !d.ok) { console.error('[agua] nuvem recusou:', r.status, d && d.erro); return; }
       if (leituras.length) await cfgSet('agua_nuvem_ate', String(leituras[leituras.length - 1].id));
       await cfgSet('agua_nuvem_em', new Date().toISOString());
-      if (d.tuya && typeof d.tuya === 'object' && d.tuya.lidoEm && Array.isArray(d.tuya.bombas) && Array.isArray(d.tuya.valvulas)) aguaTuya = d.tuya;
+      if (d.tuya && typeof d.tuya === 'object' && d.tuya.lidoEm && Array.isArray(d.tuya.bombas) && Array.isArray(d.tuya.valvulas)) {
+        // a leitura de uma troca pode ser mais nova que esta: não volta atrás
+        const velha = aguaTuya && aguaTuya.valvulasEm && Date.parse(aguaTuya.valvulasEm) > Date.parse(d.tuya.lidoEm);
+        aguaTuya = velha ? { ...d.tuya, valvulas: aguaTuya.valvulas, valvulasEm: aguaTuya.valvulasEm } : d.tuya;
+      }
       for (const x of feitos) await sql`UPDATE agua_comandos SET nuvem_avisada = true WHERE id = ${x.id}`;
       // pedidos feitos no Concilia online: a nuvem não alcança a placa, então
       // entrega aqui e a loja executa. Só as ações de retrolavagem; o teste
@@ -34846,6 +34869,11 @@ async function loopAguaNuvem() {
         const idN = Number(cm && cm.id);
         const tipo = String((cm && cm.tipo) || '');
         if (!Number.isInteger(idN) || idN <= 0) continue;
+        if (tipo === 'abrir_v1' || tipo === 'abrir_v2') {
+          // troca das válvulas: roda em segundo plano (espera o giro) e o resultado vai no fim
+          await aguaTrocaPedir(tipo === 'abrir_v1' ? 1 : 2, String((cm && cm.por) || 'Concilia online').slice(0, 60), 'nuvem', idN);
+          continue;
+        }
         if (!['retrolavar', 'retro_parar', 'filtrar'].includes(tipo)) continue;
         await aguaPlacaComando(tipo, String((cm && cm.por) || 'Concilia online').slice(0, 60), 'nuvem', idN);
         executou = true;
@@ -34855,6 +34883,155 @@ async function loopAguaNuvem() {
     }
   } catch { /* sem internet: tenta no próximo minuto, sem perder nada */ }
   finally { aguaNuvemRodando = false; }
+}
+// ---- TROCA DAS VÁLVULAS DO BARRILETE (só Prainha Bar; dono 29/11/2026: "temos
+// que controlar, já que nosso sistema que vai gerir") ----
+// REGRA: nunca V1 e V2 fechadas juntas. Por isso NÃO existe "fechar" avulso, só
+// a troca inteira: abre a de destino → confere → espera o giro → só então fecha
+// a outra → confere. Sem confirmação da que abre, a outra não é tocada. A nuvem
+// relê as duas na hora e recusa o fechamento se a de destino não estiver no ar
+// e aberta. Na dúvida ficam as DUAS ABERTAS, nunca as duas fechadas.
+// Uma troca por vez. Enquanto roda, a linha em agua_comandos fica com
+// executado_em NULL: se o servidor reiniciar no meio, retoma do começo (abrir é
+// repetível e o giro é contado de novo). Bomba não entra aqui.
+const AGUA_VALVULA_NOME = { 1: 'V1 (térrea)', 2: 'V2 (irrigação)' };
+const AGUA_TROCA = { passoMs: 5000, desistirMs: 180000, retomarMs: 15 * 60000 };
+let aguaTroca = null; // { id, destino, fase, por, iniciada, giroAte }
+const aguaEspera = (ms) => new Promise((r) => setTimeout(r, ms));
+function aguaTrocaPode() { return FILIAL_ID === AGUA_FILIAL_BAR && !!PAGAR_MESA_SECRET; }
+// guarda a leitura das válvulas; a mais velha nunca desfaz a mais nova
+function aguaValvulasGuardar(vs, lidoEm) {
+  if (!Array.isArray(vs) || vs.length !== 2 || !lidoEm) return;
+  aguaTuya = aguaTuya ? { ...aguaTuya, valvulas: vs, valvulasEm: lidoEm } : { lidoEm, bombas: [], valvulas: vs, erro: null, valvulasEm: lidoEm };
+}
+async function aguaValvulaNuvem(acao, valvula) {
+  try {
+    const e = Math.floor(Date.now() / 1000) + 120;
+    const r = await fetch(`${PAGAR_MESA_URL}/api/loja/agua/valvula`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ f: FILIAL_ID, e, s: nfceAssina('agua-valvula:' + acao + ':' + valvula, e), acao, valvula }),
+      signal: AbortSignal.timeout(40000),
+    });
+    const d = await r.json().catch(() => null);
+    if (!d || typeof d !== 'object') return { ok: false, rede: true, erro: 'a nuvem não respondeu' };
+    if (Array.isArray(d.valvulas)) aguaValvulasGuardar(d.valvulas, d.lidoEm);
+    return d;
+  } catch { return { ok: false, rede: true, erro: 'sem internet' }; }
+}
+function aguaValvulaEstado(r, n) {
+  const v = r && Array.isArray(r.valvulas) ? r.valvulas.find((x) => x && x.id === n) : null;
+  if (!v || v.erro || v.online !== true || typeof v.comando !== 'boolean') return null;
+  return v.comando;
+}
+async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (destino !== 1 && destino !== 2) return { ok: false, erro: 'válvula desconhecida' };
+  const tipo = 'abrir_v' + destino;
+  const por = String(quem || '').slice(0, 60);
+  let erro = '';
+  if (!aguaTrocaPode()) erro = 'Esta loja não comanda as válvulas.';
+  else if (aguaTroca) erro = 'Já existe uma troca de válvula em andamento. Espere terminar.';
+  // a vaga é tomada antes de qualquer espera: dois pedidos juntos não passam
+  const minha = erro ? null : { id: null, destino, fase: 'ler', por, iniciada: Date.now(), giroAte: 0 };
+  if (minha) aguaTroca = minha;
+  try {
+    if (idNuvem && (await sql`SELECT 1 FROM agua_comandos WHERE id_nuvem=${idNuvem}`).length) {
+      if (minha) aguaTroca = null;
+      return { ok: false, erro: 'pedido já tratado' };
+    }
+    if (erro) {
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, id_nuvem, executado_em, resultado, ok)
+        VALUES (${tipo}, ${por}, ${origem}, ${idNuvem}, now(), ${erro}, false)`;
+      return { ok: false, erro };
+    }
+    const ins = await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, id_nuvem)
+      VALUES (${tipo}, ${por}, ${origem}, ${idNuvem}) RETURNING id`;
+    minha.id = Number(ins[0].id);
+  } catch (e) {
+    if (minha) aguaTroca = null;
+    console.error('[agua] troca não registrou:', e && e.message);
+    return { ok: false, erro: 'Não foi possível registrar a troca. Nada foi enviado.' };
+  }
+  aguaTrocaRodar(minha);
+  return { ok: true };
+}
+async function aguaTrocaRodar(t) {
+  let res;
+  try { res = await aguaTrocaPassos(t); }
+  catch (e) {
+    console.error('[agua] troca falhou:', e && e.message);
+    res = { ok: false, texto: 'A troca parou por falha no servidor. Confira as válvulas.' };
+  }
+  try {
+    await sql`UPDATE agua_comandos SET executado_em = now(), resultado = ${res.texto.slice(0, 200)}, ok = ${res.ok} WHERE id = ${t.id}`;
+  } catch (e) { console.error('[agua] troca não gravou o resultado:', e && e.message); }
+  aguaTroca = null;
+  loopAguaNuvem().catch(() => {});
+}
+async function aguaTrocaPassos(t) {
+  const d = t.destino;
+  const o = d === 1 ? 2 : 1;
+  const D = AGUA_VALVULA_NOME[d];
+  const O = AGUA_VALVULA_NOME[o];
+  // 1) como estão agora
+  let r = null;
+  for (let i = 0; i < 3; i++) {
+    r = await aguaValvulaNuvem('ler', d);
+    if (r.ok) break;
+    if (i < 2) await aguaEspera(AGUA_TROCA.passoMs);
+  }
+  if (!r.ok) return { ok: false, texto: 'Sem leitura das válvulas (' + (r.erro || 'sem resposta') + '). Nada foi alterado.' };
+  if (aguaValvulaEstado(r, d) === true && aguaValvulaEstado(r, o) === false) return { ok: true, texto: 'Já estava assim: ' + D + ' aberta e ' + O + ' fechada.' };
+  // 2) abrir a de destino (reenvia; abrir nunca faz mal)
+  t.fase = 'abrir';
+  let abriu = false;
+  for (let i = 0; i < 3 && !abriu; i++) {
+    r = await aguaValvulaNuvem('abrir', d);
+    abriu = r.ok === true && aguaValvulaEstado(r, d) === true;
+    if (!abriu && i < 2) await aguaEspera(AGUA_TROCA.passoMs);
+  }
+  if (!abriu) return { ok: false, texto: D + ' não confirmou a abertura (' + (r.erro || 'sem confirmação') + '). ' + O + ' não foi fechada.' };
+  // 3) esperar o giro
+  const c = await aguaCfg();
+  const giro = Math.min(300, Math.max(30, Number(c.valvula_giro_seg) || 120));
+  t.fase = 'girar';
+  t.giroAte = Date.now() + giro * 1000;
+  while (Date.now() < t.giroAte) await aguaEspera(Math.min(1000, Math.max(50, t.giroAte - Date.now())));
+  // 4) fechar a outra (a nuvem confere de novo que a de destino está aberta)
+  t.fase = 'fechar';
+  const ate = Date.now() + AGUA_TROCA.desistirMs;
+  for (;;) {
+    r = await aguaValvulaNuvem('fechar', o);
+    if (r.ok === true) break;
+    if (Date.now() >= ate) return { ok: false, texto: (aguaValvulaEstado(r, d) === false ? D + ' aparece fechada; ' : D + ' foi aberta, mas ') + O + ' não confirmou o fechamento (' + (r.erro || 'sem resposta') + '). Confira no local.' };
+    await aguaEspera(AGUA_TROCA.passoMs);
+  }
+  // 5) conferir: se a de destino apareceu fechada nesse meio-tempo, abre de novo
+  if (aguaValvulaEstado(r, d) === false) {
+    let voltou = false;
+    for (let i = 0; i < 6 && !voltou; i++) {
+      const x = await aguaValvulaNuvem('abrir', d);
+      voltou = x.ok === true;
+      if (!voltou) await aguaEspera(AGUA_TROCA.passoMs);
+    }
+    return { ok: false, texto: 'Atenção: ' + D + ' foi fechada por fora durante a troca. ' + (voltou ? 'Foi mandada abrir de novo. Confira no local.' : 'NÃO confirmou reabrir: confira AGORA no local.') };
+  }
+  return { ok: true, texto: D + ' aberta e ' + O + ' fechada.' };
+}
+// servidor reiniciou com troca no meio
+async function aguaTrocaRetomar() {
+  const ps = await sql`SELECT id, tipo, solicitado_por, criado_em FROM agua_comandos
+    WHERE tipo IN ('abrir_v1','abrir_v2') AND executado_em IS NULL ORDER BY id DESC`;
+  for (const [i, p] of ps.entries()) {
+    const em = new Date(p.criado_em).getTime();
+    if (i === 0 && !aguaTroca && aguaTrocaPode() && Date.now() - em < AGUA_TROCA.retomarMs) {
+      aguaTroca = { id: Number(p.id), destino: p.tipo === 'abrir_v1' ? 1 : 2, fase: 'ler', por: p.solicitado_por || '', iniciada: em, giroAte: 0 };
+      aguaTrocaRodar(aguaTroca);
+    } else if (!aguaTroca || aguaTroca.id !== Number(p.id)) {
+      await sql`UPDATE agua_comandos SET executado_em = now(), ok = false,
+        resultado = 'Troca interrompida. As válvulas ficaram como estavam: confira no local.' WHERE id = ${p.id}`;
+    }
+  }
 }
 // guarda 90 dias de leitura na loja; só apaga o que a nuvem já recebeu (ou
 // tudo que passou do prazo, se a loja não fala com a nuvem)
@@ -34950,7 +35127,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
  var RELES=['Lavar filtro 1 (válvulas C1 e D1)','Lavar filtro 2 (válvulas C2 e D2)','Descarte do enxágue (válvula E)','Bomba 4 em modo retrolavagem','Entrada do filtro 1 (válvula A)','Saída pra caixa superior (válvula B)'];
  function posFiltrar(pe){var n=pe.nomes||[],r=[],i;if(n.length<6)return '000011';for(i=0;i<6;i++)r.push(String(n[i]).toUpperCase().indexOf('NORMAL: LIGADO')>=0?'1':'0');return r.join('')}
  function nomeRele(pe,i){var n=(pe.nomes||[])[i];if(!n)return RELES[i];n=String(n);var k=n.indexOf(' - ');return k>=0&&k<4?n.substring(k+3):n}
- var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',config:'Configuração'};
+ var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',config:'Configuração',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1'};
  var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
  function cartaoFiltros(d){
@@ -34980,7 +35157,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   if(rs.length){h+='<div style="margin-top:12px"><b style="font-size:14px">Retrolavagens</b>';
    rs.forEach(function(r){h+='<div class="hist">'+hora(r.iniciadoEm)+(r.teste?' · teste':'')+' · '+esc(r.terminadoEm?(r.resultado||'terminou'):'em andamento')+' <span class="fraco">· pedida '+(r.origem==='nuvem'?'pelo Concilia online':(r.origem==='loja'?'nesta tela':'na própria placa'))+(r.por?' por '+esc(r.por):'')+'</span></div>'});h+='</div>'}
   if(cs.length){h+='<div style="margin-top:12px"><b style="font-size:14px">Últimos comandos</b>';
-   cs.forEach(function(r){h+='<div class="hist">'+hora(r.em)+' · '+esc(ACOES[r.tipo]||r.tipo)+(r.por?' · '+esc(r.por):'')+(r.origem==='nuvem'?' (online)':'')+' · <span class="'+(r.ok===false?'critico':'fraco')+'">'+esc(r.resultado||'')+'</span></div>'});h+='</div>'}
+   cs.forEach(function(r){h+='<div class="hist">'+hora(r.em)+' · '+esc(ACOES[r.tipo]||r.tipo)+(r.por?' · '+esc(r.por):'')+(r.origem==='nuvem'?' (online)':'')+' · <span class="'+(r.ok===false?'critico':'fraco')+'">'+esc(r.resultado||(/^abrir_v/.test(r.tipo)?'em andamento':''))+'</span></div>'});h+='</div>'}
   return h+'</div>';
  }
  function mandar(rota,corpo,certo){
@@ -34996,6 +35173,10 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   var a=b.getAttribute('data-acao');
   if(a==='salvar-url'){var i=document.getElementById('placa-url');mandar('/api/agua/config',{placa_url:i?i.value:''},'Endereço da placa salvo.');return}
   if(a==='salvar-alturas'){var o={};['altura_terrea','altura_intermediaria','altura_superior'].forEach(function(k){var i=document.getElementById(k);if(i)o[k]=i.value});mandar('/api/agua/config',o,'Altura das caixas salva.');return}
+  if(a==='abrir-v1'||a==='abrir-v2'){var dn=a==='abrir-v1'?1:2,ab=dn===1?'V1 (térrea)':'V2 (irrigação)',fe=dn===1?'V2 (irrigação)':'V1 (térrea)';
+   if(!confirm('Abrir a '+ab+' e depois fechar a '+fe+'? O sistema abre a '+ab+', espera ela girar e só então fecha a '+fe+'.'))return;
+   mandar('/api/agua/valvula',{destino:dn},'Troca pedida.');return}
+  if(a==='salvar-giro'){var gi=document.getElementById('valvula_giro_seg');mandar('/api/agua/config',{valvula_giro_seg:gi?gi.value:''},'Tempo de giro salvo.');return}
   if(a==='retrolavar'&&!confirm('Iniciar a retrolavagem dos filtros agora? Dura 9 minutos; a bomba 4 roda 8 min 20 s sem as boias da caixa superior e a dosadora fica cortada.'))return;
   if(a==='retro_teste'&&!confirm('Rodar o teste rápido (43 segundos)? Os relés vão estalar na sequência da retrolavagem, inclusive o da bomba 4 em modo retrolavagem.'))return;
   if(a==='retro_parar'&&!confirm('Parar a retrolavagem e voltar a filtrar?'))return;
@@ -35050,7 +35231,19 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   (function(){if(!tu||tuVelha)return;var a=tu.valvulas,v1=null,v2=null,i;for(i=0;i<a.length;i++){if(a[i].id===1)v1=a[i];if(a[i].id===2)v2=a[i]}
    if(!v1||!v2||v1.erro||v2.erro||v1.online===false||v2.online===false||v1.comando==null||v2.comando==null)return;
    if(v1.comando!==v2.comando)h+='<div class="peq">Válvulas como devem ficar: <b>Válvula '+(v1.comando?'01':'02')+' aberta</b> (ligada) e Válvula '+(v1.comando?'02':'01')+' fechada (desligada).</div>';
+   else if(v1.comando&&d.troca&&d.troca.ativa)h+='<div class="peq">As duas válvulas estão abertas enquanto a troca termina.</div>';
    else h+='<div class="peq"><b class="critico">Atenção: as duas válvulas estão '+(v1.comando?'ligadas (abertas)':'desligadas (fechadas)')+'. Tem que ficar sempre uma aberta e uma fechada — confira no local.</b></div>'})();
+  if(d.valvulas&&d.valvulas.podeComandar){var tr=d.troca&&d.troca.ativa?d.troca:null,e1=vE(1),e2=vE(2);
+   h+='<div style="margin-top:12px;border-top:1px solid #d3dcdf;padding-top:12px">';
+   if(tr){var nd=tr.destino===1?'V1 (térrea)':'V2 (irrigação)',no=tr.destino===1?'V2 (irrigação)':'V1 (térrea)';
+    h+='<div style="font-size:15px;margin-bottom:8px"><b class="aviso">Troca em andamento: '+(tr.fase==='girar'?nd+' abrindo, falta '+tr.faltaSeg+' s de giro pra fechar a '+no:(tr.fase==='fechar'?'fechando a '+no:(tr.fase==='abrir'?'abrindo a '+nd:'lendo as válvulas')))+'.</b></div>'}
+   h+='<div class="acoes"><button type="button" class="btn2 sec" data-acao="abrir-v1"'+(OCUPADO||tr||(e1===true&&e2===false)?' disabled':'')+'>Abrir V1 (térrea) e fechar V2</button><button type="button" class="btn2 sec" data-acao="abrir-v2"'+(OCUPADO||tr||(e2===true&&e1===false)?' disabled':'')+'>Abrir V2 (irrigação) e fechar V1</button></div>';
+   h+='<div class="peq" style="margin-top:6px">O sistema abre a escolhida, espera o giro e só então fecha a outra. Se a que abre não confirmar, a outra não é fechada. Precisa de internet.</div>';
+   h+='<label class="peq" style="display:block;margin-top:8px">Tempo de giro da válvula, em segundos <input class="campo" style="width:90px" id="valvula_giro_seg" inputmode="numeric" value="'+esc(c.valvula_giro_seg==null?120:c.valvula_giro_seg)+'"> <button type="button" class="btn2 sec" data-acao="salvar-giro">Salvar</button></label>';
+   var vc=(d.comandos||[]).filter(function(x){return x.tipo==='abrir_v1'||x.tipo==='abrir_v2'})[0];
+   if(vc&&vc.resultado)h+='<div class="peq" style="margin-top:6px">Último pedido de troca, '+hora(vc.em)+', '+esc(vc.por||'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
+   if(MSG&&!(MSG==='Troca pedida.'&&!tr))h+='<div style="margin-top:8px;font-size:14px"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
+   h+='</div>'}
   if(pe&&pe.adam){h+='<div class="peq" style="margin-top:6px">Medidor (ADAM): '+(ad?'conversando com a placa':'sem comunicação com a placa')+(pe.versao?' · programa da placa '+esc(pe.versao):'')+'</div>';
    h+='<div style="margin-top:10px;font-size:14px">Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
    [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
@@ -35076,14 +35269,14 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   h+='<div class="peq" style="margin-top:10px">Para a placa do quadro gravar a leitura (rede interna): POST <code>'+esc(location.origin)+'/api/agua/leitura</code> com a senha <code>'+esc(d.placa&&d.placa.token)+'</code> no cabeçalho <code>x-agua-token</code>.</div></div></div>';
   var cu=document.getElementById('placa-url'),foco=!!cu&&document.activeElement===cu,dig=foco?cu.value:null;
   // altura das caixas: o que está sendo digitado não some no redesenho
-  var ALTS=['altura_terrea','altura_intermediaria','altura_superior'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
+  var ALTS=['altura_terrea','altura_intermediaria','altura_superior','valvula_giro_seg'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
    av=af?ALTS.map(function(k){var i=document.getElementById(k);return i?i.value:null}):null;
   APP.innerHTML=h;
   if(foco){cu=document.getElementById('placa-url');if(cu){cu.value=dig;cu.focus()}}
   if(af){ALTS.forEach(function(k,n){var i=document.getElementById(k);if(i&&av[n]!=null)i.value=av[n]});var fi=document.getElementById(af);if(fi)fi.focus()}
   // durante a retrolavagem acompanha passo a passo
   if(RAPIDO){clearTimeout(RAPIDO);RAPIDO=null}
-  if(pe&&pe.ciclo&&pe.ciclo.ativo)RAPIDO=setTimeout(carregar,3000);
+  if((pe&&pe.ciclo&&pe.ciclo.ativo)||(d.troca&&d.troca.ativa))RAPIDO=setTimeout(carregar,3000);
   var av=d.alarmes.filter(function(a){return a.avisar});
   document.getElementById('reaviso').textContent=c.reaviso_min==null?30:c.reaviso_min;
   if(av.length){document.getElementById('alerta-itens').innerHTML=av.map(function(a){return '<div class="it"><b>'+esc(a.titulo)+'</b>'+esc(a.detalhe)+'<div class="peq">Desde '+hora(a.abertoEm)+'</div></div>'}).join('');AL.style.display='flex';AL.setAttribute('data-ids',av.map(function(a){return a.id}).join(','))}
@@ -36024,6 +36217,14 @@ const server = http.createServer(async (req, res) => {
       const b = (await readBody(req)) || {};
       if (p === '/api/agua/config') return res.end(JSON.stringify(await apiAguaConfig(b, g.nome || g.login)));
       return res.end(JSON.stringify(await aguaPlacaComando(String(b.acao || ''), g.nome || g.login, 'loja')));
+    }
+    if (p === '/api/agua/valvula') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      const b = (await readBody(req)) || {};
+      return res.end(JSON.stringify(await aguaTrocaPedir(Number(b.destino), g.nome || g.login, 'loja')));
     }
     // ---- PAINEL DO GERENTE (/gerente): entrar, resumo ao vivo e ações ----
     if (p === '/gerente') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(GERENTE_HTML); }

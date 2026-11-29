@@ -142,12 +142,16 @@ const Body = z.object({
   retrolavagens: z.array(Retrolavagem).max(50).default([]),
   comandos_feitos: z.array(ComandoFeito).max(60).default([]),
   tuya: PedidoTuya.optional(),
+  /** A loja sabe conduzir a troca das válvulas (versão nova do servidor). */
+  valvulas_v: z.coerce.number().optional(),
 });
 /** Leitura da Tuya mais nova que isso é reaproveitada (cota de chamadas da conta). */
 const TUYA_REUSO_SEG = 40;
 
 /** Pedidos do online que a loja executa na placa. Relé avulso e teste não passam. */
 const TIPOS_DA_PLACA = ['retrolavar', 'retro_parar', 'filtrar'];
+/** Troca das válvulas do barrilete: só vai pra loja que avisa que sabe fazer. */
+const TIPOS_DE_VALVULA = ['abrir_v1', 'abrir_v2'];
 /** Pedido que a loja não buscou nesse tempo não é mais executado. */
 const PEDIDO_EXPIRA_MIN = 10;
 
@@ -318,17 +322,18 @@ export async function POST(request: Request) {
         where executado_em is null
           and coalesce(entregue_em, criado_em) < now() - make_interval(mins => ${PEDIDO_EXPIRA_MIN})`);
       // entrega UMA vez: marca na mesma instrução que lê
+      const aceita = parsed.data.valvulas_v ? [...TIPOS_DA_PLACA, ...TIPOS_DE_VALVULA] : TIPOS_DA_PLACA;
       const entregues = (await db.execute(sql`
         update agua_comandos set entregue_em = now()
         where id in (
           select id from agua_comandos
           where executado_em is null and entregue_em is null
-            and tipo in ('retrolavar', 'retro_parar', 'filtrar')
+            and tipo in (${sql.join(aceita.map((t) => sql`${t}`), sql`, `)})
           order by id limit 5
         )
         returning id, tipo, solicitado_nome`)) as unknown as { id: number | string; tipo: string; solicitado_nome: string | null }[];
       comandos = [...entregues]
-        .filter((c) => TIPOS_DA_PLACA.includes(c.tipo))
+        .filter((c) => aceita.includes(c.tipo))
         .map((c) => ({ id: Number(c.id), tipo: c.tipo, por: c.solicitado_nome || 'Concilia online' }))
         .sort((a, b) => a.id - b.id);
     } catch (err) {

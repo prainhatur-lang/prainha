@@ -93,6 +93,8 @@ export interface AguaEstado {
   retrolavagens?: AguaRetrolavagem[];
   /** Pedidos feitos aqui no online (a loja busca e executa). */
   comandos?: AguaComando[];
+  /** Trocas das válvulas pedidas no online. */
+  comandosValvula?: AguaComando[];
   /** Disjuntores das bombas e válvulas na Tuya (só leitura); null = nunca lido. */
   tuya?: AguaTuya | null;
 }
@@ -100,11 +102,14 @@ export interface AguaEstado {
 /** O que o online pode pedir pra placa dos filtros (a loja executa). */
 export const AGUA_TIPOS_PLACA = ['retrolavar', 'retro_parar', 'filtrar'] as const;
 export type AguaTipoPlaca = (typeof AGUA_TIPOS_PLACA)[number];
+/** Troca das válvulas do barrilete: abre a indicada e, depois do giro, fecha a outra. */
+export const AGUA_TIPOS_VALVULA = ['abrir_v1', 'abrir_v2'] as const;
+export type AguaTipoValvula = (typeof AGUA_TIPOS_VALVULA)[number];
 
 /** Placa dos filtros, retrolavagens e pedidos. Vazio se a migration da placa não rodou. */
-async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos' | 'tuya'>> {
+async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos' | 'comandosValvula' | 'tuya'>> {
   try {
-    const [placas, retros, comandos] = await Promise.all([
+    const [placas, retros, comandos, trocas] = await Promise.all([
       db.select().from(schema.aguaPlaca).where(eq(schema.aguaPlaca.id, 1)),
       db.select().from(schema.aguaRetrolavagens).orderBy(desc(schema.aguaRetrolavagens.iniciadoEm)).limit(8),
       db
@@ -113,6 +118,12 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
         .where(inArray(schema.aguaComandos.tipo, [...AGUA_TIPOS_PLACA]))
         .orderBy(desc(schema.aguaComandos.id))
         .limit(8),
+      db
+        .select()
+        .from(schema.aguaComandos)
+        .where(inArray(schema.aguaComandos.tipo, [...AGUA_TIPOS_VALVULA]))
+        .orderBy(desc(schema.aguaComandos.id))
+        .limit(4),
     ]);
     const p = placas[0];
     return {
@@ -146,11 +157,44 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
         resultado: c.resultado,
         ok: c.ok,
       })),
+      comandosValvula: trocas.map((c) => ({
+        id: c.id,
+        em: c.criadoEm.toISOString(),
+        tipo: c.tipo,
+        por: c.solicitadoNome,
+        entregueEm: c.entregueEm ? c.entregueEm.toISOString() : null,
+        executadoEm: c.executadoEm ? c.executadoEm.toISOString() : null,
+        resultado: c.resultado,
+        ok: c.ok,
+      })),
     };
   } catch (e) {
     console.error('[agua] placa dos filtros indisponível', e instanceof Error ? e.message : e);
-    return { placa: null, retrolavagens: [], comandos: [], tuya: null };
+    return { placa: null, retrolavagens: [], comandos: [], comandosValvula: [], tuya: null };
   }
+}
+
+/**
+ * Pede a troca das válvulas do barrilete. Não executa nada: a loja busca no
+ * próximo envio e conduz (abre a indicada, espera o giro, fecha a outra). Uma
+ * troca por vez — com outra na fila, recusa.
+ */
+export async function pedirTrocaValvula(
+  tipo: AguaTipoValvula,
+  userId: string,
+  nome: string,
+): Promise<{ ok: true; id: number } | { ok: false; erro: string }> {
+  const [esperando] = await db
+    .select({ id: schema.aguaComandos.id })
+    .from(schema.aguaComandos)
+    .where(and(inArray(schema.aguaComandos.tipo, [...AGUA_TIPOS_VALVULA]), isNull(schema.aguaComandos.executadoEm)))
+    .limit(1);
+  if (esperando) return { ok: false, erro: 'Já existe uma troca de válvula em andamento. Espere terminar.' };
+  const [novo] = await db
+    .insert(schema.aguaComandos)
+    .values({ tipo, solicitadoPor: userId, solicitadoNome: nome })
+    .returning({ id: schema.aguaComandos.id });
+  return { ok: true, id: novo.id };
 }
 
 /**

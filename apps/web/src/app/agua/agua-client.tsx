@@ -98,6 +98,8 @@ const PEDIDOS: Record<string, string> = {
   retrolavar: 'Iniciar retrolavagem',
   retro_parar: 'Parar retrolavagem',
   filtrar: 'Voltar pra filtrar',
+  abrir_v1: 'Abrir V1 (térrea) e fechar V2',
+  abrir_v2: 'Abrir V2 (irrigação) e fechar V1',
 };
 const quando = (iso: string | null | undefined) =>
   iso
@@ -300,6 +302,110 @@ function CartaoFiltros({
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Troca das válvulas do barrilete. Não existe "fechar" sozinho: o pedido abre a
+ * indicada, a loja espera o giro e só então fecha a outra (regra do dono: nunca
+ * as duas fechadas juntas).
+ */
+function ControleValvulas({
+  pedidos,
+  podeComandar,
+  estadoDe,
+  aoPedir,
+}: {
+  pedidos: AguaComando[];
+  podeComandar: boolean;
+  estadoDe: (n: 1 | 2) => boolean | null;
+  aoPedir: () => void;
+}) {
+  const [enviando, setEnviando] = useState(false);
+  const [msg, setMsg] = useState<{ tom: Tom; texto: string } | null>(null);
+  const emCurso = pedidos.some((p) => !p.executadoEm);
+
+  async function pedir(n: 1 | 2) {
+    const abre = n === 1 ? 'V1 (térrea)' : 'V2 (irrigação)';
+    const fecha = n === 1 ? 'V2 (irrigação)' : 'V1 (térrea)';
+    if (
+      !window.confirm(
+        `Abrir a ${abre} e depois fechar a ${fecha}?\n\nA loja abre a ${abre}, espera ela girar e só então fecha a ${fecha}. O pedido sai em até 1 minuto.`,
+      )
+    )
+      return;
+    setEnviando(true);
+    setMsg(null);
+    try {
+      const r = await fetch('/api/agua/comando', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tipo: n === 1 ? 'abrir_v1' : 'abrir_v2' }),
+      });
+      const d = await r.json().catch(() => null);
+      if (r.ok && d?.ok) setMsg({ tom: 'ok', texto: 'Pedido registrado. A loja começa a troca em até 1 minuto.' });
+      else setMsg({ tom: 'critico', texto: d?.error || 'Não foi possível registrar o pedido.' });
+      aoPedir();
+    } catch {
+      setMsg({ tom: 'critico', texto: 'Sem conexão. O pedido não foi registrado.' });
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  if (!podeComandar && pedidos.length === 0) return null;
+  return (
+    <div className="mt-3 border-t border-[#d3dcdf] pt-3">
+      {podeComandar && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            {([1, 2] as const).map((n) => {
+              const jaEsta = estadoDe(n) === true && estadoDe(n === 1 ? 2 : 1) === false;
+              const trava = enviando || emCurso || jaEsta;
+              return (
+                <button
+                  key={n}
+                  type="button"
+                  disabled={trava}
+                  onClick={() => pedir(n)}
+                  className={`rounded-lg border px-3 py-2.5 text-sm font-semibold ${
+                    trava
+                      ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400'
+                      : 'border-[#0d6f8a] bg-white text-[#0d6f8a] hover:bg-[#eef2f3]'
+                  }`}
+                >
+                  {PEDIDOS[n === 1 ? 'abrir_v1' : 'abrir_v2']}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1.5 text-xs text-[#5b6f75]">
+            Abre a escolhida, espera o giro e só então fecha a outra. Se a que abre não confirmar, a outra não é fechada.
+          </p>
+        </>
+      )}
+      {msg && <p className={`mt-1.5 text-sm font-semibold ${TOM[msg.tom].texto}`}>{msg.texto}</p>}
+      {pedidos.length > 0 && (
+        <ul className="mt-2 space-y-1 text-xs">
+          {pedidos.map((c) => (
+            <li key={c.id} className="flex flex-wrap gap-x-2">
+              <span className="text-[#5b6f75]">{quando(c.em)}</span>
+              <span>{PEDIDOS[c.tipo] ?? c.tipo}</span>
+              <span className="text-[#5b6f75]">{c.por ?? ''}</span>
+              <b
+                className={c.executadoEm ? (c.ok ? 'text-[#1f8a4c]' : 'text-[#c0302b]') : 'text-[#b26a00]'}
+              >
+                {c.executadoEm
+                  ? c.resultado || (c.ok ? 'feito' : 'não executado')
+                  : c.entregueEm
+                    ? 'em andamento na loja'
+                    : 'esperando a loja'}
+              </b>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -566,6 +672,12 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
             </div>
           );
         })()}
+        <ControleValvulas
+          pedidos={estado.comandosValvula ?? []}
+          podeComandar={podeComandar}
+          estadoDe={valvulaEstado}
+          aoPedir={() => setRecarregar((n) => n + 1)}
+        />
       </div>
 
       <div className={CARD}>

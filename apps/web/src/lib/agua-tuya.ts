@@ -1,7 +1,8 @@
 // Água do Prainha — leitura dos disjuntores inteligentes das bombas e das
 // válvulas na nuvem da Tuya (dono 28/11/2026). SÓ LEITURA: este arquivo não
-// importa nem chama nada que comande aparelho. Ligar/desligar bomba e trocar
-// válvula é etapa posterior, com a trava V1/V2, e só com o ok do dono.
+// importa nem chama nada que comande aparelho. A troca das válvulas (dono
+// 29/11/2026) fica em lib/agua-valvula.ts, com a trava V1/V2. Ligar/desligar
+// bomba continua fora, e só com o ok do dono.
 //
 // Os aparelhos da água NÃO entram em tuya_dispositivo de propósito: lá o
 // painel do gerente tem tecla de liga/desliga, e bomba não é lâmpada.
