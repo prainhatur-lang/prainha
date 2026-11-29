@@ -124,6 +124,62 @@ export async function getDeviceInfo(tuyaDeviceId: string): Promise<TuyaDeviceInf
   return tuyaFetch<TuyaDeviceInfo>('GET', `/v1.0/devices/${tuyaDeviceId}`, undefined, token);
 }
 
+export interface TuyaAparelhoRede {
+  id: string;
+  /** Endereço físico (MAC), pra achar o aparelho na rede da loja. */
+  mac: string | null;
+  /** true = não fala Wi-Fi: passa por uma central (Zigbee/Bluetooth). */
+  sub: boolean | null;
+  categoria: string | null;
+  produto: string | null;
+  /** Chave local do aparelho. SEGREDO: não registrar em log nem gravar em banco. */
+  chave: string | null;
+  erro: string | null;
+}
+
+/**
+ * O que é preciso pra falar com um aparelho direto pela rede da loja, sem a
+ * nuvem: MAC, se é Wi-Fi e a chave local. Só leitura na Tuya.
+ */
+export async function getAparelhosRede(ids: string[]): Promise<TuyaAparelhoRede[]> {
+  const token = await getAccessToken();
+  let macs: { id: string; mac?: string }[] = [];
+  try {
+    macs = await tuyaFetch<{ id: string; mac?: string }[]>(
+      'GET',
+      `/v1.0/devices/factory-infos?device_ids=${ids.join(',')}`,
+      undefined,
+      token,
+    );
+  } catch {
+    macs = [];
+  }
+  return Promise.all(
+    ids.map(async (id) => {
+      const mac = macs.find((m) => m.id === id)?.mac ?? null;
+      try {
+        const d = await tuyaFetch<{ local_key?: string; sub?: boolean; category?: string; product_name?: string }>(
+          'GET',
+          `/v1.0/devices/${id}`,
+          undefined,
+          token,
+        );
+        return {
+          id,
+          mac,
+          sub: typeof d.sub === 'boolean' ? d.sub : null,
+          categoria: d.category ?? null,
+          produto: d.product_name ?? null,
+          chave: d.local_key ?? null,
+          erro: null,
+        };
+      } catch (e) {
+        return { id, mac, sub: null, categoria: null, produto: null, chave: null, erro: (e instanceof Error ? e.message : String(e)).slice(0, 160) };
+      }
+    }),
+  );
+}
+
 export interface TuyaAparelhoConta {
   id: string;
   name: string;

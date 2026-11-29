@@ -1,6 +1,7 @@
 // VÁLVULAS DO BARRILETE (Prainha Bar) — o servidor da loja conduz a troca e usa
 // esta rota pra falar com a Tuya (as chaves ficam aqui na nuvem). Três ações:
-// ler, abrir e fechar, nas duas válvulas e em mais nada. A regra "nunca as duas
+// ler, abrir e fechar, nas duas válvulas e em mais nada (e 'rede', que só
+// entrega à loja o MAC e a chave local das duas, pra ela falar pela rede dela). A regra "nunca as duas
 // fechadas" é conferida de novo aqui, com leitura na hora (lib/agua-valvula).
 // Auth: HMAC das rotas /api/loja (PAGAR_MESA_SECRET) sobre
 // [f, 'agua-valvula:<acao>:<valvula>', e], validade curta. Só a filial do Bar.
@@ -18,7 +19,7 @@ const Body = z.object({
   f: z.string().regex(/^[0-9a-f-]{36}$/i),
   e: z.number().int(),
   s: z.string(),
-  acao: z.enum(['ler', 'abrir', 'fechar']),
+  acao: z.enum(['ler', 'abrir', 'fechar', 'rede']),
   valvula: z.union([z.literal(1), z.literal(2)]),
 });
 
@@ -49,7 +50,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, erro: 'as válvulas da água são de outra casa' }, { status: 403 });
   }
   try {
-    const { lerValvulas, comandarValvula } = await import('@/lib/agua-valvula');
+    const { lerValvulas, comandarValvula, redeDasValvulas } = await import('@/lib/agua-valvula');
+    // rede: o que a loja precisa pra falar com as válvulas pela rede dela (só leitura)
+    if (acao === 'rede') return NextResponse.json({ ok: true, valvulas: await redeDasValvulas() });
     const r = acao === 'ler' ? await lerValvulas() : await comandarValvula(acao, valvula);
     if (acao !== 'ler') console.log('[agua] válvula', acao, valvula, r.ok ? 'ok' : r.erro);
     return NextResponse.json(r);

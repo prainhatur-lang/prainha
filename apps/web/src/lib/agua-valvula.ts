@@ -72,6 +72,21 @@ async function guardar(valvulas: AguaTuyaValvula[]) {
   }
 }
 
+/**
+ * O que a loja precisa pra falar com as duas válvulas direto pela rede dela
+ * (a conta Tuya recusa o comando pela nuvem): MAC, se é Wi-Fi e a chave local.
+ * Só leitura. A chave é segredo: sai só pra loja, por rota assinada, e não é
+ * registrada em log nem gravada no banco da nuvem.
+ */
+export async function redeDasValvulas() {
+  const { getAparelhosRede } = await import('@/lib/tuya');
+  const r = await getAparelhosRede([APARELHO[1], APARELHO[2]]);
+  return ([1, 2] as NumeroValvula[]).map((n) => {
+    const a = r.find((x) => x.id === APARELHO[n]);
+    return { valvula: n, device: APARELHO[n], mac: a?.mac ?? null, sub: a?.sub ?? null, categoria: a?.categoria ?? null, produto: a?.produto ?? null, chave: a?.chave ?? null, erro: a?.erro ?? 'sem resposta' };
+  });
+}
+
 export async function lerValvulas(): Promise<ResultadoValvula> {
   const l = await ler();
   const ok = l.valvulas.length === 2 && l.valvulas.every((v) => !v.erro);
