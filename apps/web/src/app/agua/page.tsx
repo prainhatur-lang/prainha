@@ -27,7 +27,7 @@ export default async function AguaPage() {
   const podeComandar = await podeUsuario(user.id, 'agua.control');
 
   return (
-    <main className="min-h-screen bg-slate-50">
+    <main className="min-h-screen bg-[#eef2f3]">
       <AppHeader userEmail={user.email} />
       <AguaClient inicial={estado} podeComandar={podeComandar} />
     </main>

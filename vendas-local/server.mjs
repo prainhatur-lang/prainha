@@ -34869,28 +34869,48 @@ async function aguaPoda() {
 const AGUA_HTML = `<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Água do Prainha</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#f1f5f9;color:#0f172a}
-.wrap{max-width:980px;margin:0 auto;padding:14px}
-h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 10px}
-.sub{color:#64748b;font-size:13px;margin-top:2px}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-top:12px}
-.topo{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
-.topo a{color:#0369a1;font-size:14px;text-decoration:none;white-space:nowrap}
-.ok{color:#047857}.aviso{color:#b45309}.critico{color:#b91c1c}.fraco{color:#64748b}
-.b-ok{border-color:#059669}.b-aviso{border-color:#f59e0b}.b-critico{border-color:#dc2626}
-.geral{font-size:20px;font-weight:600}
-.caixas{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.tanque{position:relative;height:140px;margin-top:6px;border:2px solid #64748b;border-top:0;border-radius:0 0 12px 12px;background:#e0f2fe;overflow:hidden}
-.agua{position:absolute;left:0;right:0;bottom:0;background:#0ea5e9}
-.pct{position:absolute;left:0;right:0;top:8px;text-align:center;font-size:24px;font-weight:600}
-.peq{font-size:12px;color:#64748b;margin-top:4px}
-.bombas{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
-.bomba{border:1px solid #e2e8f0;border-left:4px solid #cbd5e1;border-radius:8px;padding:10px}
-.bomba.l-ok{border-left-color:#059669}.bomba.l-aviso{border-left-color:#f59e0b}.bomba.l-critico{border-left-color:#dc2626}
-.bomba .linha{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
-.amp{font-size:24px;font-weight:600}
-.chk{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #f1f5f9;font-size:14px}
-.chk b{width:88px;flex:none}
+:root{--bg:#eef2f3;--surface:#fff;--ink:#14262b;--muted:#5b6f75;--line:#d3dcdf;--accent:#0d6f8a;--water:#3aa3c2;--water-soft:#d7edf3;--ok:#1f8a4c;--ok-soft:#dff3e6;--warn:#b26a00;--warn-soft:#fbecd2;--crit:#c0302b;--crit-soft:#fbe0de;--cond:"Barlow Condensed","Roboto Condensed","Arial Narrow",sans-serif-condensed,"Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;font-family:Barlow,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.4}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+h1,h2{font-family:var(--cond);font-weight:600;margin:0;line-height:1.1}h1{font-size:34px}h2{font-size:22px;margin:0 0 12px}
+.sub{color:var(--muted);font-size:14px;margin-top:2px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.g57{display:grid;gap:16px;grid-template-columns:minmax(0,5fr) minmax(0,7fr);align-items:start}
+.g11{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.topo{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.topo a{color:var(--accent);font-size:14px;text-decoration:none;white-space:nowrap}
+.pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 11px;font-size:13px}
+.pill i{width:9px;height:9px;border-radius:50%;background:var(--ok)}.pill.aviso i{background:var(--warn)}.pill.critico i{background:var(--crit)}.pill.fraco i{background:var(--muted)}.pill.aviso,.pill.critico,.pill.fraco{color:var(--ink)}
+.ok{color:var(--ok)}.aviso{color:var(--warn)}.critico{color:var(--crit)}.fraco{color:var(--muted)}
+.faixa{border-left:6px solid var(--muted)}
+.faixa.b-ok{background:var(--ok-soft);border-color:var(--ok)}.faixa.b-aviso{background:var(--warn-soft);border-color:var(--warn)}.faixa.b-critico{background:var(--crit-soft);border-color:var(--crit)}
+.faixa .geral{font-size:26px}
+.geral{font-family:var(--cond);font-size:22px;font-weight:600;line-height:1.15}
+.it-al{display:flex;gap:10px;margin-top:10px;font-size:15px}
+.it-al>i{flex:none;width:14px;height:14px;border-radius:50%;margin-top:4px;background:var(--warn)}.it-al>i.critico{background:var(--crit);animation:pisca 1s steps(2,jump-none) infinite}
+@keyframes pisca{from{opacity:1}to{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.it-al>i.critico{animation:none}}
+.caixas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.cx-nome{font-family:var(--cond);font-size:20px;font-weight:600;line-height:1.1}
+.cx-uso{font-size:12px;color:var(--muted);min-height:34px;margin-top:2px}
+.tanque{position:relative;height:170px;margin-top:6px;border:2px solid var(--ink);border-top:0;border-radius:0 0 8px 8px;background:var(--water-soft);overflow:hidden}
+.agua{position:absolute;left:0;right:0;bottom:0;background:var(--water)}
+.minimo{position:absolute;left:0;right:0;border-top:2px dashed var(--crit)}
+.pct{position:absolute;left:0;right:0;top:10px;text-align:center;font-family:var(--cond);font-size:30px;font-weight:600;line-height:1}
+.peq{font-size:13px;color:var(--muted);margin-top:4px}
+.tag{display:inline-block;border-radius:5px;padding:2px 8px;font-size:13px;font-weight:600;background:var(--bg);color:var(--muted);line-height:1.35}
+.tag.ok{background:var(--ok-soft);color:var(--ok)}.tag.aviso{background:var(--warn-soft);color:var(--warn)}.tag.critico{background:var(--crit-soft);color:var(--crit)}.tag.agua-t{background:var(--water-soft);color:var(--accent)}
+.barr{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:14px}
+.bombas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.bomba{border:1px solid var(--line);border-left:5px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column}
+.bomba.l-ok{border-left-color:var(--ok)}.bomba.l-aviso{border-left-color:var(--warn)}.bomba.l-critico{border-left-color:var(--crit)}
+.bomba .linha{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.bomba .linha b{font-family:var(--cond);font-size:20px;font-weight:600;line-height:1.1}
+.amp{font-family:var(--cond);font-size:28px;font-weight:600;line-height:1.2;margin-top:4px}
+.bomba>button{margin-top:10px;width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);font:inherit;font-size:13px;cursor:not-allowed}
+.chk{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:14.5px}
+.chk .tag{min-width:86px;flex:none;text-align:center}
 #alerta{display:none;position:fixed;inset:0;z-index:99999;align-items:center;justify-content:center;padding:14px;background:rgba(170,20,20,.94)}
 #alerta .cx{background:#fff;border:4px solid #b91c1c;border-radius:12px;padding:20px;max-width:640px;width:100%;max-height:100%;overflow:auto}
 #alerta .tt{font-size:26px;font-weight:700;color:#b91c1c;margin-bottom:8px}
@@ -34898,20 +34918,21 @@ h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 10px}
 #alerta .it b{font-size:19px;display:block}
 #alerta button{margin-top:12px;width:100%;border:0;border-radius:8px;background:#b91c1c;color:#fff;font-size:18px;font-weight:600;padding:14px}
 .entrar{max-width:420px;margin:60px auto;text-align:center}
-.entrar a{display:inline-block;margin-top:14px;background:#0f172a;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none}
-code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-break:break-all}
-.reles{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:10px}
-.rele{border:1px solid #e2e8f0;border-left:4px solid #cbd5e1;border-radius:8px;padding:8px;font-size:13px}
-.rele.on{border-left-color:#0ea5e9;background:#f0f9ff}
-.rele span{display:block;font-size:12px;color:#64748b;margin-top:2px}.rele.on span{color:#0369a1;font-weight:600}
-.barra{height:8px;border-radius:4px;background:#e2e8f0;margin-top:8px;overflow:hidden}.barra i{display:block;height:100%;background:#f59e0b}
-.acoes{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:12px}
-.acoes button,.btn2{padding:11px;border:1px solid #0f172a;border-radius:8px;background:#0f172a;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
-.acoes button.sec,.btn2.sec{background:#fff;color:#0f172a}
-.acoes button:disabled,.btn2:disabled{background:#f1f5f9;border-color:#cbd5e1;color:#94a3b8;cursor:not-allowed}
-.hist{font-size:13px;padding:5px 0;border-bottom:1px solid #f1f5f9}
-.campo{padding:9px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;width:100%;max-width:300px}
-@media(max-width:560px){.pct{font-size:19px}.tanque{height:110px}}
+.entrar a{display:inline-block;margin-top:14px;background:var(--accent);color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none}
+code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-break:break-all}
+.reles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:12px}
+.rele{border:1px solid var(--line);border-left:5px solid var(--line);border-radius:8px;padding:9px 10px;font-size:14px}
+.rele.on{border-left-color:var(--water);background:var(--water-soft)}
+.rele span{display:block;font-size:13px;color:var(--muted);margin-top:2px}.rele.on span{color:var(--accent);font-weight:600}
+.barra{height:8px;border-radius:4px;background:var(--line);margin-top:8px;overflow:hidden}.barra i{display:block;height:100%;background:var(--warn)}
+.acoes{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:14px}
+.acoes button,.btn2{padding:11px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.acoes button.sec,.btn2.sec{background:var(--surface);color:var(--accent)}
+.acoes button:disabled,.btn2:disabled{background:var(--bg);border-color:var(--line);color:var(--muted);cursor:not-allowed}
+.hist{font-size:14px;padding:6px 0;border-bottom:1px solid var(--line)}
+.campo{padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px;width:100%;max-width:300px;background:var(--surface);color:var(--ink)}
+@media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
 </style></head><body>
 <div id="alerta"><div class="cx"><div class="tt">Atenção: problema na água do Prainha</div><div id="alerta-itens"></div>
 <button id="ciente" type="button">Estou ciente</button><div class="peq">O aviso volta em <span id="reaviso">30</span> minutos se o problema continuar.</div></div></div>
@@ -34920,7 +34941,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
 (function(){
  var TOK=null;try{TOK=localStorage.getItem('gerente_tok')||null}catch(e){}
  var APP=document.getElementById('app'),AL=document.getElementById('alerta'),ULT=null,PISCA=true,FALHAS=0;
- var CAIXAS=[['nivelTerrea','Térrea',5000,'recebe dos poços e decanta'],['nivelIntermediaria','Intermediária',10000,'irrigação'],['nivelSuperior','Superior',10000,'consumo do restaurante']];
+ var CAIXAS=[['nivelTerrea','Térrea',5000,'Recebe dos poços e decanta'],['nivelIntermediaria','Intermediária',10000,'Irrigação'],['nivelSuperior','Superior',10000,'Consumo do restaurante']];
  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
  function n1(v){return v==null?'—':Number(v).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1})}
  function hora(s){if(!s)return '—';var d=new Date(s);return d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}
@@ -34998,21 +35019,25 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   var ad=pe&&pe.adam&&pe.adam.ok?pe.adam:null;
   if(!l&&ad&&!d.alarmes.length)tit='Placa dos filtros e medidor ligados';
   var idade=l?(new Date(d.agora).getTime()-new Date(l.criadoEm).getTime())/60000:null;
-  var h='<div class="topo"><div><h1>Água do Prainha</h1><div class="sub">Caixas, bombas dos poços e de recalque. Lido do servidor da loja — funciona sem internet.</div></div><a href="/gerente">Painel do gerente</a></div>';
-  h+='<div class="card b-'+tom+'"><div class="geral '+tom+'">'+tit+'</div>';
+  var h='<div class="topo"><div><h1>Água do Prainha</h1><div class="sub">Poços, caixas e bombas · '+hora(d.agora)+'</div><div class="sub">Lido do servidor da loja — funciona sem internet.</div></div><div class="pills"><span class="pill" id="pill-loja"><i></i><span>Concilia Loja (local)</span></span>'+(function(){var z=d.nuvem||{};return !z.ligada?'<span class="pill fraco"><i></i>Concilia online não ligado</span>':(z.pendentes?'<span class="pill aviso"><i></i>Concilia online: '+z.pendentes+' esperando</span>':(z.ultimoEnvio?'<span class="pill"><i></i>Concilia online sincronizado</span>':'<span class="pill fraco"><i></i>Concilia online: nada enviado ainda</span>'))})()+'<a href="/gerente">Painel do gerente</a></div></div>';
+  h+='<div class="card faixa b-'+tom+'"><div class="geral '+tom+'">'+tit+'</div>';
+  if(tom==='ok')h+='<div class="sub">Nenhum alarme ativo</div>';
   if(!l&&ad)h+='<div class="sub" style="font-size:14px;margin-top:6px">O medidor (ADAM) já conversa com a placa. O que cada sonda lê aparece embaixo de cada caixa. O percentual e os avisos de nível começam quando houver sonda com sinal e a altura da caixa cheia estiver informada (no fim do cartão das caixas). A corrente das bombas ainda não tem leitura.</div>';
   else if(!l&&pl.respondeu)h+='<div class="sub" style="font-size:14px;margin-top:6px">A placa de controle dos filtros já responde na rede da loja. Os níveis das caixas, as pressões e a corrente das bombas ainda não têm leitura: o módulo de medição não foi instalado. Avisos de nível e de bomba só começam quando ele chegar.</div>';
   else if(!l)h+='<div class="sub" style="font-size:14px;margin-top:6px">Nenhuma leitura chegou ainda. Os níveis, as pressões e a corrente das bombas aparecem aqui quando a placa do quadro estiver ligada na rede da loja. Até lá nenhum aviso é disparado.</div>';
-  d.alarmes.forEach(function(a){h+='<div style="margin-top:8px;font-size:14px"><b class="'+(a.gravidade==='critico'?'critico':'aviso')+'">'+esc(a.titulo)+'.</b> '+esc(a.detalhe)+'</div>'});
-  h+='</div><div class="card"><h2>Caixas</h2><div class="caixas">';
+  d.alarmes.forEach(function(a){h+='<div class="it-al"><i class="'+(a.gravidade==='critico'?'critico':'aviso')+'"></i><div><b class="'+(a.gravidade==='critico'?'critico':'aviso')+'">'+esc(a.titulo)+'.</b> '+esc(a.detalhe)+'</div></div>'});
+  // marca do mínimo e etiqueta de cada caixa: limites da configuração
+  var MINC={nivelTerrea:c.terrea_minimo==null?15:c.terrea_minimo,nivelSuperior:sc},LIGA=c.superior_liga==null?50:c.superior_liga;
+  function etiq(k,p){if(p==null)return ['fraco','Sem leitura'];if(MINC[k]!=null&&p<MINC[k])return ['critico','Muito baixa'];if(k==='nivelSuperior'&&p<LIGA)return ['aviso','Pedindo água'];if(p>=95)return ['agua-t','Cheia'];return ['ok','Normal']}
+  h+='</div><div class="g57"><div class="card"><h2>Caixas</h2><div class="caixas">';
   var IDX={nivelTerrea:0,nivelIntermediaria:1,nivelSuperior:2},ALT={nivelTerrea:'altura_terrea',nivelIntermediaria:'altura_intermediaria',nivelSuperior:'altura_superior'};
   function n2(v){return v==null?'—':Number(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
   function sonda(k){if(!ad)return '';var q=ad.canais[IDX[k]];if(!q)return '';
    if(q.estado!=='ok')return '<div class="peq">Sonda: '+esc(q.estado||'sem sinal')+' ('+n2(q.ma)+' mA)</div>';
    return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
-   h+='<div><b>'+k[1]+'</b><div class="tanque"><div class="agua" style="height:'+alt+'%"></div><div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div class="peq">'+k[3]+'</div>'+sonda(k[0])+'</div>'});
-  h+='</div><div class="sub" style="margin-top:10px">V1 térrea '+valv(vE(1))+' · V2 irrigação '+valv(vE(2))+' · Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+   var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua" style="height:'+alt+'%"></div>'+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+'</div>'});
+  h+='</div><div class="barr"><span>Válvulas do barrilete:</span>'+[1,2].map(function(n){var v=vE(n);return '<span class="tag '+(v==null?'fraco':(v?'agua-t':'fraco'))+'">'+(n===1?'V1 térrea ':'V2 irrigação ')+valv(v)+'</span>'}).join('')+'</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
   var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
@@ -35034,21 +35059,21 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="'+t+'" style="font-weight:600;font-size:14px">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro" style="margin-top:8px;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#f1f5f9;color:#94a3b8;font-size:13px;cursor:not-allowed">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
-  h+='</div></div>';
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
+  h+='</div></div></div>';
   if(pl.url)h+=cartaoFiltros(d);
-  h+='<div class="card"><h2>Checklist do sistema</h2>';
+  h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
    ['Válvulas V1 e V2 (pelo menos uma aberta)',vE(1)==null&&vE(2)==null?null:!!(vE(1)||vE(2))],
    ['Bombas sem falha',d.bombas.every(function(b){return !b.falha})],['Todas as bombas em automático e liberadas',d.bombas.every(function(b){return b.modo==='auto'&&b.liberada})]];
   if(pl.url){chk.push(['Placa dos filtros respondendo',pl.respondeu?!!pe:null]);
    chk.push(['Filtros na posição normal (ou em retrolavagem)',pe?(pe.ciclo.ativo||pe.reles.join('')===posFiltrar(pe)):null]);
    chk.push(['Acionamento dos relés dos filtros',pe&&pe.chip!=null?pe.chip:null])}
-  chk.forEach(function(k){h+='<div class="chk"><b class="'+(k[1]==null?'fraco':(k[1]?'ok':'critico'))+'">'+(k[1]==null?'Sem leitura':(k[1]?'OK':'Problema'))+'</b>'+k[0]+'</div>'});
+  chk.forEach(function(k){h+='<div class="chk"><span class="tag '+(k[1]==null?'fraco':(k[1]?'ok':'critico'))+'">'+(k[1]==null?'Sem leitura':(k[1]?'OK':'Problema'))+'</span>'+k[0]+'</div>'});
   h+='<div class="peq" style="margin-top:8px">Última leitura: '+(l?hora(l.criadoEm):'nenhuma ainda')+'</div></div>';
   var nv=d.nuvem||{};
   h+='<div class="card"><h2>Cópia na nuvem</h2><div class="sub" style="font-size:14px">'+(!nv.ligada?'Este servidor não está ligado ao Concilia online.':(!l&&!pl.respondeu?'Começa a enviar quando chegar a primeira leitura.':('Último envio: '+hora(nv.ultimoEnvio)+(nv.pendentes?' · <b class="aviso">'+nv.pendentes+' leitura(s) esperando a internet voltar</b>':' · tudo enviado'))))+'</div>';
-  h+='<div class="peq" style="margin-top:10px">Para a placa do quadro gravar a leitura (rede interna): POST <code>'+esc(location.origin)+'/api/agua/leitura</code> com a senha <code>'+esc(d.placa&&d.placa.token)+'</code> no cabeçalho <code>x-agua-token</code>.</div></div>';
+  h+='<div class="peq" style="margin-top:10px">Para a placa do quadro gravar a leitura (rede interna): POST <code>'+esc(location.origin)+'/api/agua/leitura</code> com a senha <code>'+esc(d.placa&&d.placa.token)+'</code> no cabeçalho <code>x-agua-token</code>.</div></div></div>';
   var cu=document.getElementById('placa-url'),foco=!!cu&&document.activeElement===cu,dig=foco?cu.value:null;
   // altura das caixas: o que está sendo digitado não some no redesenho
   var ALTS=['altura_terrea','altura_intermediaria','altura_superior'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
@@ -35070,7 +35095,7 @@ code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-br
    if(d&&d.sem_sessao){telaEntrar();return}
    if(!d||!d.ok){if(!ULT)APP.innerHTML='<div class="card">'+esc((d&&d.erro)||'Não foi possível ler a água.')+'</div>';return}
    FALHAS=0;ULT=d;desenhar(d)
-  }).catch(function(){FALHAS++;if(!ULT)APP.innerHTML='<div class="card">Sem resposta do servidor da loja. Tentando de novo…</div>'})
+  }).catch(function(){FALHAS++;var pj=document.getElementById('pill-loja');if(pj){pj.className='pill critico';pj.lastChild.textContent='Concilia Loja sem resposta'}if(!ULT)APP.innerHTML='<div class="card">Sem resposta do servidor da loja. Tentando de novo…</div>'})
  }
  document.getElementById('ciente').onclick=function(){
   var ids=(AL.getAttribute('data-ids')||'').split(',').map(Number).filter(Boolean);

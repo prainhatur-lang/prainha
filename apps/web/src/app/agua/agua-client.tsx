@@ -14,16 +14,16 @@ const dec = (n: number | null | undefined, casas: number) =>
 /** O que o disjuntor inteligente da bomba mede (só leitura). */
 function LinhaDisjuntor({ t, velha, quandoLido }: { t: AguaTuyaBomba | null; velha: boolean; quandoLido: string }) {
   if (!t) return null;
-  if (t.erro) return <div className="mt-1 text-xs text-amber-700">Disjuntor: sem leitura ({t.erro})</div>;
-  if (velha) return <div className="mt-1 text-xs text-amber-700">Disjuntor: sem leitura nova desde {quandoLido}</div>;
+  if (t.erro) return <div className="mt-1 text-xs text-[#b26a00]">Disjuntor: sem leitura ({t.erro})</div>;
+  if (velha) return <div className="mt-1 text-xs text-[#b26a00]">Disjuntor: sem leitura nova desde {quandoLido}</div>;
   return (
-    <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+    <div className="mt-1 space-y-0.5 text-xs text-[#5b6f75]">
       <div>
         Disjuntor{' '}
-        <b className={t.ligado === false ? 'text-amber-700' : 'text-slate-800'}>
+        <b className={t.ligado === false ? 'text-[#b26a00]' : 'text-slate-800'}>
           {t.ligado == null ? '—' : t.ligado ? 'ligado' : 'desligado'}
         </b>
-        {t.online === false && <b className="text-red-700"> · fora do ar (sem Wi-Fi)</b>}
+        {t.online === false && <b className="text-[#c0302b]"> · fora do ar (sem Wi-Fi)</b>}
       </div>
       <div>
         {dec(t.tensaoV, 1)} V · {t.potenciaW == null ? '—' : Math.round(t.potenciaW).toLocaleString('pt-BR')} W ·{' '}
@@ -32,7 +32,7 @@ function LinhaDisjuntor({ t, velha, quandoLido }: { t: AguaTuyaBomba | null; vel
       <div>
         {t.temperaturaC == null ? '' : `${dec(t.temperaturaC, 0)} °C · `}
         {t.fugaMa == null ? '' : `fuga ${dec(t.fugaMa, 0)} mA · `}
-        {t.falha ? <b className="text-red-700">disjuntor acusa falha (código {t.falha})</b> : 'sem falha no disjuntor'}
+        {t.falha ? <b className="text-[#c0302b]">disjuntor acusa falha (código {t.falha})</b> : 'sem falha no disjuntor'}
       </div>
     </div>
   );
@@ -42,19 +42,26 @@ const INTERVALO_MS = 30_000;
 const FUSO = 'America/Maceio';
 
 const CAIXAS = [
-  { chave: 'nivelTerrea', nome: 'Térrea', cap: 5000, nota: 'recebe dos poços e decanta' },
-  { chave: 'nivelIntermediaria', nome: 'Intermediária', cap: 10000, nota: 'irrigação' },
-  { chave: 'nivelSuperior', nome: 'Superior', cap: 10000, nota: 'consumo do restaurante' },
+  { chave: 'nivelTerrea', nome: 'Térrea', cap: 5000, nota: 'Recebe dos poços e decanta' },
+  { chave: 'nivelIntermediaria', nome: 'Intermediária', cap: 10000, nota: 'Irrigação' },
+  { chave: 'nivelSuperior', nome: 'Superior', cap: 10000, nota: 'Consumo do restaurante' },
 ] as const;
 
 const litros = (pct: number | null, cap: number) =>
   pct == null ? '—' : Math.round((pct * cap) / 100).toLocaleString('pt-BR');
 
+/** Título e número grandes, letra condensada (fonte do próprio aparelho). */
+const COND = "font-['Barlow_Condensed','Roboto_Condensed','Arial_Narrow',system-ui,sans-serif] font-semibold leading-tight";
+const CARD = 'min-w-0 rounded-[10px] border border-[#d3dcdf] bg-white p-4';
+const H2 = `${COND} mb-3 text-[22px] text-[#14262b]`;
+const TAG = 'inline-block rounded-[5px] px-2 py-0.5 text-[13px] font-semibold';
+const AGUA_TAG = 'bg-[#d7edf3] text-[#0d6f8a]';
+
 const TOM = {
-  ok: { texto: 'text-emerald-700', borda: 'border-emerald-600', faixa: 'border-l-emerald-600' },
-  aviso: { texto: 'text-amber-700', borda: 'border-amber-500', faixa: 'border-l-amber-500' },
-  critico: { texto: 'text-red-700', borda: 'border-red-600', faixa: 'border-l-red-600' },
-  fraco: { texto: 'text-slate-500', borda: 'border-slate-200', faixa: 'border-l-slate-300' },
+  ok: { texto: 'text-[#1f8a4c]', borda: 'border-[#1f8a4c] bg-[#dff3e6]', faixa: 'border-l-[#1f8a4c]', tag: 'bg-[#dff3e6] text-[#1f8a4c]', bola: 'bg-[#1f8a4c]' },
+  aviso: { texto: 'text-[#b26a00]', borda: 'border-[#b26a00] bg-[#fbecd2]', faixa: 'border-l-[#b26a00]', tag: 'bg-[#fbecd2] text-[#b26a00]', bola: 'bg-[#b26a00]' },
+  critico: { texto: 'text-[#c0302b]', borda: 'border-[#c0302b] bg-[#fbe0de]', faixa: 'border-l-[#c0302b]', tag: 'bg-[#fbe0de] text-[#c0302b]', bola: 'bg-[#c0302b]' },
+  fraco: { texto: 'text-[#5b6f75]', borda: 'border-[#d3dcdf] bg-white', faixa: 'border-l-[#d3dcdf]', tag: 'bg-[#eef2f3] text-[#5b6f75]', bola: 'bg-[#5b6f75]' },
 } as const;
 type Tom = keyof typeof TOM;
 
@@ -180,12 +187,12 @@ function CartaoFiltros({
   }
 
   return (
-    <div className={`rounded-xl border bg-white p-4 ${TOM[tom].borda}`}>
-      <h2 className="mb-2 text-lg font-semibold text-slate-900">Filtros e retrolavagem</h2>
-      <div className={`text-base font-semibold ${TOM[tom].texto}`}>{titulo}</div>
-      <p className="text-sm text-slate-600">{detalhe}</p>
+    <div className={`${CARD} border-l-[5px] ${TOM[tom].faixa}`}>
+      <h2 className={H2}>Filtros e retrolavagem</h2>
+      <div className={`${COND} text-xl ${TOM[tom].texto}`}>{titulo}</div>
+      <p className="text-sm text-[#5b6f75]">{detalhe}</p>
       {velha && (
-        <p className="mt-1 text-sm text-amber-700">
+        <p className="mt-1 text-sm text-[#b26a00]">
           Cópia de {quando(placa.atualizadoEm)} — a loja não manda dados há mais de 5 minutos.
         </p>
       )}
@@ -196,8 +203,8 @@ function CartaoFiltros({
             {RELES.map((padrao, i) => e.nomes?.[i] || padrao).map((nome, i) => (
               <div
                 key={i}
-                className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-sm ${
-                  e.reles[i] ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-200 text-slate-500'
+                className={`flex items-center justify-between gap-2 rounded-lg border border-l-[5px] border-[#d3dcdf] px-2.5 py-2 text-sm ${
+                  e.reles[i] ? 'border-l-[#3aa3c2] bg-[#d7edf3] text-[#0d6f8a]' : 'text-[#5b6f75]'
                 }`}
               >
                 <span className="min-w-0 truncate">{nome}</span>
@@ -205,7 +212,7 @@ function CartaoFiltros({
               </div>
             ))}
           </div>
-          <div className="mt-2 text-xs text-slate-500">
+          <div className="mt-2 text-xs text-[#5b6f75]">
             Última retrolavagem: {e.ultima || '—'} · Agenda: {e.agenda || '—'} · Wi-Fi da placa:{' '}
             {e.rssi == null ? '—' : `${e.rssi} dBm`} · Hora da placa: {e.hora || '—'} · Lido na loja em{' '}
             {quando(placa.lidoEm)}
@@ -225,10 +232,10 @@ function CartaoFiltros({
                   disabled={enviando !== null || travado}
                   onClick={() => pedir(tipo)}
                   title={travado ? 'As válvulas dos filtros ainda não foram instaladas' : undefined}
-                  className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${
+                  className={`rounded-lg border px-3 py-2.5 text-sm font-semibold ${
                     enviando !== null || travado
                       ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400'
-                      : 'border-slate-400 bg-white text-slate-800 hover:bg-slate-50'
+                      : 'border-[#0d6f8a] bg-white text-[#0d6f8a] hover:bg-[#eef2f3]'
                   }`}
                 >
                   {enviando === tipo ? 'Enviando…' : PEDIDOS[tipo]}
@@ -237,12 +244,12 @@ function CartaoFiltros({
             })}
           </div>
           {!filtrosInstalados && (
-            <p className="mt-1.5 text-xs text-amber-700">
+            <p className="mt-1.5 text-xs text-[#b26a00]">
               Retrolavagem travada: as válvulas dos filtros ainda não estão marcadas como instaladas. Quando forem,
               marca-se na tela Água da loja.
             </p>
           )}
-          <p className="mt-1.5 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-[#5b6f75]">
             Daqui o pedido não vai direto pra placa (ela só responde na rede da loja): ele entra na fila e o servidor
             da loja busca em até 1 minuto. Sem internet na loja, o pedido expira em 10 minutos e nada é executado. O
             teste rápido e o endereço da placa ficam só na tela Água da loja.
@@ -250,20 +257,20 @@ function CartaoFiltros({
           {msg && <p className={`mt-1.5 text-sm ${TOM[msg.tom].texto}`}>{msg.texto}</p>}
         </div>
       ) : (
-        <p className="mt-3 text-xs text-slate-500">Os comandos da retrolavagem ficam com quem tem permissão de comandar a água.</p>
+        <p className="mt-3 text-xs text-[#5b6f75]">Os comandos da retrolavagem ficam com quem tem permissão de comandar a água.</p>
       )}
 
       {comandos.length > 0 && (
         <div className="mt-3">
           <div className="text-sm font-semibold text-slate-700">Pedidos feitos aqui no online</div>
           {comandos.map((c) => (
-            <div key={c.id} className="flex flex-wrap gap-x-3 border-b border-slate-100 py-1 text-sm text-slate-700">
-              <span className="text-slate-500">{quando(c.em)}</span>
+            <div key={c.id} className="flex flex-wrap gap-x-3 border-b border-[#d3dcdf] py-1 text-sm text-slate-700">
+              <span className="text-[#5b6f75]">{quando(c.em)}</span>
               <span>{PEDIDOS[c.tipo] ?? c.tipo}</span>
-              <span className="text-slate-500">{c.por ?? ''}</span>
+              <span className="text-[#5b6f75]">{c.por ?? ''}</span>
               <b
                 className={
-                  c.executadoEm ? (c.ok ? 'text-emerald-700' : 'text-red-700') : 'text-amber-700'
+                  c.executadoEm ? (c.ok ? 'text-[#1f8a4c]' : 'text-[#c0302b]') : 'text-[#b26a00]'
                 }
               >
                 {c.executadoEm
@@ -281,10 +288,10 @@ function CartaoFiltros({
         <div className="mt-3">
           <div className="text-sm font-semibold text-slate-700">Últimas retrolavagens</div>
           {retrolavagens.map((r) => (
-            <div key={r.id} className="flex flex-wrap gap-x-3 border-b border-slate-100 py-1 text-sm text-slate-700">
-              <span className="text-slate-500">{quando(r.iniciadoEm)}</span>
+            <div key={r.id} className="flex flex-wrap gap-x-3 border-b border-[#d3dcdf] py-1 text-sm text-slate-700">
+              <span className="text-[#5b6f75]">{quando(r.iniciadoEm)}</span>
               <span>{r.teste ? 'Teste rápido' : 'Retrolavagem'}</span>
-              <span className="text-slate-500">
+              <span className="text-[#5b6f75]">
                 {[r.origem === 'nuvem' ? 'pelo online' : r.origem === 'loja' ? 'pela loja' : r.origem, r.por]
                   .filter(Boolean)
                   .join(' · ')}
@@ -331,8 +338,8 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
   if (!estado) {
     return (
       <section className="mx-auto max-w-3xl px-4 py-10">
-        <h1 className="text-2xl font-semibold text-slate-900">Água do Prainha Bar</h1>
-        <p className="mt-2 text-sm text-slate-500">O controle da água não está instalado neste sistema.</p>
+        <h1 className="text-2xl font-semibold text-[#14262b]">Água do Prainha Bar</h1>
+        <p className="mt-2 text-sm text-[#5b6f75]">O controle da água não está instalado neste sistema.</p>
       </section>
     );
   }
@@ -400,67 +407,137 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
   const valvula = (v: boolean | null | undefined) => (v == null ? '—' : v ? 'aberta' : 'fechada');
   const pressao = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR'));
 
+  // de quando são os dados da loja que estão na tela
+  const doServidor = [placa?.atualizadoEm, leitura?.criadoEm]
+    .filter((x): x is NonNullable<typeof x> => !!x)
+    .map((x) => new Date(x).getTime());
+  const copiaMin = agora && doServidor.length ? (agora - Math.max(...doServidor)) / 60_000 : null;
+  const pilulas: [Tom, string][] = [
+    copiaMin == null
+      ? ['fraco', 'Loja: sem dados ainda']
+      : copiaMin <= 5
+        ? ['ok', 'Loja enviando dados']
+        : ['aviso', `Loja sem enviar há ${copiaMin < 120 ? `${Math.round(copiaMin)} min` : `${Math.round(copiaMin / 60)} h`}`],
+  ];
+  if (tuya) pilulas.push(tuya.erro || tuyaVelha ? ['aviso', 'Disjuntores sem leitura nova'] : ['ok', 'Disjuntores lidos']);
+
+  // marca do mínimo e etiqueta de cada caixa: limites da configuração
+  const minimos: Partial<Record<(typeof CAIXAS)[number]['chave'], number>> = {
+    nivelTerrea: config.terrea_minimo ?? 15,
+    nivelSuperior: superiorCritico,
+  };
+  const etiquetaCaixa = (chave: (typeof CAIXAS)[number]['chave'], pct: number | null): [string, string] => {
+    if (pct == null) return [TOM.fraco.tag, 'Sem leitura'];
+    const min = minimos[chave];
+    if (min != null && pct < min) return [TOM.critico.tag, 'Muito baixa'];
+    if (chave === 'nivelSuperior' && pct < (config.superior_liga ?? 50)) return [TOM.aviso.tag, 'Pedindo água'];
+    if (pct >= 95) return [AGUA_TAG, 'Cheia'];
+    return [TOM.ok.tag, 'Normal'];
+  };
+
   return (
-    <section className="mx-auto grid max-w-5xl gap-4 px-4 py-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Água do Prainha Bar</h1>
-        <p className="text-sm text-slate-500">
+    <section className="mx-auto grid max-w-[1180px] grid-cols-[minmax(0,1fr)] gap-4 px-4 py-5 text-[#14262b]">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+       <div>
+        <h1 className={`${COND} text-[29px] sm:text-[34px]`}>Água do Prainha Bar</h1>
+        <p className="text-sm text-[#5b6f75]">
+          Poços, caixas e bombas
+          {agora ? ` · ${new Date(agora).toLocaleTimeString('pt-BR', { timeZone: FUSO, hour: '2-digit', minute: '2-digit' })}` : ''}
+        </p>
+        <p className="text-sm text-[#5b6f75]">
           Caixas, bombas dos poços e de recalque. Cópia do servidor da loja, atualizada a cada minuto — na loja a
           tela Água funciona mesmo sem internet.
         </p>
+       </div>
+       <div className="flex flex-wrap gap-2">
+        {pilulas.map(([t, rotulo]) => (
+          <span key={rotulo} className="inline-flex items-center gap-1.5 rounded-full border border-[#d3dcdf] bg-white px-3 py-1 text-[13px]">
+            <i className={`h-[9px] w-[9px] rounded-full ${TOM[t].bola}`} />
+            {rotulo}
+          </span>
+        ))}
+       </div>
       </div>
 
-      <div className={`rounded-xl border bg-white p-4 ${TOM[tomGeral].borda}`}>
-        <div className={`text-xl font-semibold ${TOM[tomGeral].texto}`}>{tituloGeral}</div>
+      <div className={`rounded-[10px] border border-l-[6px] p-4 ${TOM[tomGeral].borda}`}>
+        <div className={`${COND} text-[26px] ${TOM[tomGeral].texto}`}>{tituloGeral}</div>
+        {tomGeral === 'ok' && <p className="text-sm text-[#5b6f75]">Nenhum alarme ativo</p>}
         {soPlaca && (
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-[#5b6f75]">
             A placa de controle dos filtros já responde na rede da loja. Os níveis das caixas, as pressões e a corrente
             das bombas ainda não têm leitura: o módulo de medição não foi instalado. Avisos de nível e de bomba só
             começam quando ele chegar.
           </p>
         )}
         {semLeitura && !soPlaca && (
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-[#5b6f75]">
             Nenhuma leitura chegou ainda. Os níveis, as pressões e a corrente das bombas aparecem aqui quando a placa
             do quadro estiver gravando no servidor da loja. Até lá nenhum aviso é disparado.
           </p>
         )}
         {alarmes.map((a) => (
-          <div key={a.id} className="mt-2 text-sm text-slate-800">
-            <b className={a.gravidade === 'critico' ? 'text-red-700' : 'text-amber-700'}>{a.titulo}.</b> {a.detalhe}
+          <div key={a.id} className="mt-2.5 flex gap-2.5 text-[15px]">
+            <i
+              className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full ${
+                a.gravidade === 'critico' ? 'animate-pulse bg-[#c0302b] motion-reduce:animate-none' : 'bg-[#b26a00]'
+              }`}
+            />
+            <div>
+              <b className={a.gravidade === 'critico' ? TOM.critico.texto : TOM.aviso.texto}>{a.titulo}.</b> {a.detalhe}
+            </div>
           </div>
         ))}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <h2 className="mb-3 text-lg font-semibold text-slate-900">Caixas</h2>
+      <div className="grid items-start gap-4 min-[861px]:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <div className={CARD}>
+        <h2 className={H2}>Caixas</h2>
         <div className="grid grid-cols-3 gap-3">
           {CAIXAS.map((c) => {
             const pct = leitura ? leitura[c.chave] : null;
             const altura = Math.max(0, Math.min(100, pct ?? 0));
+            const [corEtiqueta, etiqueta] = etiquetaCaixa(c.chave, pct);
             return (
               <div key={c.nome} className="min-w-0">
-                <div className="truncate font-semibold text-slate-900">{c.nome}</div>
-                <div className="relative mt-1.5 h-36 overflow-hidden rounded-b-xl border-2 border-t-0 border-slate-500 bg-sky-100">
-                  <div className="absolute inset-x-0 bottom-0 bg-sky-500" style={{ height: `${altura}%` }} />
-                  <div className="absolute inset-x-0 top-2 text-center text-2xl font-semibold text-slate-900">
+                <div className={`${COND} text-[17px] sm:text-xl`}>{c.nome}</div>
+                <div className="mt-0.5 min-h-[34px] text-xs text-[#5b6f75]">{c.nota}</div>
+                <div className="relative mt-1.5 h-[140px] overflow-hidden rounded-b-lg border-2 border-t-0 border-[#14262b] bg-[#d7edf3] sm:h-[170px]">
+                  <div className="absolute inset-x-0 bottom-0 bg-[#3aa3c2]" style={{ height: `${altura}%` }} />
+                  {minimos[c.chave] != null && (
+                    <div
+                      title={`mínimo ${minimos[c.chave]}%`}
+                      className="absolute inset-x-0 border-t-2 border-dashed border-[#c0302b]"
+                      style={{ bottom: `${minimos[c.chave]}%` }}
+                    />
+                  )}
+                  <div className={`${COND} absolute inset-x-0 top-2.5 text-center text-2xl sm:text-3xl`}>
                     {pct == null ? '—' : `${Math.round(pct)}%`}
                   </div>
                 </div>
-                <div className="mt-1 text-xs text-slate-500">
+                <div className="mt-1 text-[13px] text-[#5b6f75]">
                   {litros(pct, c.cap)} de {c.cap.toLocaleString('pt-BR')} L
                 </div>
-                <div className="hidden text-xs text-slate-400 sm:block">{c.nota}</div>
+                <div className="mt-1.5">
+                  <span className={`${TAG} ${corEtiqueta}`}>{etiqueta}</span>
+                </div>
               </div>
             );
           })}
         </div>
-        <div className="mt-3 text-sm text-slate-500">
-          V1 térrea {valvula(valvulaEstado(1))} · V2 irrigação {valvula(valvulaEstado(2))} · Pressão nos filtros:{' '}
+        <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-[#d3dcdf] pt-3 text-sm">
+          <span>Válvulas do barrilete:</span>
+          {([1, 2] as const).map((n) => (
+            <span key={n} className={`${TAG} ${valvulaEstado(n) ? AGUA_TAG : TOM.fraco.tag}`}>
+              {n === 1 ? 'V1 térrea' : 'V2 irrigação'} {valvula(valvulaEstado(n))}
+            </span>
+          ))}
+        </div>
+        <div className="mt-2 text-[13px] text-[#5b6f75]">
+          Pressão nos filtros:{' '}
           {pressao(leitura?.pressao1)} / {pressao(leitura?.pressao2)} / {pressao(leitura?.pressao3)} bar
         </div>
         {tuya && tuya.valvulas.length > 0 && (
-          <div className="mt-1 text-xs text-slate-500">
+          <div className="mt-1 text-xs text-[#5b6f75]">
             Válvulas inteligentes: Válvula 01 {tuyaValvula(1) ?? '—'} · Válvula 02 {tuyaValvula(2) ?? '—'}. É o último
             comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.
           </div>
@@ -475,7 +552,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
           if (v1.comando == null || v2.comando == null) return null;
           if (v1.comando !== v2.comando) {
             return (
-              <div className="mt-1 text-xs text-slate-500">
+              <div className="mt-1 text-xs text-[#5b6f75]">
                 {/* Dono (28/11/2026): ligada = aberta, desligada = fechada. */}
                 Válvulas como devem ficar: <b>Válvula {v1.comando ? '01' : '02'} aberta</b> (ligada) e Válvula{' '}
                 {v1.comando ? '02' : '01'} fechada (desligada).
@@ -483,7 +560,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
             );
           }
           return (
-            <div className="mt-1 text-xs font-semibold text-red-600">
+            <div className="mt-1 text-xs font-semibold text-[#c0302b]">
               Atenção: as duas válvulas estão {v1.comando ? 'ligadas (abertas)' : 'desligadas (fechadas)'}. Tem que ficar sempre uma aberta e
               uma fechada — confira no local.
             </div>
@@ -491,16 +568,16 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
         })()}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <h2 className="mb-3 text-lg font-semibold text-slate-900">Bombas</h2>
+      <div className={CARD}>
+        <h2 className={H2}>Bombas</h2>
         {tuya && (
-          <div className="-mt-2 mb-3 text-xs text-slate-500">
+          <div className="-mt-2 mb-3 text-xs text-[#5b6f75]">
             {tuya.erro
               ? `Disjuntores inteligentes sem leitura: ${tuya.erro}`
               : `Tensão, corrente e consumo lidos dos disjuntores inteligentes em ${quando(tuya.lidoEm)}. Só leitura: daqui não se liga nem desliga bomba.`}
           </div>
         )}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 min-[521px]:grid-cols-2">
           {bombas.map((b) => {
             // corrente: a do disjuntor inteligente quando a leitura é nova; senão a da cópia da loja
             const tb = tuya?.bombas.find((x) => x.id === b.id) ?? null;
@@ -515,20 +592,20 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                   ? (['fraco', 'Sem leitura'] as [Tom, string])
                   : estadoBomba(b, amp, correnteZero);
             return (
-              <div key={b.id} className={`rounded-lg border border-l-4 border-slate-200 p-3 ${TOM[tom].faixa}`}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <b className="text-slate-900">{b.nome}</b>
-                  <span className={`text-sm font-semibold ${TOM[tom].texto}`}>{rotulo}</span>
+              <div key={b.id} className={`flex min-w-0 flex-col rounded-lg border border-l-[5px] border-[#d3dcdf] p-3 ${TOM[tom].faixa}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <b className={`${COND} text-xl`}>{b.nome}</b>
+                  <span className={`${TAG} ${TOM[tom].tag}`}>{rotulo}</span>
                 </div>
-                <div className="text-2xl font-semibold text-slate-900">
+                <div className={`${COND} mt-1 text-[28px]`}>
                   {amp == null ? '—' : amp.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} A
                 </div>
-                <div className="text-xs text-slate-500">
+                <div className="text-xs text-[#5b6f75]">
                   Fases {b.fases ?? '—'} · chave em{' '}
                   {b.modo === 'auto' ? 'Automático' : b.modo === 'manual' ? 'Manual' : '0'}
                   {b.falha ? ` · ${b.falha.replace(/_/g, ' ')}, tentativa ${b.tentativas} de ${maxTentativas}` : ''}
                 </div>
-                {!b.temDisjuntor && <div className="mt-1 text-xs text-amber-700">Disjuntor inteligente ainda não cadastrado</div>}
+                {!b.temDisjuntor && <div className="mt-1 text-xs text-[#b26a00]">Disjuntor inteligente ainda não cadastrado</div>}
                 <LinhaDisjuntor t={tb} velha={tuyaVelha} quandoLido={tuya ? quando(tuya.lidoEm) : '—'} />
                 <button
                   type="button"
@@ -538,13 +615,14 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                 >
                   Ligar em manual pelo sistema
                 </button>
-                <div className="mt-1 text-xs text-slate-500">
+                <div className="mt-1 text-xs text-[#5b6f75]">
                   Manual pelo sistema: não disponível. Só na chave do quadro.
                 </div>
               </div>
             );
           })}
         </div>
+      </div>
       </div>
 
       {placa && (
@@ -559,17 +637,17 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
         />
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <h2 className="mb-2 text-lg font-semibold text-slate-900">Checklist do sistema</h2>
+      <div className={CARD}>
+        <h2 className={H2}>Checklist do sistema</h2>
         {checklist.map(([nome, ok]) => (
-          <div key={nome} className="flex gap-3 border-b border-slate-100 py-1.5 text-sm text-slate-800">
-            <b className={`w-20 shrink-0 ${ok == null ? 'text-slate-400' : ok ? 'text-emerald-700' : 'text-red-700'}`}>
+          <div key={nome} className="flex items-center gap-2.5 border-b border-[#d3dcdf] py-2 text-[14.5px]">
+            <span className={`${TAG} w-[92px] shrink-0 text-center ${TOM[ok == null ? 'fraco' : ok ? 'ok' : 'critico'].tag}`}>
               {ok == null ? 'Sem leitura' : ok ? 'OK' : 'Problema'}
-            </b>
+            </span>
             {nome}
           </div>
         ))}
-        <div className="mt-2 text-xs text-slate-500">
+        <div className="mt-2 text-xs text-[#5b6f75]">
           Última leitura:{' '}
           {leitura ? new Date(leitura.criadoEm).toLocaleString('pt-BR', { timeZone: FUSO }) : 'nenhuma ainda'}
         </div>
