@@ -28,6 +28,8 @@ export interface ResultadoValvula {
   erro?: string;
   /** Fechar recusado porque a outra válvula não está confirmada aberta. */
   outraNaoConfirmada?: boolean;
+  /** A conta Tuya não deixa comandar mais aparelhos: insistir não resolve. */
+  cota?: boolean;
   valvulas: AguaTuyaValvula[];
   lidoEm: string;
 }
@@ -96,7 +98,12 @@ export async function comandarValvula(acao: 'abrir' | 'fechar', n: NumeroValvula
   try {
     await comPrazo(ligarDesligar(APARELHO[n], CODIGO, querAberta), 9000);
   } catch (e) {
-    return { ok: false, erro: (e instanceof Error ? e.message : String(e)).slice(0, 160), ...l };
+    const erro = e instanceof Error ? e.message : String(e);
+    // 60001001: limite de aparelhos comandáveis do plano da Tuya (29/11/2026)
+    if (erro.includes('60001001')) {
+      return { ok: false, cota: true, erro: 'limite de aparelhos da conta Tuya atingido', ...l };
+    }
+    return { ok: false, erro: erro.slice(0, 160), ...l };
   }
   // confere o que o aparelho passou a informar
   const ate = Date.now() + 8000;

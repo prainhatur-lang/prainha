@@ -316,11 +316,18 @@ function ControleValvulas({
   pedidos,
   podeComandar,
   estadoDe,
+  detalheDe,
+  aviso,
+  explicacao,
   aoPedir,
 }: {
   pedidos: AguaComando[];
   podeComandar: boolean;
   estadoDe: (n: 1 | 2) => boolean | null;
+  detalheDe: (n: 1 | 2) => string | null;
+  /** Aviso das duas iguais (só com leitura nova das duas). */
+  aviso: string | null;
+  explicacao: string | null;
   aoPedir: () => void;
 }) {
   const [enviando, setEnviando] = useState(false);
@@ -355,58 +362,113 @@ function ControleValvulas({
     }
   }
 
-  if (!podeComandar && pedidos.length === 0) return null;
+  const e1 = estadoDe(1);
+  const e2 = estadoDe(2);
+  const certo = e1 != null && e2 != null && e1 !== e2;
+  const ultimo = pedidos[0];
+  const aguardando = pedidos.find((p) => !p.executadoEm);
+  const situacao: [Tom, string] = emCurso
+    ? ['aviso', aguardando?.entregueEm ? 'Troca em andamento' : 'Esperando a loja']
+    : e1 == null || e2 == null
+      ? ['fraco', 'Sem leitura']
+      : certo
+        ? ['ok', 'Certo: uma aberta e uma fechada']
+        : ['critico', e1 ? 'As duas abertas' : 'As duas fechadas'];
   return (
-    <div className="mt-3 border-t border-[#d3dcdf] pt-3">
-      {podeComandar && (
-        <>
-          <div className="flex flex-wrap gap-2">
-            {([1, 2] as const).map((n) => {
-              const jaEsta = estadoDe(n) === true && estadoDe(n === 1 ? 2 : 1) === false;
-              const trava = enviando || emCurso || jaEsta;
-              return (
+    <div className={CARD}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className={`${COND} text-[22px] text-[#14262b]`}>Válvulas do barrilete</h2>
+        <span className={`${TAG} ${TOM[situacao[0]].tag}`}>{situacao[1]}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        {([1, 2] as const).map((n) => {
+          const v = estadoDe(n);
+          const jaEsta = v === true && estadoDe(n === 1 ? 2 : 1) === false;
+          const trava = enviando || emCurso || jaEsta;
+          const detalhe = detalheDe(n);
+          return (
+            <div
+              key={n}
+              className={`flex min-w-0 flex-col rounded-[10px] border-2 p-3 sm:p-4 ${
+                v ? 'border-[#3aa3c2] bg-[#d7edf3]' : 'border-[#d3dcdf] bg-white'
+              }`}
+            >
+              <div className={`${COND} text-lg sm:text-xl`}>{n === 1 ? 'V1 · Térrea' : 'V2 · Irrigação'}</div>
+              <div
+                className={`${COND} my-1 ${v == null ? 'text-[21px] sm:text-[26px]' : 'text-[29px] sm:text-[38px]'} ${
+                  v ? 'text-[#0d6f8a]' : 'text-[#5b6f75]'
+                }`}
+              >
+                {v == null ? 'Sem leitura' : v ? 'ABERTA' : 'FECHADA'}
+              </div>
+              <div className="mb-3 text-[13px] text-[#5b6f75]">
+                Válvula 0{n}
+                {detalhe ? ` · ${detalhe}` : ''}
+              </div>
+              {podeComandar && (
                 <button
-                  key={n}
                   type="button"
                   disabled={trava}
                   onClick={() => pedir(n)}
-                  className={`rounded-lg border px-3 py-2.5 text-sm font-semibold ${
+                  className={`mt-auto w-full rounded-lg border px-3 py-2.5 text-sm font-semibold ${
                     trava
-                      ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400'
-                      : 'border-[#0d6f8a] bg-white text-[#0d6f8a] hover:bg-[#eef2f3]'
+                      ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-500'
+                      : 'border-[#0d6f8a] bg-[#0d6f8a] text-white hover:bg-[#0b5d74]'
                   }`}
                 >
-                  {PEDIDOS[n === 1 ? 'abrir_v1' : 'abrir_v2']}
+                  {jaEsta ? 'Em uso' : PEDIDOS[n === 1 ? 'abrir_v1' : 'abrir_v2']}
                 </button>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {emCurso && (
+        <p className="mt-3 rounded-lg bg-[#fbecd2] p-3 text-[15px]">
+          <b className={TOM.aviso.texto}>{aguardando?.entregueEm ? 'Troca em andamento na loja.' : 'Esperando a loja.'}</b>{' '}
+          As duas ficam abertas até a troca terminar.
+        </p>
+      )}
+      {aviso && !(emCurso && e1) && (
+        <p className="mt-3 rounded-lg bg-[#fbe0de] p-3 text-[15px] font-semibold text-[#c0302b]">{aviso}</p>
+      )}
+      {msg && <p className={`mt-2 text-sm font-semibold ${TOM[msg.tom].texto}`}>{msg.texto}</p>}
+      {ultimo?.executadoEm && !emCurso && (
+        <p className={`mt-3 rounded-lg p-3 text-[15px] ${ultimo.ok ? 'bg-[#dff3e6]' : certo ? 'bg-[#eef2f3]' : 'bg-[#fbe0de]'}`}>
+          Último pedido de troca, {quando(ultimo.em)}
+          {ultimo.por ? `, ${ultimo.por}` : ''}:{' '}
+          <b className={ultimo.ok ? TOM.ok.texto : TOM.critico.texto}>
+            {ultimo.resultado || (ultimo.ok ? 'feito' : 'não executado')}
+          </b>
+        </p>
+      )}
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer py-1 font-semibold text-[#0d6f8a]">Como funciona e últimos pedidos</summary>
+        {podeComandar && (
           <p className="mt-1.5 text-xs text-[#5b6f75]">
             Abre a escolhida, espera o giro e só então fecha a outra. Se a que abre não confirmar, a outra não é fechada.
           </p>
-        </>
-      )}
-      {msg && <p className={`mt-1.5 text-sm font-semibold ${TOM[msg.tom].texto}`}>{msg.texto}</p>}
-      {pedidos.length > 0 && (
-        <ul className="mt-2 space-y-1 text-xs">
-          {pedidos.map((c) => (
-            <li key={c.id} className="flex flex-wrap gap-x-2">
-              <span className="text-[#5b6f75]">{quando(c.em)}</span>
-              <span>{PEDIDOS[c.tipo] ?? c.tipo}</span>
-              <span className="text-[#5b6f75]">{c.por ?? ''}</span>
-              <b
-                className={c.executadoEm ? (c.ok ? 'text-[#1f8a4c]' : 'text-[#c0302b]') : 'text-[#b26a00]'}
-              >
-                {c.executadoEm
-                  ? c.resultado || (c.ok ? 'feito' : 'não executado')
-                  : c.entregueEm
-                    ? 'em andamento na loja'
-                    : 'esperando a loja'}
-              </b>
-            </li>
-          ))}
-        </ul>
-      )}
+        )}
+        {explicacao && <p className="mt-1.5 text-xs text-[#5b6f75]">{explicacao}</p>}
+        {pedidos.length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs">
+            {pedidos.map((c) => (
+              <li key={c.id} className="flex flex-wrap gap-x-2">
+                <span className="text-[#5b6f75]">{quando(c.em)}</span>
+                <span>{PEDIDOS[c.tipo] ?? c.tipo}</span>
+                <span className="text-[#5b6f75]">{c.por ?? ''}</span>
+                <b className={c.executadoEm ? (c.ok ? 'text-[#1f8a4c]' : 'text-[#c0302b]') : 'text-[#b26a00]'}>
+                  {c.executadoEm
+                    ? c.resultado || (c.ok ? 'feito' : 'não executado')
+                    : c.entregueEm
+                      ? 'em andamento na loja'
+                      : 'esperando a loja'}
+                </b>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
     </div>
   );
 }
@@ -476,6 +538,15 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
     if (!v || v.erro || v.online === false || v.comando == null) return null;
     return !!v.comando;
   };
+  // Regra do dono (28/11/2026): sempre uma válvula aberta e uma fechada.
+  // Só fala com leitura nova das duas; sem isso, fica calado.
+  const iguais = valvulaEstado(1) != null && valvulaEstado(1) === valvulaEstado(2);
+  const avisoValvulas =
+    tuya && !tuyaVelha && iguais
+      ? `Atenção: as duas válvulas estão ${
+          valvulaEstado(1) ? 'ligadas (abertas)' : 'desligadas (fechadas)'
+        }. Tem que ficar sempre uma aberta e uma fechada — confira no local.`
+      : null;
   const criticos = alarmes.some((a) => a.gravidade === 'critico');
   const idadeMin = leitura && agora ? (agora - new Date(leitura.criadoEm).getTime()) / 60_000 : null;
 
@@ -510,7 +581,6 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
     ['Todas as bombas em automático e liberadas', bombas.every((b) => b.modo === 'auto' && b.liberada)],
   ];
 
-  const valvula = (v: boolean | null | undefined) => (v == null ? '—' : v ? 'aberta' : 'fechada');
   const pressao = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR'));
 
   // de quando são os dados da loja que estão na tela
@@ -595,6 +665,22 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
         ))}
       </div>
 
+      <ControleValvulas
+        pedidos={estado.comandosValvula ?? []}
+        podeComandar={podeComandar}
+        estadoDe={valvulaEstado}
+        detalheDe={tuyaValvula}
+        aviso={avisoValvulas}
+        explicacao={
+          tuya && tuya.valvulas.length > 0
+            ? 'Aberta ou fechada é o último comando dado (ligada = aberta, desligada = fechada); o aparelho não informa se a válvula girou até o fim. Lido em ' +
+              quando(tuya.lidoEm) +
+              '.'
+            : null
+        }
+        aoPedir={() => setRecarregar((n) => n + 1)}
+      />
+
       <div className="grid items-start gap-4 min-[861px]:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
       <div className={CARD}>
         <h2 className={H2}>Caixas</h2>
@@ -607,7 +693,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
               <div key={c.nome} className="min-w-0">
                 <div className={`${COND} text-[17px] sm:text-xl`}>{c.nome}</div>
                 <div className="mt-0.5 min-h-[34px] text-xs text-[#5b6f75]">{c.nota}</div>
-                <div className="relative mt-1.5 h-[140px] overflow-hidden rounded-b-lg border-2 border-t-0 border-[#14262b] bg-[#d7edf3] sm:h-[170px]">
+                <div className={`relative mt-1.5 overflow-hidden rounded-b-lg border-2 border-t-0 border-[#14262b] bg-[#d7edf3] ${leitura ? 'h-[140px] sm:h-[170px]' : 'h-[84px]'}`}>
                   <div className="absolute inset-x-0 bottom-0 bg-[#3aa3c2]" style={{ height: `${altura}%` }} />
                   {minimos[c.chave] != null && (
                     <div
@@ -630,54 +716,10 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
             );
           })}
         </div>
-        <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-[#d3dcdf] pt-3 text-sm">
-          <span>Válvulas do barrilete:</span>
-          {([1, 2] as const).map((n) => (
-            <span key={n} className={`${TAG} ${valvulaEstado(n) ? AGUA_TAG : TOM.fraco.tag}`}>
-              {n === 1 ? 'V1 térrea' : 'V2 irrigação'} {valvula(valvulaEstado(n))}
-            </span>
-          ))}
-        </div>
         <div className="mt-2 text-[13px] text-[#5b6f75]">
           Pressão nos filtros:{' '}
           {pressao(leitura?.pressao1)} / {pressao(leitura?.pressao2)} / {pressao(leitura?.pressao3)} bar
         </div>
-        {tuya && tuya.valvulas.length > 0 && (
-          <div className="mt-1 text-xs text-[#5b6f75]">
-            Válvulas inteligentes: Válvula 01 {tuyaValvula(1) ?? '—'} · Válvula 02 {tuyaValvula(2) ?? '—'}. É o último
-            comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.
-          </div>
-        )}
-        {(() => {
-          // Regra do dono (28/11/2026): sempre uma válvula aberta e uma fechada.
-          // Só fala com leitura nova das duas; sem isso, fica calado.
-          if (!tuya || tuyaVelha) return null;
-          const v1 = tuya.valvulas.find((v) => v.id === 1);
-          const v2 = tuya.valvulas.find((v) => v.id === 2);
-          if (!v1 || !v2 || v1.erro || v2.erro || v1.online === false || v2.online === false) return null;
-          if (v1.comando == null || v2.comando == null) return null;
-          if (v1.comando !== v2.comando) {
-            return (
-              <div className="mt-1 text-xs text-[#5b6f75]">
-                {/* Dono (28/11/2026): ligada = aberta, desligada = fechada. */}
-                Válvulas como devem ficar: <b>Válvula {v1.comando ? '01' : '02'} aberta</b> (ligada) e Válvula{' '}
-                {v1.comando ? '02' : '01'} fechada (desligada).
-              </div>
-            );
-          }
-          return (
-            <div className="mt-1 text-xs font-semibold text-[#c0302b]">
-              Atenção: as duas válvulas estão {v1.comando ? 'ligadas (abertas)' : 'desligadas (fechadas)'}. Tem que ficar sempre uma aberta e
-              uma fechada — confira no local.
-            </div>
-          );
-        })()}
-        <ControleValvulas
-          pedidos={estado.comandosValvula ?? []}
-          podeComandar={podeComandar}
-          estadoDe={valvulaEstado}
-          aoPedir={() => setRecarregar((n) => n + 1)}
-        />
       </div>
 
       <div className={CARD}>
@@ -723,17 +765,15 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                   type="button"
                   disabled
                   title="Ligar em manual só é possível na chave do quadro"
-                  className="mt-2 w-full cursor-not-allowed rounded-lg border border-slate-300 bg-slate-100 px-2 py-1.5 text-sm text-slate-400"
+                  className="mt-2 w-full cursor-not-allowed rounded-lg border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500"
                 >
                   Ligar em manual pelo sistema
                 </button>
-                <div className="mt-1 text-xs text-[#5b6f75]">
-                  Manual pelo sistema: não disponível. Só na chave do quadro.
-                </div>
               </div>
             );
           })}
         </div>
+        <div className="mt-2.5 text-xs text-[#5b6f75]">Manual pelo sistema: não disponível. Só na chave do quadro.</div>
       </div>
       </div>
 

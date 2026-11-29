@@ -34701,7 +34701,7 @@ async function apiAguaEstado() {
     config,
     tuya: aguaTuya,
     valvulas: { podeComandar: aguaTrocaPode() },
-    troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por,
+    troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por, erro: aguaTroca.erro || null,
       faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
     nuvem: { ligada: !!(FILIAL_ID && PAGAR_MESA_SECRET), ultimoEnvio: (await cfgGet('agua_nuvem_em', '')) || null, pendentes: pend },
     placa: {
@@ -34961,6 +34961,8 @@ async function aguaTrocaPassos(t) {
   for (let i = 0; i < 3 && !abriu; i++) {
     r = await aguaValvulaNuvem('abrir', d);
     abriu = r.ok === true && aguaValvulaEstado(r, d) === true;
+    if (!abriu) t.erro = r.erro || '';
+    if (r.cota) break; // limite da conta Tuya: insistir não resolve
     if (!abriu && i < 2) await aguaEspera(AGUA_TROCA.passoMs);
   }
   if (!abriu) return { ok: false, texto: D + ' não confirmou a abertura (' + (r.erro || 'sem confirmação') + '). ' + O + ' não foi fechada.' };
@@ -34968,6 +34970,7 @@ async function aguaTrocaPassos(t) {
   const c = await aguaCfg();
   const giro = Math.min(300, Math.max(30, Number(c.valvula_giro_seg) || 120));
   t.fase = 'girar';
+  t.erro = '';
   t.giroAte = Date.now() + giro * 1000;
   while (Date.now() < t.giroAte) await aguaEspera(Math.min(1000, Math.max(50, t.giroAte - Date.now())));
   // 4) fechar a outra (a nuvem confere de novo que a de destino está aberta)
@@ -34976,6 +34979,9 @@ async function aguaTrocaPassos(t) {
   for (;;) {
     r = await aguaValvulaNuvem('fechar', o);
     if (r.ok === true) break;
+    t.erro = r.erro || '';
+    // limite da conta Tuya (dono, 29/11/2026): insistir não resolve, avisa logo o que fazer
+    if (r.cota) return { ok: false, texto: D + ' foi aberta, mas ' + O + ' continua aberta: ' + r.erro + '. Feche a ' + O + ' pelo aplicativo do celular.' };
     if (Date.now() >= ate) return { ok: false, texto: (aguaValvulaEstado(r, d) === false ? D + ' aparece fechada; ' : D + ' foi aberta, mas ') + O + ' não confirmou o fechamento (' + (r.erro || 'sem resposta') + '). Confira no local.' };
     await aguaEspera(AGUA_TROCA.passoMs);
   }
@@ -35052,13 +35058,26 @@ h1,h2{font-family:var(--cond);font-weight:600;margin:0;line-height:1.1}h1{font-s
 .tag{display:inline-block;border-radius:5px;padding:2px 8px;font-size:13px;font-weight:600;background:var(--bg);color:var(--muted);line-height:1.35}
 .tag.ok{background:var(--ok-soft);color:var(--ok)}.tag.aviso{background:var(--warn-soft);color:var(--warn)}.tag.critico{background:var(--crit-soft);color:var(--crit)}.tag.agua-t{background:var(--water-soft);color:var(--accent)}
 .barr{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:14px}
+.caixas.vazias .tanque{height:84px}.caixas.vazias .pct{top:26px}
+.vt{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.vt h2{margin:0}.vt .tag{font-size:14px;padding:4px 10px}
+.valvs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.valv{border:2px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;background:var(--surface);min-width:0}
+.valv.ab{border-color:var(--water);background:var(--water-soft)}
+.valv .nm{font-family:var(--cond);font-size:20px;font-weight:600;line-height:1.15}
+.valv .es{font-family:var(--cond);font-size:38px;font-weight:700;line-height:1.1;color:var(--muted);margin:4px 0 2px}.valv.ab .es{color:var(--accent)}.valv.sl .es{font-size:26px}
+.valv .btn2{width:100%;margin-top:auto}.valv .inf{font-size:13px;color:var(--muted);margin-bottom:12px}
+.troca{border:1px solid var(--warn);background:var(--warn-soft);border-radius:10px;padding:14px;margin-top:12px}
+.troca .barra{background:#fff}.passos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;font-size:14px;color:var(--muted)}
+.passos div{border-top:4px solid var(--line);padding-top:6px}.passos .ft{border-color:var(--ok);color:var(--ok)}.passos .ag{border-color:var(--warn);color:var(--ink);font-weight:600}
+.nota{border-radius:8px;padding:11px 13px;margin-top:12px;font-size:15px;background:var(--bg)}.nota.critico{background:var(--crit-soft)}.nota.ok{background:var(--ok-soft)}
+details.mais{margin-top:12px;font-size:14px}details.mais summary{cursor:pointer;color:var(--accent);font-weight:600;padding:4px 0}
 .bombas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .bomba{border:1px solid var(--line);border-left:5px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column}
 .bomba.l-ok{border-left-color:var(--ok)}.bomba.l-aviso{border-left-color:var(--warn)}.bomba.l-critico{border-left-color:var(--crit)}
 .bomba .linha{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
 .bomba .linha b{font-family:var(--cond);font-size:20px;font-weight:600;line-height:1.1}
 .amp{font-family:var(--cond);font-size:28px;font-weight:600;line-height:1.2;margin-top:4px}
-.bomba>button{margin-top:10px;width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);font:inherit;font-size:13px;cursor:not-allowed}
+.bomba>button{margin-top:10px;width:100%;padding:5px;border:1px dashed var(--line);border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:not-allowed}
 .chk{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:14.5px}
 .chk .tag{min-width:86px;flex:none;text-align:center}
 #alerta{display:none;position:fixed;inset:0;z-index:99999;align-items:center;justify-content:center;padding:14px;background:rgba(170,20,20,.94)}
@@ -35082,7 +35101,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
 .hist{font-size:14px;padding:6px 0;border-bottom:1px solid var(--line)}
 .campo{padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px;width:100%;max-width:300px;background:var(--surface);color:var(--ink)}
 @media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:520px){.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
+@media(max-width:520px){.valv{padding:11px}.valv .nm{font-size:18px}.valv .es{font-size:29px}.valv.sl .es{font-size:21px}.valvs{gap:9px}.passos{font-size:13px}.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
 </style></head><body>
 <div id="alerta"><div class="cx"><div class="tt">Atenção: problema na água do Prainha</div><div id="alerta-itens"></div>
 <button id="ciente" type="button">Estou ciente</button><div class="peq">O aviso volta em <span id="reaviso">30</span> minutos se o problema continuar.</div></div></div>
@@ -35183,7 +35202,34 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   // marca do mínimo e etiqueta de cada caixa: limites da configuração
   var MINC={nivelTerrea:c.terrea_minimo==null?15:c.terrea_minimo,nivelSuperior:sc},LIGA=c.superior_liga==null?50:c.superior_liga;
   function etiq(k,p){if(p==null)return ['fraco','Sem leitura'];if(MINC[k]!=null&&p<MINC[k])return ['critico','Muito baixa'];if(k==='nivelSuperior'&&p<LIGA)return ['aviso','Pedindo água'];if(p>=95)return ['agua-t','Cheia'];return ['ok','Normal']}
-  h+='</div><div class="g57"><div class="card"><h2>Caixas</h2><div class="caixas">';
+  var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
+  h+='</div>'+cartaoValvulas();
+  function cartaoValvulas(){
+   var tr=d.troca&&d.troca.ativa?d.troca:null,e1=vE(1),e2=vE(2),pode=!!(d.valvulas&&d.valvulas.podeComandar),q='<div class="card">';
+   var NM={1:'V1 (térrea)',2:'V2 (irrigação)'},sit=['fraco','Sem leitura'];
+   if(tr)sit=['aviso','Troca em andamento'];else if(e1!=null&&e2!=null)sit=e1!==e2?['ok','Certo: uma aberta e uma fechada']:['critico',e1?'As duas abertas':'As duas fechadas'];
+   q+='<div class="vt"><h2>Válvulas do barrilete</h2><span class="tag '+sit[0]+'">'+sit[1]+'</span></div><div class="valvs">';
+   [1,2].forEach(function(n){var v=n===1?e1:e2,o=n===1?e2:e1,ja=v===true&&o===false,t=tuV(n);
+    q+='<div class="valv'+(v==null?' sl':(v?' ab':''))+'"><div class="nm">'+(n===1?'V1 · Térrea':'V2 · Irrigação')+'</div><div class="es">'+(v==null?'Sem leitura':(v?'ABERTA':'FECHADA'))+'</div><div class="inf">'+(tu?'Válvula 0'+n+' · '+t:'')+'</div>';
+    if(pode)q+='<button type="button" class="btn2'+(ja?' sec':'')+'" data-acao="abrir-v'+n+'"'+(OCUPADO||tr||ja?' disabled':'')+'>'+(ja?'Em uso':'Abrir '+NM[n]+' e fechar V'+(3-n))+'</button>';
+    q+='</div>'});
+   q+='</div>';
+   if(tr){var nd=NM[tr.destino],no=NM[3-tr.destino],ps={ler:0,abrir:0,girar:1,fechar:2}[tr.fase]||0,gt=Math.max(30,Number(c.valvula_giro_seg)||120);
+    q+='<div class="troca"><div class="geral aviso">'+(tr.fase==='girar'?'Faltam '+tr.faltaSeg+' s de giro da '+nd:(tr.fase==='fechar'?'Fechando a '+no:(tr.fase==='abrir'?'Abrindo a '+nd:'Lendo as válvulas')))+'</div>';
+    if(tr.fase==='girar')q+='<div class="barra"><i style="width:'+Math.max(0,Math.min(100,Math.round(100*(1-tr.faltaSeg/gt))))+'%"></i></div>';
+    q+='<div class="passos">'+['1. Abrir a '+nd,'2. Esperar o giro','3. Fechar a '+no].map(function(x,i){return '<div class="'+(i<ps?'ft':(i===ps?'ag':''))+'">'+x+'</div>'}).join('')+'</div>';
+    if(tr.erro)q+='<div style="margin-top:8px;font-size:14px"><b class="critico">Tentando de novo: '+esc(tr.erro)+'</b></div>';
+    q+='<div class="peq">As duas ficam abertas até a troca terminar.</div></div>'}
+   if(tu&&!tuVelha&&e1!=null&&e1===e2&&!(tr&&e1))q+='<div class="nota critico"><b class="critico">Atenção: as duas válvulas estão '+(e1?'ligadas (abertas)':'desligadas (fechadas)')+'. Tem que ficar sempre uma aberta e uma fechada — confira no local.</b></div>';
+   var vc=(d.comandos||[]).filter(function(x){return x.tipo==='abrir_v1'||x.tipo==='abrir_v2'})[0];
+   if(MSG&&!(MSG==='Troca pedida.'&&!tr))q+='<div class="nota"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
+   if(pode&&vc&&vc.resultado&&!tr)q+='<div class="nota '+(vc.ok?'ok':(e1!=null&&e2!=null&&e1!==e2?'':'critico'))+'">Último pedido de troca, '+hora(vc.em)+', '+esc(vc.por||'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
+   q+='<details class="mais" id="det-valv"><summary>Como funciona e ajustes</summary>';
+   if(pode)q+='<div class="peq">O sistema abre a escolhida, espera o giro e só então fecha a outra. Se a que abre não confirmar, a outra não é fechada. Precisa de internet.</div>';
+   q+='<div class="peq">Aberta ou fechada é o último comando dado (ligada = aberta, desligada = fechada); o aparelho não informa se a válvula girou até o fim.'+(tu?' Lido em '+hora(tu.lidoEm)+'.':'')+'</div>';
+   if(pode)q+='<label class="peq" style="display:block;margin-top:8px">Tempo de giro da válvula, em segundos <input class="campo" style="width:90px" id="valvula_giro_seg" inputmode="numeric" value="'+esc(c.valvula_giro_seg==null?120:c.valvula_giro_seg)+'"> <button type="button" class="btn2 sec" data-acao="salvar-giro">Salvar</button></label>';
+   return q+'</details></div>'}
+  h+='<div class="g57"><div class="card"><h2>Caixas</h2><div class="caixas'+(l?'':' vazias')+'">';
   var IDX={nivelTerrea:0,nivelIntermediaria:1,nivelSuperior:2},ALT={nivelTerrea:'altura_terrea',nivelIntermediaria:'altura_intermediaria',nivelSuperior:'altura_superior'};
   function n2(v){return v==null?'—':Number(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
   function sonda(k){if(!ad)return '';var q=ad.canais[IDX[k]];if(!q)return '';
@@ -35191,8 +35237,7 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
    return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
    var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua" style="height:'+alt+'%"></div>'+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+'</div>'});
-  h+='</div><div class="barr"><span>Válvulas do barrilete:</span>'+[1,2].map(function(n){var v=vE(n);return '<span class="tag '+(v==null?'fraco':(v?'agua-t':'fraco'))+'">'+(n===1?'V1 térrea ':'V2 irrigação ')+valv(v)+'</span>'}).join('')+'</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
-  var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
+  h+='</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
   // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026). Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura de até 5 min).
@@ -35200,33 +35245,16 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   function disj(t){if(!t)return '';if(t.erro)return '<div class="peq">Disjuntor: sem leitura ('+esc(t.erro)+')</div>';
    if(tuVelha)return '<div class="peq">Disjuntor: sem leitura nova desde '+hora(tu.lidoEm)+'</div>';
    return '<div class="peq">Disjuntor <b>'+(t.ligado==null?'—':(t.ligado?'ligado':'desligado'))+'</b>'+(t.online===false?' · <b class="critico">fora do ar (sem Wi-Fi)</b>':'')+'</div><div class="peq">'+n1(t.tensaoV)+' V · '+(t.potenciaW==null?'—':Math.round(t.potenciaW).toLocaleString('pt-BR'))+' W · '+n2(t.energiaKwh)+' kWh</div><div class="peq">'+(t.temperaturaC==null?'':Math.round(t.temperaturaC)+' °C · ')+(t.fugaMa==null?'':'fuga '+Math.round(t.fugaMa)+' mA · ')+(t.falha?'<b class="critico">disjuntor acusa falha (código '+esc(t.falha)+')</b>':'sem falha no disjuntor')+'</div>'}
-  if(tu&&tu.valvulas.length)h+='<div class="peq" style="margin-top:6px">Válvulas inteligentes: Válvula 01 '+tuV(1)+' · Válvula 02 '+tuV(2)+'. É o último comando dado no aplicativo; o aparelho não informa se a válvula girou até o fim.</div>';
-  (function(){if(!tu||tuVelha)return;var a=tu.valvulas,v1=null,v2=null,i;for(i=0;i<a.length;i++){if(a[i].id===1)v1=a[i];if(a[i].id===2)v2=a[i]}
-   if(!v1||!v2||v1.erro||v2.erro||v1.online===false||v2.online===false||v1.comando==null||v2.comando==null)return;
-   if(v1.comando!==v2.comando)h+='<div class="peq">Válvulas como devem ficar: <b>Válvula '+(v1.comando?'01':'02')+' aberta</b> (ligada) e Válvula '+(v1.comando?'02':'01')+' fechada (desligada).</div>';
-   else if(v1.comando&&d.troca&&d.troca.ativa)h+='<div class="peq">As duas válvulas estão abertas enquanto a troca termina.</div>';
-   else h+='<div class="peq"><b class="critico">Atenção: as duas válvulas estão '+(v1.comando?'ligadas (abertas)':'desligadas (fechadas)')+'. Tem que ficar sempre uma aberta e uma fechada — confira no local.</b></div>'})();
-  if(d.valvulas&&d.valvulas.podeComandar){var tr=d.troca&&d.troca.ativa?d.troca:null,e1=vE(1),e2=vE(2);
-   h+='<div style="margin-top:12px;border-top:1px solid #d3dcdf;padding-top:12px">';
-   if(tr){var nd=tr.destino===1?'V1 (térrea)':'V2 (irrigação)',no=tr.destino===1?'V2 (irrigação)':'V1 (térrea)';
-    h+='<div style="font-size:15px;margin-bottom:8px"><b class="aviso">Troca em andamento: '+(tr.fase==='girar'?nd+' abrindo, falta '+tr.faltaSeg+' s de giro pra fechar a '+no:(tr.fase==='fechar'?'fechando a '+no:(tr.fase==='abrir'?'abrindo a '+nd:'lendo as válvulas')))+'.</b></div>'}
-   h+='<div class="acoes"><button type="button" class="btn2 sec" data-acao="abrir-v1"'+(OCUPADO||tr||(e1===true&&e2===false)?' disabled':'')+'>Abrir V1 (térrea) e fechar V2</button><button type="button" class="btn2 sec" data-acao="abrir-v2"'+(OCUPADO||tr||(e2===true&&e1===false)?' disabled':'')+'>Abrir V2 (irrigação) e fechar V1</button></div>';
-   h+='<div class="peq" style="margin-top:6px">O sistema abre a escolhida, espera o giro e só então fecha a outra. Se a que abre não confirmar, a outra não é fechada. Precisa de internet.</div>';
-   h+='<label class="peq" style="display:block;margin-top:8px">Tempo de giro da válvula, em segundos <input class="campo" style="width:90px" id="valvula_giro_seg" inputmode="numeric" value="'+esc(c.valvula_giro_seg==null?120:c.valvula_giro_seg)+'"> <button type="button" class="btn2 sec" data-acao="salvar-giro">Salvar</button></label>';
-   var vc=(d.comandos||[]).filter(function(x){return x.tipo==='abrir_v1'||x.tipo==='abrir_v2'})[0];
-   if(vc&&vc.resultado)h+='<div class="peq" style="margin-top:6px">Último pedido de troca, '+hora(vc.em)+', '+esc(vc.por||'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
-   if(MSG&&!(MSG==='Troca pedida.'&&!tr))h+='<div style="margin-top:8px;font-size:14px"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
-   h+='</div>'}
   if(pe&&pe.adam){h+='<div class="peq" style="margin-top:6px">Medidor (ADAM): '+(ad?'conversando com a placa':'sem comunicação com a placa')+(pe.versao?' · programa da placa '+esc(pe.versao):'')+'</div>';
-   h+='<div style="margin-top:10px;font-size:14px">Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
+   h+='<details class="mais" id="det-alt"><summary>Altura das caixas cheias</summary><div>Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
    [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
-   h+='<button type="button" class="btn2 sec" data-acao="salvar-alturas">Salvar</button></div><div class="peq">Meça do ponto onde a sonda encosta no fundo até o nível da água com a caixa cheia. Em branco, a caixa não mostra percentual nem dispara aviso de nível.</div></div>'}
+   h+='<button type="button" class="btn2 sec" data-acao="salvar-alturas">Salvar</button></div><div class="peq">Meça do ponto onde a sonda encosta no fundo até o nível da água com a caixa cheia. Em branco, a caixa não mostra percentual nem dispara aviso de nível.</div></div></details>'}
   h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Só leitura: daqui não se liga nem desliga bomba.')+'</div>':'')+'<div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button><div class="peq">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div>'});
-  h+='</div></div></div>';
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
+  h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div></div>';
   if(pl.url)h+=cartaoFiltros(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
@@ -35244,7 +35272,9 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px;font-size:12px;word-
   // altura das caixas: o que está sendo digitado não some no redesenho
   var ALTS=['altura_terrea','altura_intermediaria','altura_superior','valvula_giro_seg'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
    av=af?ALTS.map(function(k){var i=document.getElementById(k);return i?i.value:null}):null;
+  var DETS=['det-valv','det-alt'],dab=DETS.map(function(k){var e=document.getElementById(k);return !!e&&e.open});
   APP.innerHTML=h;
+  DETS.forEach(function(k,n){var e=document.getElementById(k);if(e&&dab[n])e.open=true});
   if(foco){cu=document.getElementById('placa-url');if(cu){cu.value=dig;cu.focus()}}
   if(af){ALTS.forEach(function(k,n){var i=document.getElementById(k);if(i&&av[n]!=null)i.value=av[n]});var fi=document.getElementById(af);if(fi)fi.focus()}
   // durante a retrolavagem acompanha passo a passo
