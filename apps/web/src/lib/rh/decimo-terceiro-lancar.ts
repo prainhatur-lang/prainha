@@ -73,10 +73,23 @@ export async function lancarDecimoTerceiroPeloContracheque(p: {
   usuarioId: string | null;
   pessoas: { funcionarioId: string; valor: number }[];
   simular?: boolean;
+  /**
+   * Lote complementar (quem ficou fora do primeiro lançamento). Sem isto o repasse
+   * à E.B. da casa já existe e as pessoas novas ficariam sem conta na casa. Com
+   * isto sai um SEGUNDO repasse ("— complemento"), com referência própria.
+   */
+  complemento?: string;
+  /** 'sistema' = valor calculado por nós (sem recibo do contador). Padrão: contracheque. */
+  origemValor?: 'contracheque' | 'sistema';
 }): Promise<Resultado13> {
   const comp = `${p.ano}-${p.parcela === 1 ? '11' : '12'}`;
   const rotulo = `13º salário (${p.parcela}ª parcela) ${p.ano}`;
-  const obsBase = `${rotulo} — valor do contracheque (recibo do contador).`;
+  const obsBase =
+    p.origemValor === 'sistema'
+      ? `${rotulo} — valor calculado pelo sistema (/rh/decimo-terceiro); o contador não emitiu recibo.`
+      : `${rotulo} — valor do contracheque (recibo do contador).`;
+  const compl = p.complemento ? `:${p.complemento}` : '';
+  const complRotulo = p.complemento ? ' — complemento' : '';
   const f = schema.funcionario;
   const ids = p.pessoas.map((x) => x.funcionarioId);
   const funcs = ids.length
@@ -209,8 +222,8 @@ export async function lancarDecimoTerceiroPeloContracheque(p: {
       pessoas.sort((a, b) => a.nome.localeCompare(b.nome));
       await grava(tx, {
         filialId: casaId,
-        ref: `${pref}${EB_CNPJ}`,
-        descricao: `Repasse E.B. — ${rotulo}`,
+        ref: `${pref}${EB_CNPJ}${compl}`,
+        descricao: `Repasse E.B. — ${rotulo}${complRotulo}`,
         valor: cent(pessoas.reduce((t, x) => t + x.valor, 0)),
         observacao: `${obsBase} Pix pra E.B. Serviços, que paga cada pessoa. Não pagar os funcionários direto.\n${pessoas.map((x) => `${x.nome}: ${brl(x.valor)}`).join('\n')}`,
         fornecedor: () => fornecedorPagadorNaCasa(casaId, EB_CNPJ),
