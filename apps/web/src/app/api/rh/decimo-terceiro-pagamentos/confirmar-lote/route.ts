@@ -44,7 +44,7 @@ export async function POST(req: Request) {
   const e = r.empresas.find((x) => x.empresaFolha === empresa);
   if (!e) return NextResponse.json({ error: 'sem acesso à empresa que paga, ou sem 13º lançado nela' }, { status: 403 });
 
-  const noLote = e.pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm);
+  const noLote = e.pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm && !p.emPix);
   if (noLote.length === 0) return NextResponse.json({ error: 'ninguém do arquivo está em aberto — o lote já foi validado' }, { status: 409 });
   const parcial = noLote.filter((p) => p.baixas.length > 0);
   if (parcial.length > 0) {

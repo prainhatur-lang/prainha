@@ -5,6 +5,7 @@
 // (arquivo de folha do Inter ou Pix na chave cadastrada); 3) o banco confirma.
 // A tela só lê; a única escrita é o botão "Validar: lote pago" (validar-lote.tsx), que dá a
 // baixa do lote quando o débito de folha aparece no extrato. Não lança, não faz Pix.
+// E o "Pagar todos por Pix" (pagar-todos-pix.tsx, só Admin): um Pix por pessoa, no lugar do arquivo.
 
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
@@ -18,6 +19,8 @@ import { contaInterDoPagador } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { relatorioPagamentoDecimo, type BaixaDecimo, type ContaDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 import { BuscarExtrato } from '@/app/rh/folha-contador/pagamentos/buscar-extrato';
+import { podePagarPix } from '@/lib/pix-pagamento';
+import { PagarTodosPix } from './pagar-todos-pix';
 import { ValidarLote } from './validar-lote';
 
 export const dynamic = 'force-dynamic';
@@ -103,6 +106,7 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
   const parcela: 1 | 2 = sp.parcela === '2' ? 2 : 1;
 
   const podeBaixar = await podeUsuario(user.id, 'conta_pagar.marcar_pago');
+  const podePix = podeBaixar && (await podePagarPix(user.id));
   const r = await relatorioPagamentoDecimo(ano, parcela, filiais.map((f) => f.id));
   const pessoas = r.empresas.flatMap((e) => e.pessoas);
   const pagas = pessoas.filter((p) => p.pagoEm);
@@ -198,7 +202,19 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
             {/* ETAPAS 2 e 3, por empresa que paga */}
             {r.empresas.map((e) => {
               const noArquivo = e.pessoas.filter((p) => p.caminho === 'arquivo');
-              const arquivoAberto = noArquivo.filter((p) => !p.pagoEm);
+              const arquivoAberto = noArquivo.filter((p) => !p.pagoEm && !p.emPix);
+              // "Pagar todos por Pix": quem tem destino no cadastro (conta Inter ou chave) e está em aberto.
+              const porPix = e.pessoas
+                .filter((p) => !p.pagoEm && !p.emPix && p.caminho !== 'sem_destino' && p.fornecedorId)
+                .map((p) => ({
+                  id: p.id,
+                  filialId: p.filialId,
+                  fornecedorId: p.fornecedorId!,
+                  nome: p.favorecido,
+                  valor: Math.round((p.valor - soma(p.baixas)) * 100) / 100,
+                }))
+                .filter((p) => p.valor > 0);
+              const loteJaSaiu = e.debitosFolha.some((d) => d.bateComLote);
               const semDestino = e.pessoas.filter((p) => p.caminho === 'sem_destino' && !p.pagoEm);
               // Repasse ainda não pago para esta empresa: o dinheiro não chegou.
               const repasseFalta = repassesAbertos.filter((x) => x.para === e.nome);
@@ -246,7 +262,10 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                                 <span className="font-medium text-red-700">Sem conta Inter e sem chave</span>
                               )}
                             </td>
-                            <td className="py-1.5 pr-3"><Situacao c={p} /></td>
+                            <td className="py-1.5 pr-3">
+                              <Situacao c={p} />
+                              {p.emPix && <p className="mt-0.5 text-[11px] text-sky-800">Pix enviado, esperando o banco</p>}
+                            </td>
                             <td className="py-1.5"><Confirmacao c={p} lote={e.empresaFolha} /></td>
                           </tr>
                         ))}
@@ -261,11 +280,19 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                     </p>
                   )}
 
+                  {podePix && e.empresaFolha && porPix.length > 0 && repasseFalta.length === 0 && !loteJaSaiu && (
+                    <PagarTodosPix empresa={e.nome} pessoas={porPix} />
+                  )}
+
                   {pagador && e.empresaFolha && (
                     <div className="mt-4 rounded-lg border border-orange-200 bg-orange-50 p-3">
                       <p className="text-xs font-medium text-slate-900">
                         Arquivo de folha do Inter — {pagador.curto}: {noArquivo.length} pessoas, {brl(soma(noArquivo))}
-                        {arquivoAberto.length > 0 ? ` · em aberto ${arquivoAberto.length}, ${brl(soma(arquivoAberto))}` : ' · tudo pago'}
+                        {arquivoAberto.length > 0
+                          ? ` · em aberto ${arquivoAberto.length}, ${brl(soma(arquivoAberto))}`
+                          : noArquivo.some((p) => p.emPix)
+                            ? ' · Pix esperando o banco'
+                            : ' · tudo pago'}
                       </p>
                       {arquivoAberto.length > 0 && (
                         <>

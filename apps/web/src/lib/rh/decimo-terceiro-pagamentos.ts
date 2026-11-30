@@ -18,6 +18,7 @@ import { db, schema } from '@concilia/db';
 import { and, eq, gte, inArray, isNull, like, sql } from 'drizzle-orm';
 import { origemInterDasBaixas } from '@/lib/comprovante-inter';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
+import { contasEmPixAberto } from '@/lib/pix-pagamento';
 
 export interface BaixaDecimo {
   id: string;
@@ -33,6 +34,7 @@ export interface BaixaDecimo {
 export interface ContaDecimo {
   id: string;
   filialId: string;
+  fornecedorId: string | null;
   descricao: string;
   favorecido: string;
   valor: number;
@@ -49,6 +51,8 @@ export interface PessoaDecimo extends ContaDecimo {
   contaInter: string | null;
   temChavePix: boolean;
   caminho: 'arquivo' | 'pix' | 'sem_destino';
+  /** Já está num Pix do sistema sem desfecho (esperando aprovação, sem resposta do banco…): não vai no arquivo. */
+  emPix: boolean;
 }
 
 export interface DebitoFolha {
@@ -88,6 +92,7 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
     .select({
       id: cp.id,
       filialId: cp.filialId,
+      fornecedorId: cp.fornecedorId,
       ref: cp.codigoReferencia,
       descricao: cp.descricao,
       valor: cp.valor,
@@ -152,6 +157,7 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
   const base = (c: (typeof contas)[number]): ContaDecimo => ({
     id: c.id,
     filialId: c.filialId,
+    fornecedorId: c.fornecedorId,
     descricao: c.descricao ?? '',
     favorecido: c.fornecedor ?? '—',
     valor: Number(c.valor),
@@ -161,7 +167,7 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
   });
 
   const repasses: RelatorioDecimo['repasses'] = [];
-  const pessoasPor = new Map<string, Array<Omit<PessoaDecimo, 'contaInter' | 'caminho'>>>();
+  const pessoasPor = new Map<string, Array<Omit<PessoaDecimo, 'contaInter' | 'caminho' | 'emPix'>>>();
   for (const c of contas) {
     const partes = (c.ref ?? '').split(':');
     const dona = filialPor.get(c.filialId);
@@ -192,13 +198,14 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
           .where(and(eq(schema.contaInterFolha.empresa, empresaFolha), inArray(schema.contaInterFolha.cpf, lista.map((p) => p.cpf))))
       : [];
     const interPor = new Map(inter.map((i) => [i.cpf, i.conta]));
+    const presas = await contasEmPixAberto(filialId);
     const pessoas: PessoaDecimo[] = lista
       .map((p) => {
         const contaInter = interPor.get(p.cpf) ?? null;
-        return { ...p, contaInter, caminho: contaInter ? ('arquivo' as const) : p.temChavePix ? ('pix' as const) : ('sem_destino' as const) };
+        return { ...p, contaInter, emPix: !p.pagoEm && presas.has(p.id), caminho: contaInter ? ('arquivo' as const) : p.temChavePix ? ('pix' as const) : ('sem_destino' as const) };
       })
       .sort((a, c2) => a.favorecido.localeCompare(c2.favorecido));
-    const totalArquivoAberto = r2(pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm).reduce((t, p) => t + p.valor, 0));
+    const totalArquivoAberto = r2(pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm && !p.emPix).reduce((t, p) => t + p.valor, 0));
 
     // O lote de folha sai do extrato como um débito só, sem nome.
     let debitos: Array<{ data: string; valor: string; descricao: string | null }> = [];

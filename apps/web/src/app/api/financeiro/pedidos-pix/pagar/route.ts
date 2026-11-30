@@ -46,6 +46,9 @@ const Body = z.object({
   // os lançamentos da MESMA pessoa na folha semanal liberada saem num Pix só.
   contaIds: z.array(z.string().uuid()).min(1).max(12),
   valorConfirmado: z.number().positive(),
+  // 13º "Pagar todos por Pix" (dono 30/11/2026: "pagar EB por pix em bloco direto sem arquivo"):
+  // o dono escolheu o Pix no lugar do arquivo de folha. Só libera a recusa do arquivo; o resto vale igual.
+  lote13: z.boolean().optional(),
 });
 
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -101,7 +104,7 @@ export async function POST(req: Request) {
   }
   // 13º de quem vai no arquivo de folha do Inter (dono 30/11/2026: "paga lá e paga aí. Vai pagar 2 vezes"):
   // um caminho só por pessoa — quem está no arquivo não recebe Pix individual por aqui.
-  if ((await decimoNoArquivoDasContas(contaIds)).size > 0) {
+  if (!parsed.data.lote13 && (await decimoNoArquivoDasContas(contaIds)).size > 0) {
     return NextResponse.json(
       { error: 'Este 13º vai no arquivo de folha do Inter (13º → Pagamentos). O Pix NÃO foi enviado, pra não pagar duas vezes.' },
       { status: 409 },

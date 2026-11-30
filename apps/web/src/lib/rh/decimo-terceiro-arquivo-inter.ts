@@ -13,6 +13,7 @@
 import { db, schema } from '@concilia/db';
 import { and, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
+import { contasEmPixAberto } from '@/lib/pix-pagamento';
 
 export interface LinhaDecimoInter {
   /** Casa onde a pessoa trabalha (id inteiro quando dá pra achar pelo prefixo). */
@@ -44,6 +45,7 @@ export async function linhasDecimoTerceiroInter(
 
   const contas = await db
     .select({
+      id: schema.contaPagar.id,
       ref: schema.contaPagar.codigoReferencia,
       valor: schema.contaPagar.valor,
       fornecedor: schema.fornecedor.nome,
@@ -59,8 +61,12 @@ export async function linhasDecimoTerceiroInter(
       ),
     );
 
+  // Quem já está num Pix sem desfecho (esperando aprovação, sem resposta…) não vai no arquivo:
+  // pagaria duas vezes (dono 30/11/2026, "Pagar todos por Pix").
+  const emPix = await contasEmPixAberto(filialPagadora.id);
   const porCpf = new Map<string, LinhaDecimoInter>();
   for (const c of contas) {
+    if (emPix.has(c.id)) continue;
     const partes = (c.ref ?? '').split(':');
     const cpf = partes[partes.length - 1] ?? '';
     if (!/^\d{11}$/.test(cpf)) continue; // repasse da casa (sem CPF) não é pagamento a pessoa
