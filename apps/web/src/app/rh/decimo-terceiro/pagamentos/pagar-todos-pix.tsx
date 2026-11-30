@@ -26,6 +26,11 @@ interface Linha {
   texto: string;
 }
 
+/** O Inter limita as consultas por minuto: no 429 do saldo o Pix NÃO sai, então dá pra esperar e tentar a mesma pessoa. */
+const ESPERA_INTER_MS = 65_000;
+const MAX_ESPERAS = 3;
+const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 const COR = { ok: 'text-emerald-700', espera: 'text-amber-800', erro: 'text-red-700' } as const;
 
 export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: PessoaPix[] }) {
@@ -58,7 +63,10 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
       setLinhas([...feitas]);
     };
     let parou = '';
-    for (const [i, p] of fila.entries()) {
+    let esperas = 0;
+    let i = 0;
+    while (i < fila.length) {
+      const p = fila[i];
       setAgora(`${i + 1} de ${fila.length}: ${p.nome}`);
       try {
         const res = await fetch('/api/financeiro/pedidos-pix/pagar', {
@@ -78,6 +86,12 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
         } else if (j?.pendente || !j) {
           anota(p, 'espera', j?.error ?? 'Sem resposta clara. O Pix pode ter saído: confira no Inter antes de repetir.');
           parou = 'O banco não respondeu. Parei aqui: confira no Inter antes de continuar.';
+        } else if (j.saldoErro && /\(429\)/.test(String(j.error ?? '')) && esperas < MAX_ESPERAS) {
+          // Nada foi enviado: o limite bateu na consulta do saldo, antes do Pix.
+          esperas++;
+          setAgora(`${i + 1} de ${fila.length}: esperando 1 minuto, limite do Inter`);
+          await espera(ESPERA_INTER_MS);
+          continue;
         } else {
           anota(p, 'erro', j.semSaldo ? `Falta saldo no Inter${j.falta ? ` (${brl(Number(j.falta))})` : ''}. Não foi enviado.` : (j.error ?? `Erro ${res.status}`));
           if (j.semSaldo) parou = 'Faltou saldo. Parei aqui: quem não aparece como pago continua em aberto.';
@@ -88,6 +102,8 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
         parou = 'A conexão caiu. Parei aqui: confira no Inter antes de continuar.';
       }
       if (parou) break;
+      esperas = 0;
+      i++;
     }
     const ok = feitas.filter((l) => l.tom === 'ok');
     const naoTentadas = fila.length - feitas.length;
