@@ -18,6 +18,7 @@ import { pendenciasEscala, type PendenciasEscala } from '@/lib/rh/escala-pendenc
 import { atestadosNoPeriodo, diasDeAtestado } from '@/lib/rh/atestado';
 import { trocasFolgaRecentes, type TrocaFolga } from '@/lib/rh/troca-folga';
 import { somarDias } from '@/lib/rh/dia-operacional';
+import { escalaMudou, refazerEscalaDaCasa, type EscalaRefeita } from '@/lib/rh/escala-refazer';
 
 export const dynamic = 'force-dynamic';
 
@@ -60,6 +61,12 @@ export default async function EscalaMensalPage(props: { searchParams: Promise<SP
 
   const hoje = hojeBr();
   const mes = sp.mes && /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.mes) ? sp.mes : hoje.slice(0, 7);
+  // Entrou ou saiu → a escala se refaz ANTES de montar a grade (30/11/2026).
+  // Extra — falhou, a grade sai como estava.
+  const refeita = await refazerEscalaDaCasa(filial.id, hoje, user.id).catch((e): EscalaRefeita | null => {
+    console.error('[escala-mensal] refazer:', e);
+    return null;
+  });
   const [escala, podeEditar, pendencias] = await Promise.all([
     montarEscalaMes(filial.id, mes, hoje),
     podeUsuario(user.id, 'funcionario.update'),
@@ -135,6 +142,31 @@ export default async function EscalaMensalPage(props: { searchParams: Promise<SP
                 </a>
               );
             })}
+          </div>
+        )}
+
+        {refeita && escalaMudou(refeita) && (
+          <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+            <p className="font-semibold">Escala refeita agora</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {refeita.saidas.map((s) => (
+                <li key={s.funcionarioId}>
+                  {s.nome} saiu{s.desligamento ? ` em ${s.desligamento.slice(8, 10)}/${s.desligamento.slice(5, 7)}` : ''}: tirado(a) de{' '}
+                  {s.dias.length} {s.dias.length === 1 ? 'dia' : 'dias'} — falta decidir quem cobre (abaixo).
+                </li>
+              ))}
+              {refeita.voltas.map((v) => (
+                <li key={v.funcionarioId}>
+                  {v.nome} voltou: {v.dias} {v.dias === 1 ? 'dia devolvido' : 'dias devolvidos'} à escala.
+                </li>
+              ))}
+              {refeita.entradas.map((n) => (
+                <li key={n.funcionarioId}>
+                  {n.nome} entrou: escalado(a) pela folga fixa de {n.de.slice(8, 10)}/{n.de.slice(5, 7)} a {n.ate.slice(8, 10)}/
+                  {n.ate.slice(5, 7)} — confira na grade.
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

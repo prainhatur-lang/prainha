@@ -92,7 +92,7 @@ export async function pendenciasEscala(filialId: string, hoje: string): Promise<
         JOIN rh_escala_dia e ON e.funcionario_id = f.id AND e.filial_id = ${filialId}
        WHERE f.filial_id = ${filialId}
          AND (f.data_desligamento IS NOT NULL OR NOT f.ativo)
-         AND NOT e.folga
+         AND (NOT e.folga OR e.vago)
          AND e.dia >= ${hoje}::date
          AND (f.data_desligamento IS NULL OR e.dia > f.data_desligamento)
        ORDER BY e.dia, f.nome

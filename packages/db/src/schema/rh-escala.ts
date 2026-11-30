@@ -171,6 +171,9 @@ export const rhEscalaDia = pgTable(
     /** Casa em que a escala foi feita. */
     filialId: uuid('filial_id').notNull().references(() => filial.id, { onDelete: 'cascade' }),
     folga: boolean('folga').notNull(),
+    /** Dia de trabalho de quem saiu, tirado da escala pelo sistema e ainda sem
+     *  cobertura (30/11/2026 — lib/rh/escala-refazer). Salvar o dia na grade limpa. */
+    vago: boolean('vago').notNull().default(false),
     atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
     atualizadoPor: uuid('atualizado_por'),
   },

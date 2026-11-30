@@ -168,7 +168,7 @@ export async function decimoTerceiroDaCasa(filialId: string, ano: number): Promi
   const fora: Fora13[] = [];
   for (const f of funcs) {
     if (f.dataDesligamento) {
-      fora.push({ nome: f.nome, motivo: `Saiu em ${brData(f.dataDesligamento)} — o 13º proporcional vai no TRCT.` });
+      fora.push({ nome: f.nome, motivo: `Saiu em ${brData(f.dataDesligamento)} — o 13º proporcional vai dentro da rescisão (TRCT); não se paga separado.` });
       continue;
     }
     if (f.fornecedorId && diaristas.has(f.fornecedorId)) {

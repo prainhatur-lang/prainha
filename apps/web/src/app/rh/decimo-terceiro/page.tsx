@@ -179,6 +179,10 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
             <li>
               Ainda não entram: média de adicional noturno e horas extras (acerto na 2ª parcela), gorjeta e imposto de renda.
             </li>
+            <li>
+              <span className="font-semibold text-slate-900">Quem saiu não tem 13º aqui:</span> a rescisão da contadora já vem
+              com o 13º dentro. Não se paga separado — só o valor da rescisão.
+            </li>
             <li>Esta tela só mostra a conta. Não lança conta a pagar nem faz Pix.</li>
           </ul>
         </div>

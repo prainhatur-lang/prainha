@@ -20,6 +20,7 @@ import { X509Certificate } from 'node:crypto';
 import { credencialSicredi } from './sicredi-pix';
 import { contarEvento } from './evento-ticket';
 import { pendenciasEscala, totalPendencias, type PendenciasEscala } from './rh/escala-pendencias';
+import { escalaMudou, refazerEscalaDaCasa, type EscalaRefeita } from './rh/escala-refazer';
 import { calcularDia, faltaIntervalo } from './rh/calcular-ponto';
 import { fmtHoras } from './rh/banco-horas';
 import { montarBancoHoras } from './rh/banco-horas-linhas';
@@ -305,6 +306,8 @@ export interface RelatorioCasa {
   documentosVencendo?: DocVencendo[];
   /** furos de quem saiu e gente nova sem motivo/horário/escala — /rh/escala-mensal (31/10/2026) */
   pendenciasEscala?: PendenciasEscala;
+  /** o que o sistema refez na escala agora: quem saiu foi tirado, quem entrou foi escalado (30/11/2026) */
+  escalaRefeita?: EscalaRefeita;
   /** TripAdvisor: avaliações novas desde a leitura anterior (01/11/2026) */
   tripadvisor?: TripadvisorDia | null;
   /** Google: avaliações do dia, lidas ao vivo (só com a conta ligada) */
@@ -1782,6 +1785,12 @@ export async function montarRelatorioFiliais(
       });
       // Pendências da escala (31/10/2026, dono: "houve uma demissão, quem cobre?").
       // Conta a partir de hoje (não do dia do relatório). Extra — falhou, sai sem.
+      // Antes: entrou ou saiu → a escala se refaz (30/11/2026). Rede de segurança
+      // pra saída/entrada que não passou pela tela. Extra — falhou, sai sem.
+      casa.escalaRefeita = await refazerEscalaDaCasa(f.id, hojeBr(), null).catch((e) => {
+        console.error('[relatorio-diario] refazer escala:', e);
+        return undefined;
+      });
       casa.pendenciasEscala = await pendenciasEscala(f.id, hojeBr()).catch((e) => {
         console.error('[relatorio-diario] pendências da escala:', e);
         return undefined;
@@ -2003,8 +2012,17 @@ function nome1(n: string): string {
 /** Pendências da escala pro texto do WhatsApp (vazio = nenhuma). */
 function linhasEscala(c: RelatorioCasa): string[] {
   const p = c.pendenciasEscala;
-  if (!p || !totalPendencias(p)) return [];
-  const L = [`📅 Escala (${totalPendencias(p)} ${totalPendencias(p) === 1 ? "pendência" : "pendências"}):`];
+  const R: string[] = [];
+  const r = c.escalaRefeita;
+  if (r && escalaMudou(r)) {
+    R.push('🔄 Escala refeita:');
+    for (const s of r.saidas)
+      R.push(`• ${nome1(s.nome)} saiu${s.desligamento ? ` em ${ddmm(s.desligamento)}` : ''}: tirado(a) de ${s.dias.length} ${s.dias.length === 1 ? 'dia' : 'dias'} de trabalho`);
+    for (const v of r.voltas) R.push(`• ${nome1(v.nome)} voltou: ${v.dias} ${v.dias === 1 ? 'dia devolvido' : 'dias devolvidos'}`);
+    for (const n of r.entradas) R.push(`• ${nome1(n.nome)} entrou: escalado(a) de ${ddmm(n.de)} a ${ddmm(n.ate)} pela folga fixa`);
+  }
+  if (!p || !totalPendencias(p)) return R;
+  const L = [...R, `📅 Escala (${totalPendencias(p)} ${totalPendencias(p) === 1 ? "pendência" : "pendências"}):`];
   // Furos agrupados por quem saiu.
   const porPessoa = new Map<string, typeof p.furos>();
   for (const f of p.furos) {
@@ -2021,7 +2039,7 @@ function linhasEscala(c: RelatorioCasa): string[] {
       })
       .slice(0, 6);
     L.push(
-      `• 🚨 ${nome1(f0.nome)}${f0.cargo ? ` (${f0.cargo})` : ''} saiu${f0.desligamento ? ` em ${ddmm(f0.desligamento)}` : ''} e ainda está escalada(o): ${dias.join('; ')}${lista.length > 6 ? ` e mais ${lista.length - 6}` : ''}`,
+      `• 🚨 ${nome1(f0.nome)}${f0.cargo ? ` (${f0.cargo})` : ''} saiu${f0.desligamento ? ` em ${ddmm(f0.desligamento)}` : ''} — dias sem ninguém no lugar: ${dias.join('; ')}${lista.length > 6 ? ` e mais ${lista.length - 6}` : ''}`,
     );
   }
   const MAX = 10;

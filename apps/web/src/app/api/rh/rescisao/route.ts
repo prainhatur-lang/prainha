@@ -13,6 +13,8 @@ import { filiaisDoUsuario } from '@/lib/filiais';
 import { lerRescisao, vencimentoRescisao, TIPOS_DOC_RESCISAO, type RescisaoLida } from '@/lib/rh/rescisao';
 import { empregadorEbDoFuncionario } from '@/lib/rh/rescisao-empregador';
 import { lancarContaRescisao } from '@/lib/rh/rescisao-lancar';
+import { refazerEscalaDaCasa } from '@/lib/rh/escala-refazer';
+import { hojeBr } from '@/lib/datas';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -113,6 +115,10 @@ export async function POST(req: Request) {
       vencimento: d.vencimento,
       descricao: d.descricao,
       usuarioId: user.id,
+    });
+    // Saiu → sai da escala (30/11/2026). Extra: falhou, a conta já foi lançada.
+    await refazerEscalaDaCasa(doc.filialId, hojeBr(), user.id).catch((e) => {
+      console.error('[rescisao] refazer escala:', e);
     });
     return NextResponse.json({ ok: true, ...r });
   } catch (e) {

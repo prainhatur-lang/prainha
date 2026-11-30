@@ -9,6 +9,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { negarSemPerm } from '@/lib/exigir-perm';
 import { garantirVinculoFolhaNasFiliais } from '@/lib/rh/vincular-folha-extras';
 import { hojeBr } from '@/lib/datas';
+import { refazerEscalaDaCasa, type EscalaRefeita } from '@/lib/rh/escala-refazer';
 import { validarCnpj, validarCpf } from '@/lib/nfce/documento';
 
 export const dynamic = 'force-dynamic';
@@ -179,7 +180,16 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         if (lista.length > 0) vinculos = await garantirVinculoFolhaNasFiliais(tx, id, lista);
       }
     });
-    return NextResponse.json({ id, ok: true, vinculos });
+    // Entrou ou saiu → a escala se refaz (30/11/2026). Extra: falhou, o cadastro já
+    // foi salvo — a tela da escala e o resumo diário refazem de novo.
+    let escala: EscalaRefeita | null = null;
+    if (ehDesligamento || d.dataAdmissao !== undefined || d.regimeSalarial !== undefined) {
+      escala = await refazerEscalaDaCasa(check.fn.filialId, hojeBr(), user.id).catch((e) => {
+        console.error('[funcionario] refazer escala:', e);
+        return null;
+      });
+    }
+    return NextResponse.json({ id, ok: true, vinculos, escala });
   } catch (e) {
     const msg = (e as Error).message ?? '';
     if (msg.includes('uq_funcionario_cpf')) {

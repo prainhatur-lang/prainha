@@ -123,6 +123,7 @@ export async function POST(req: Request) {
       target: [schema.rhEscalaDia.funcionarioId, schema.rhEscalaDia.dia],
       set: {
         folga: sql`excluded.folga`,
+        vago: false, // gerente decidiu o dia (cobriu ou deixou sem): deixa de ser furo
         filialId: sql`excluded.filial_id`,
         atualizadoEm: new Date(),
         atualizadoPor: user.id,
