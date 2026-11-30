@@ -894,6 +894,13 @@ export const MENU_AREAS: MenuArea[] = [
             perm: 'folha_equipe.read',
             aka: ['Folha de pagamento', 'Nossa folha', 'contracheque', 'holerite', 'CLT'],
           },
+          {
+            // Dono 30/11/2026: "quem vai calcular é a gente" — 13º pelo sistema.
+            label: '13º salário',
+            href: '/rh/decimo-terceiro',
+            perm: 'folha_equipe.read',
+            aka: ['Décimo terceiro', 'decimo terceiro', '13', 'gratificação natalina', '1ª parcela', '2ª parcela'],
+          },
         ],
       },
       {

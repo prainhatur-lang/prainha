@@ -165,6 +165,12 @@ export default async function FolhaContadorPage(props: { searchParams: Promise<S
               className="mt-2 inline-block rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               🖨️ Imprimir nossa folha
+            </a>{' '}
+            <a
+              href={`/rh/decimo-terceiro?filialId=${filial.id}`}
+              className="mt-2 inline-block rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              🎄 13º salário
             </a>
             <LancarPagamentosFolha filialId={filial.id} comp={comp} />
           </div>
