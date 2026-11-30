@@ -13,6 +13,8 @@ import { hojeBr } from '@/lib/datas';
 import { brl } from '@/lib/format';
 import { DIAS_PRA_VALER_AVO, decimoTerceiroDaCasa } from '@/lib/rh/decimo-terceiro';
 import { historicoVinculoDaCasa, mudancasNoPeriodo, resumoRegime } from '@/lib/rh/historico-vinculo';
+import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
+import { linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,6 +65,21 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
   const mudaram = historicos.filter(
     (h) => h.cadastroDiverge || mudancasNoPeriodo(h, `${ano}-01-01`, `${ano}-12-31`).some((e) => e.tipo === 'regime'),
   );
+  // Arquivo de folha do Inter com o 13º já lançado em contas a pagar e ainda em
+  // aberto: um lote por empresa que paga, todas as casas juntas.
+  const casaIds = filiais.map((f) => f.id);
+  const lotesInter = (
+    await Promise.all(
+      ([1, 2] as const).flatMap((parcela) =>
+        (Object.keys(PAGADOR_FOLHA) as EmpresaFolha[]).map(async (empresa) => ({
+          parcela,
+          empresa,
+          ...(await linhasDecimoTerceiroInter(ano, parcela, empresa, casaIds)),
+        })),
+      ),
+    )
+  ).filter((l) => l.pagar.length > 0 || l.semConta.length > 0);
+  const somaInter = (ls: { valor: number }[]) => ls.reduce((t, l) => t + l.valor, 0);
   const intermitentes = r.fora.filter((f) => f.motivo.startsWith('Intermitente — '));
   const foraOutros = r.fora.filter((f) => !f.motivo.startsWith('Intermitente — '));
 
@@ -106,6 +123,48 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
           <KPI label="2ª parcela (previsão)" valor={brl(r.totais.segunda)} sub={`pagar até 20/12/${ano}, já sem o INSS`} />
           <KPI label="13º inteiro" valor={brl(r.totais.integral)} sub={`INSS ${brl(r.totais.inss)}`} />
         </div>
+
+        {lotesInter.length > 0 && (
+          <div className="mb-5 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm">
+            <p className="font-medium text-slate-900">Pagar o 13º pelo Inter, num arquivo só</p>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Modelo “Folha de pagamento” do Inter, igual ao do salário: um arquivo por empresa que paga, com todas as casas.
+              Entra o 13º já lançado em contas a pagar e ainda em aberto, de quem tem conta Inter no próprio CPF. Baixar o
+              arquivo não dá baixa em nada.
+            </p>
+            {lotesInter.map((l) => (
+              <div key={`${l.parcela}-${l.empresa}`} className="mt-3 border-t border-orange-200 pt-3">
+                <p className="text-xs font-medium text-slate-800">
+                  {PAGADOR_FOLHA[l.empresa].curto} · {l.parcela}ª parcela — {l.pagar.length} pessoas, {brl(somaInter(l.pagar))}
+                </p>
+                {l.pagar.length > 0 && (
+                  <form action="/api/rh/decimo-terceiro-inter" method="get" className="mt-1 flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="ano" value={ano} />
+                    <input type="hidden" name="parcela" value={l.parcela} />
+                    <input type="hidden" name="empresa" value={l.empresa} />
+                    <label className="text-xs text-slate-600">
+                      Data do débito
+                      <input type="date" name="data" defaultValue={hojeBr()} min={hojeBr()} className="mt-0.5 block rounded border border-slate-300 px-2 py-1 text-sm" />
+                    </label>
+                    <label className="text-xs text-slate-600">
+                      Conta do Inter da {PAGADOR_FOLHA[l.empresa].curto}
+                      <input name="conta" required placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
+                    </label>
+                    <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
+                      Baixar arquivo do Inter
+                    </button>
+                  </form>
+                )}
+                {l.semConta.length > 0 && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Sem conta Inter — pagar à parte ({l.semConta.length}, {brl(somaInter(l.semConta))}):{' '}
+                    {l.semConta.map((x) => `${x.nome} ${brl(x.valor)}`).join(' · ')}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         {r.linhas.length === 0 ? (
           <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-500">
