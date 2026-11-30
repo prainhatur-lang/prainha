@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
 import { exigirPermApi } from '@/lib/exigir-perm';
-import { filiaisDoUsuario } from '@/lib/filiais';
+import { filiaisDoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { credExtratoDaCasa } from '@/lib/comprovante-inter';
 import { credenciaisInterEmpresa, exportarExtratoPdfInter } from '@/lib/inter';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
@@ -28,7 +28,8 @@ export async function GET(req: Request) {
     .from(schema.filial)
     .where(eq(schema.filial.cnpj, PAGADOR_FOLHA[empresa].cnpj))
     .limit(1);
-  const filiais = await filiaisDoUsuario(auth.user.id);
+  // Casas do usuário e, só pro Admin, a E.B. e a Lelis (ficam fora de usuario_filial).
+  const filiais = await filiaisDoFinanceiro(auth.user.id);
   if (!pagadora || !filiais.some((f) => f.id === pagadora.id)) {
     return NextResponse.json({ error: 'sem acesso à empresa que paga' }, { status: 403 });
   }

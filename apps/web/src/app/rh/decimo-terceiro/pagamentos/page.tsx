@@ -11,7 +11,7 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { exigirPerm } from '@/lib/exigir-perm';
 import { podeUsuario } from '@/lib/permissoes-runtime';
-import { filiaisDoUsuario } from '@/lib/filiais';
+import { filiaisDoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
 import { brl } from '@/lib/format';
@@ -96,7 +96,8 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
   if (!user) redirect('/login');
   await exigirPerm(user.id, 'folha_equipe.read');
 
-  const filiais = await filiaisDoUsuario(user.id);
+  // Casas do usuário e, só pro Admin, a E.B. e a Lelis (ficam fora de usuario_filial).
+  const filiais = await filiaisDoFinanceiro(user.id);
   const nomeCasa = new Map(filiais.map((f) => [f.id, f.nome]));
   const sp = await props.searchParams;
   const hoje = hojeBr();

@@ -9,6 +9,7 @@ import { exigirPerm } from '@/lib/exigir-perm';
 import { createClient } from '@/lib/supabase/server';
 import { brl, formatDate } from '@/lib/format';
 import { filialIdsDoUsuario } from '@/lib/comprovante-loterica';
+import { ebLiberadaNoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { baixaDaConta, montarComprovanteInter, origemInterDasBaixas } from '@/lib/comprovante-inter';
 import { BotaoImprimir } from './imprimir';
 
@@ -27,7 +28,7 @@ export default async function ComprovanteInterPage(props: { params: Promise<{ id
   const b = await baixaDaConta(id, baixaId);
   if (!b) notFound();
   const filiais = await filialIdsDoUsuario(user.id);
-  if (!filiais.includes(b.contaFilialId)) notFound();
+  if (!filiais.includes(b.contaFilialId) && !(await ebLiberadaNoFinanceiro(user.id, b.contaFilialId))) notFound();
 
   const tipo = (await origemInterDasBaixas([b])).get(b.id);
   const comp = tipo ? await montarComprovanteInter(id, b, tipo) : null;

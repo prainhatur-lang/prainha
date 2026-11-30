@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { and, eq, isNull } from 'drizzle-orm';
 import { db, schema } from '@concilia/db';
 import { exigirPermApi } from '@/lib/exigir-perm';
-import { filiaisDoUsuario } from '@/lib/filiais';
+import { filiaisDoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { recalcularAgregado } from '@/lib/conta-pagar-baixa';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { relatorioPagamentoDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
@@ -39,7 +39,8 @@ export async function POST(req: Request) {
   const { ano, parcela, empresa, data } = parsed.data;
 
   // Só enxerga (e baixa) as contas das casas do usuário — a empresa que paga entre elas.
-  const filiais = await filiaisDoUsuario(user.id);
+  // Casas do usuário e, só pro Admin, a E.B. e a Lelis (ficam fora de usuario_filial).
+  const filiais = await filiaisDoFinanceiro(user.id);
   const r = await relatorioPagamentoDecimo(ano, parcela, filiais.map((f) => f.id));
   const e = r.empresas.find((x) => x.empresaFolha === empresa);
   if (!e) return NextResponse.json({ error: 'sem acesso à empresa que paga, ou sem 13º lançado nela' }, { status: 403 });

@@ -3,6 +3,7 @@
 
 import { NextResponse } from 'next/server';
 import { exigirPermApi } from '@/lib/exigir-perm';
+import { ebLiberadaNoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { filialIdsDoUsuario } from '@/lib/comprovante-loterica';
 import {
   baixaDaConta,
@@ -25,7 +26,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const b = await baixaDaConta(id, baixaId);
   if (!b) return NextResponse.json({ error: 'pagamento não encontrado' }, { status: 404 });
   const filiais = await filialIdsDoUsuario(auth.user.id);
-  if (!filiais.includes(b.contaFilialId)) return NextResponse.json({ error: 'sem acesso à casa da conta' }, { status: 403 });
+  if (!filiais.includes(b.contaFilialId) && !(await ebLiberadaNoFinanceiro(auth.user.id, b.contaFilialId))) return NextResponse.json({ error: 'sem acesso à casa da conta' }, { status: 403 });
 
   const tipo = (await origemInterDasBaixas([b])).get(b.id);
   if (!tipo) return NextResponse.json({ error: 'este pagamento não foi pelo Inter' }, { status: 404 });
