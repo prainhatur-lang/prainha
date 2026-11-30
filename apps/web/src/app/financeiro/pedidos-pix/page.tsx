@@ -685,6 +685,12 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
               Inter no próprio CPF. Baixar o arquivo não dá baixa em nada — depois que o lote sair no Inter, a baixa é
               aqui embaixo, em “Paguei no Inter”. Quem for no arquivo não paga de novo pelo botão 💸.
             </p>
+            <a
+              href={`/rh/decimo-terceiro/pagamentos?ano=${ano13}`}
+              className="mt-2 inline-block rounded-md border border-orange-300 bg-white px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+            >
+              Ver repasses, envio, confirmação e comprovantes →
+            </a>
             {lotes13.map((l) => (
               <div key={l.parcela} className="mt-3 border-t border-orange-200 pt-3">
                 <p className="text-xs font-medium text-slate-800">

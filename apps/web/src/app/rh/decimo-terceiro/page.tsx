@@ -132,6 +132,12 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
               Entra o 13º já lançado em contas a pagar e ainda em aberto, de quem tem conta Inter no próprio CPF. Baixar o
               arquivo não dá baixa em nada.
             </p>
+            <a
+              href={`/rh/decimo-terceiro/pagamentos?ano=${ano}`}
+              className="mt-2 inline-block rounded-md border border-orange-300 bg-white px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+            >
+              Ver repasses, envio, confirmação e comprovantes →
+            </a>
             {lotesInter.map((l) => (
               <div key={`${l.parcela}-${l.empresa}`} className="mt-3 border-t border-orange-200 pt-3">
                 <p className="text-xs font-medium text-slate-800">
