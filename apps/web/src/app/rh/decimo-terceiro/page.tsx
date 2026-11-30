@@ -159,7 +159,7 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
                       <input name="conta" required defaultValue={contas13[l.empresa] ?? ''} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                     </label>
                     <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
-                      Baixar arquivo do Inter
+                      Gerar arquivo pra enviar ao Inter
                     </button>
                   </form>
                 )}

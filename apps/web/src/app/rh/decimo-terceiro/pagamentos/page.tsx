@@ -282,11 +282,11 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                               <input name="conta" required defaultValue={contas13[e.empresaFolha] ?? ''} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                             </label>
                             <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
-                              Baixar arquivo do Inter
+                              Gerar arquivo pra enviar ao Inter
                             </button>
                           </form>
                           <p className="mt-2 text-[11px] text-slate-600">
-                            O arquivo sobe no Inter da {pagador.curto} (Folha de pagamento) e é aprovado lá. Baixar o arquivo não dá
+                            O arquivo sobe no Inter da {pagador.curto} (Folha de pagamento) e é aprovado lá. Gerar o arquivo não dá
                             baixa em nada. Quem vai no arquivo não paga de novo pelo botão do Pagar por Pix.
                           </p>
                         </>

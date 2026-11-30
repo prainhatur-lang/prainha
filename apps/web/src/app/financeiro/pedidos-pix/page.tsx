@@ -690,7 +690,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
             <p className="font-medium text-slate-900">13º: pagar pelo arquivo de folha do Inter, num lote só</p>
             <p className="mt-0.5 text-xs text-slate-600">
               Em vez de um Pix por pessoa: o arquivo “Folha de pagamento” do Inter com o 13º em aberto de quem tem conta
-              Inter no próprio CPF. Baixar o arquivo não dá baixa em nada — depois que o lote sair no Inter, a baixa é
+              Inter no próprio CPF. Gerar o arquivo não dá baixa em nada — depois que o lote sair no Inter, a baixa é
               aqui embaixo, em “Paguei no Inter”. Quem for no arquivo não paga de novo pelo botão 💸.
             </p>
             <a
@@ -718,7 +718,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
                     <input name="conta" required defaultValue={contas13[empresa13] ?? ''} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                   </label>
                   <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
-                    Baixar arquivo do Inter
+                    Gerar arquivo pra enviar ao Inter
                   </button>
                 </form>
                 {l.semConta.length > 0 && (
