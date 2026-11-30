@@ -11,7 +11,7 @@
 // parte. Só leitura: não dá baixa, não lança, não faz Pix.
 
 import { db, schema } from '@concilia/db';
-import { and, eq, inArray, isNull, like } from 'drizzle-orm';
+import { and, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
 
 export interface LinhaDecimoInter {
@@ -91,4 +91,44 @@ export async function linhasDecimoTerceiroInter(
   }
   const porNome = (a: LinhaDecimoInter, b: LinhaDecimoInter) => a.nome.localeCompare(b.nome);
   return { pagar: pagar.sort(porNome), semConta: semConta.sort(porNome) };
+}
+
+/**
+ * Contas do 13º (em aberto) que vão no ARQUIVO de folha do Inter — mesma regra
+ * de `linhasDecimoTerceiroInter`: conta da pessoa (ref termina no CPF), na
+ * empresa que paga a folha, com conta Inter dessa empresa no próprio CPF.
+ *
+ * Dono 30/11/2026: "ou você vai mandar um arquivo [...] ou vai gerar
+ * individualmente [...] paga lá e paga aí. Vai pagar 2 vezes". Um caminho só
+ * por pessoa: quem está no arquivo NÃO tem Pix individual no Pagar por Pix (a
+ * tela esconde o botão e a rota recusa). Quem não tem conta Inter fica fora
+ * daqui e continua no Pix individual.
+ */
+export async function decimoNoArquivoDasContas(contaIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (contaIds.length === 0) return out;
+  const lista = sql.join(
+    contaIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const rows = (await db.execute(sql`
+    SELECT cp.id::text AS id
+      FROM conta_pagar cp
+      JOIN filial fi ON fi.id = cp.filial_id
+     WHERE cp.id IN (${lista})
+       AND cp.data_pagamento IS NULL
+       AND cp.data_delete IS NULL
+       AND cp.codigo_referencia ~ ':[0-9]{11}$'
+       AND (
+             (fi.cnpj = ${PAGADOR_FOLHA.EB.cnpj} AND cp.codigo_referencia LIKE 'd13e:%'
+              AND EXISTS (SELECT 1 FROM conta_inter_folha ci
+                           WHERE ci.empresa = 'EB' AND ci.cpf = right(cp.codigo_referencia, 11)))
+          OR (fi.cnpj = ${PAGADOR_FOLHA.PRAINHA.cnpj}
+              AND cp.codigo_referencia ~ ${`^d13:[0-9]+:[0-9]+:${PAGADOR_FOLHA.PRAINHA.cnpj}:`}
+              AND EXISTS (SELECT 1 FROM conta_inter_folha ci
+                           WHERE ci.empresa = 'PRAINHA' AND ci.cpf = right(cp.codigo_referencia, 11)))
+       )
+  `)) as unknown as Array<{ id: string }>;
+  for (const r of rows) out.add(r.id);
+  return out;
 }

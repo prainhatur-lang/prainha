@@ -26,6 +26,7 @@ import { consultarPagamentoPixInter, incluirPagamentoPixInter, incluirPagamentoP
 import { conferirChavePix, recebedorBate } from '@/lib/pix-titular';
 import { rescisoesDasContas } from '@/lib/rh/rescisao-pix';
 import { folhaMensalDasContas } from '@/lib/rh/folha-mensal-pix';
+import { decimoNoArquivoDasContas } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { destinoContaInter, folhaPessoaContaInterDasContas, folhaSemanalChavePixDasContas, folhaSemanalPixDasContas, funcionarioContaInterDasContas } from '@/lib/rh/folha-semanal-pix';
 import { consumerParado, FORNECEDORES_CONSUMER_NO_PIX } from '@/lib/consumer-contas';
 import { formaEfetiva, travaMesmaDivida } from '@/lib/conta-mesma-divida';
@@ -97,6 +98,14 @@ export async function POST(req: Request) {
   for (const id of await folhaSemanalChavePixDasContas(contaIds)) if (!rescisoes.has(id)) rescisoes.set(id, { contaId: id, cpf: null });
   if (contaIds.length > 1 && !contaIds.every((id) => semanais.has(id))) {
     return NextResponse.json({ error: 'Um Pix por conta. Só os lançamentos da mesma pessoa na folha semanal saem juntos.' }, { status: 400 });
+  }
+  // 13º de quem vai no arquivo de folha do Inter (dono 30/11/2026: "paga lá e paga aí. Vai pagar 2 vezes"):
+  // um caminho só por pessoa — quem está no arquivo não recebe Pix individual por aqui.
+  if ((await decimoNoArquivoDasContas(contaIds)).size > 0) {
+    return NextResponse.json(
+      { error: 'Este 13º vai no arquivo de folha do Inter (13º → Pagamentos). O Pix NÃO foi enviado, pra não pagar duas vezes.' },
+      { status: 409 },
+    );
   }
   const cpfRescisao = contaIds.map((id) => rescisoes.get(id)?.cpf).find(Boolean) ?? null;
   // Dono 10/11/2026 (permanente): Pix SÓ na chave autorizada no cadastro. O CPF do

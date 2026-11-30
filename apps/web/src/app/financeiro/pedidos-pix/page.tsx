@@ -34,7 +34,7 @@ import { AppHeader } from '@/components/app-header';
 import { brl } from '@/lib/format';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
-import { linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
+import { decimoNoArquivoDasContas, linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { GrupoPix, type GrupoPedidos } from './grupo-pix';
 import { conferirPixAbertosNoInter, situacaoPixDasContas } from '@/lib/pix-conferir-auto';
 import { PixEnviados, type PixEnviado } from './pix-enviados';
@@ -432,6 +432,11 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
   const manuaisInter = await funcionarioContaInterDasContas(linhas.map((l) => l.id)).catch(() => new Map<string, { contaFmt: string; nome: string }>());
   // Folha mensal e 13º da pessoa (30/11/2026, "todo mês isso"): sem chave Pix, a conta Inter do cadastro é o destino.
   const folhaPessoaInter = await folhaPessoaContaInterDasContas(linhas.map((l) => l.id)).catch(() => new Map<string, { contaFmt: string; nome: string }>());
+  // 13º que vai no arquivo de folha do Inter (dono 30/11/2026, "vai pagar 2 vezes"): sem Pix individual aqui.
+  // Se a consulta falhar, trava todas as contas de 13º da tela (melhor sem botão do que pagar em dobro).
+  const noArquivo13 = await decimoNoArquivoDasContas(linhas.map((l) => l.id)).catch(
+    () => new Set(linhas.filter((l) => /^13º salário/.test(l.descricao ?? '')).map((l) => l.id)),
+  );
 
   let escondidas = 0;
   const grupos = new Map<string, GrupoPedidos>();
@@ -523,6 +528,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
       formaConta: formaEfetiva(l.formaConta, null),
       aguardandoBoleto: ehBoletoMarcado && !l.temBoleto,
       aguardaMercadoria: !!l.aguardaMercadoria,
+      noArquivoFolha: noArquivo13.has(l.id),
       liberada: l.liberadaEm ? { em: l.liberadaEm, motivo: l.liberadaMotivo } : null,
       origem: (() => {
         const o = origens.get(l.id);
