@@ -12,6 +12,7 @@ import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
 import { brl } from '@/lib/format';
 import { DIAS_PRA_VALER_AVO, decimoTerceiroDaCasa } from '@/lib/rh/decimo-terceiro';
+import { historicoVinculoDaCasa, mudancasNoPeriodo, resumoRegime } from '@/lib/rh/historico-vinculo';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +56,13 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
   const anoPedido = Number(sp.ano);
   const ano = Number.isInteger(anoPedido) && anoPedido >= 2026 && anoPedido <= anoAtual + 1 ? anoPedido : anoAtual;
   const r = await decimoTerceiroDaCasa(filial.id, ano);
+  // Histórico de vínculo: quem mudou de regime no ano (a conta muda junto) e
+  // quem está com o cadastro diferente da última troca registrada.
+  const historicos = (await historicoVinculoDaCasa(filial.id, hojeBr(), `${ano}-01-01`)).filter((h) => !!h.regimeHoje);
+  const historicoPor = new Map(historicos.map((h) => [h.funcionarioId, h]));
+  const mudaram = historicos.filter(
+    (h) => h.cadastroDiverge || mudancasNoPeriodo(h, `${ano}-01-01`, `${ano}-12-31`).some((e) => e.tipo === 'regime'),
+  );
   const intermitentes = r.fora.filter((f) => f.motivo.startsWith('Intermitente — '));
   const foraOutros = r.fora.filter((f) => !f.motivo.startsWith('Intermitente — '));
 
@@ -125,6 +133,9 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
                       <p className="text-[11px] text-slate-500">
                         {[l.cargo, l.empresaRegistro].filter(Boolean).join(' · ') || '—'}
                       </p>
+                      {(historicoPor.get(l.funcionarioId)?.periodos.length ?? 0) > 1 && (
+                        <p className="mt-0.5 text-[11px] text-sky-700">{resumoRegime(historicoPor.get(l.funcionarioId)!)}</p>
+                      )}
                       {l.avisos.map((a) => (
                         <p key={a} className="mt-0.5 text-[11px] text-amber-700">
                           ⚠ {a}
@@ -164,6 +175,28 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
                 </tr>
               </tbody>
             </table>
+          </div>
+        )}
+
+        {mudaram.length > 0 && (
+          <div className="mt-5 rounded-xl border border-sky-200 bg-sky-50 p-4">
+            <p className="mb-1 text-sm font-semibold text-slate-900">Mudaram de regime em {ano} ({mudaram.length})</p>
+            <p className="mb-2 text-[11px] text-slate-600">
+              Intermitente e CLT têm contas diferentes: o tempo como intermitente já teve o 13º pago todo mês na folha; só o
+              tempo como CLT mensal conta aqui. Confira as datas antes de pagar.
+            </p>
+            <ul className="space-y-1 text-xs text-slate-700">
+              {mudaram.map((h) => (
+                <li key={h.funcionarioId}>
+                  <span className="font-medium text-slate-900">{h.nome}</span> — {resumoRegime(h)}
+                  {h.cadastroDiverge && (
+                    <span className="block text-amber-700">
+                      ⚠ {h.alertas.find((a) => a.startsWith('O cadastro diz'))}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

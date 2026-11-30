@@ -112,6 +112,15 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   `BANCO_HORAS_PRAZO_MESES` e `BANCO_HORAS_ALERTA_MESES` em `lib/rh/banco-horas.ts`
   (`idadeDoBanco`); a tela /rh/banco-horas e o relatório diário avisam. Tela ou
   cálculo novo de banco de horas usa essas constantes.
+- **Antes de qualquer conta, ler o histórico de vínculo:** intermitente é uma conta,
+  CLT mensal é outra, e o cadastro só guarda o regime de HOJE (dono 30/11/2026: "sempre
+  que for fazer essa conta, observe as mudanças que houveram"). 13º, folha, férias,
+  rescisão, conferência com o contador: primeiro a skill `conta-trabalhista`
+  (`.claude/skills/conta-trabalhista`), que roda `apps/web/scripts/historico-vinculo.ts`
+  e resolve os alertas. Em código, o regime de um dia que não é hoje vem de
+  `@/lib/rh/historico-vinculo` (`regimeEm`), nunca de `funcionario.regimeSalarial` solto.
+  As trocas com data ficam só em `funcionario_regime_agenda` — mudar o regime direto
+  no cadastro apaga a data e a conta sai errada.
 
 ## Memória detalhada
 Há memória do projeto com detalhes por feature/episódio (folha, reservas, WhatsApp,
