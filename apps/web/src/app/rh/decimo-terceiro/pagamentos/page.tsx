@@ -3,11 +3,13 @@
 // a minha validação, preciso ver o que está acontecendo, ter relatório").
 // Ordem: 1) a casa repassa pra empresa que registra; 2) a empresa paga cada pessoa
 // (arquivo de folha do Inter ou Pix na chave cadastrada); 3) o banco confirma.
-// Só leitura: não lança, não dá baixa, não faz Pix.
+// A tela só lê; a única escrita é o botão "Validar: lote pago" (validar-lote.tsx), que dá a
+// baixa do lote quando o débito de folha aparece no extrato. Não lança, não faz Pix.
 
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { exigirPerm } from '@/lib/exigir-perm';
+import { podeUsuario } from '@/lib/permissoes-runtime';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
@@ -15,6 +17,7 @@ import { brl } from '@/lib/format';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { relatorioPagamentoDecimo, type BaixaDecimo, type ContaDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 import { BuscarExtrato } from '@/app/rh/folha-contador/pagamentos/buscar-extrato';
+import { ValidarLote } from './validar-lote';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +48,7 @@ function Situacao({ c }: { c: ContaDecimo }) {
 }
 
 /** Como foi pago e o comprovante de cada baixa da conta. */
-function Confirmacao({ c }: { c: ContaDecimo }) {
+function Confirmacao({ c, lote }: { c: ContaDecimo; lote?: 'EB' | 'PRAINHA' | null }) {
   if (c.baixas.length === 0) return <span className="text-slate-400">—</span>;
   return (
     <div className="space-y-1">
@@ -66,6 +69,13 @@ function Confirmacao({ c }: { c: ContaDecimo }) {
               className="font-medium text-sky-700 underline"
             >
               comprovante
+            </a>
+          ) : lote && b.observacao?.startsWith('Lote de folha do Inter') ? (
+            <a
+              href={`/api/rh/decimo-terceiro-pagamentos/extrato?empresa=${lote}&data=${b.data}`}
+              className="font-medium text-sky-700 underline"
+            >
+              extrato do dia (PDF)
             </a>
           ) : (
             <span className="text-slate-400">(sem comprovante do Inter nesta baixa)</span>
@@ -91,6 +101,7 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
   const ano = Number.isInteger(anoPedido) && anoPedido >= 2026 && anoPedido <= anoAtual + 1 ? anoPedido : anoAtual;
   const parcela: 1 | 2 = sp.parcela === '2' ? 2 : 1;
 
+  const podeBaixar = await podeUsuario(user.id, 'conta_pagar.marcar_pago');
   const r = await relatorioPagamentoDecimo(ano, parcela, filiais.map((f) => f.id));
   const pessoas = r.empresas.flatMap((e) => e.pessoas);
   const pagas = pessoas.filter((p) => p.pagoEm);
@@ -233,7 +244,7 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                               )}
                             </td>
                             <td className="py-1.5 pr-3"><Situacao c={p} /></td>
-                            <td className="py-1.5"><Confirmacao c={p} /></td>
+                            <td className="py-1.5"><Confirmacao c={p} lote={e.empresaFolha} /></td>
                           </tr>
                         ))}
                       </tbody>
@@ -300,9 +311,27 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                               >
                                 extrato do dia (PDF)
                               </a>
+                              {d.bateComLote && podeBaixar && (
+                                <span className="mt-1 block">
+                                  <ValidarLote
+                                    ano={ano}
+                                    parcela={parcela}
+                                    empresa={e.empresaFolha!}
+                                    data={d.data}
+                                    pessoas={arquivoAberto.length}
+                                    total={brl(soma(arquivoAberto))}
+                                  />
+                                </span>
+                              )}
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {arquivoAberto.length > 0 && (
+                        <p className="mt-1 text-[11px] text-slate-600">
+                          Quando o débito aparecer no extrato com o valor do arquivo em aberto, o botão de validar surge ao lado
+                          dele: um clique seu dá a baixa nas pessoas do lote. Sem o débito no extrato, ninguém ganha baixa.
+                        </p>
                       )}
                       {e.empresaFolha === 'EB' && (
                         <div className="mt-2">
