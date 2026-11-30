@@ -132,3 +132,28 @@ export async function decimoNoArquivoDasContas(contaIds: string[]): Promise<Set<
   for (const r of rows) out.add(r.id);
   return out;
 }
+
+/**
+ * Conta do Inter da empresa que paga a folha, pra vir PREENCHIDA no arquivo
+ * (dono 30/11/2026: "não tem a conta já? pq não já vem preenchido???").
+ * Vem do retorno do próprio Inter no último Pix pago por essa empresa
+ * (`transacaoPix.contaCorrente` = conta de origem). Sem Pix ainda, devolve ''
+ * e o campo fica pra digitar, como era.
+ */
+export async function contaInterDoPagador(empresa: EmpresaFolha): Promise<string> {
+  try {
+    const rows = (await db.execute(sql`
+      SELECT p.retorno->'transacaoPix'->>'contaCorrente' AS conta
+        FROM pix_pagamento p
+        JOIN filial fi ON fi.id = p.filial_id
+       WHERE fi.cnpj = ${PAGADOR_FOLHA[empresa].cnpj}
+         AND coalesce(p.retorno->'transacaoPix'->>'contaCorrente', '') <> ''
+       ORDER BY p.criado_em DESC
+       LIMIT 1
+    `)) as unknown as Array<{ conta: string | null }>;
+    const d = (rows[0]?.conta ?? '').replace(/\D/g, '').replace(/^0+/, '');
+    return d.length >= 2 ? `${d.slice(0, -1)}-${d.slice(-1)}` : '';
+  } catch {
+    return '';
+  }
+}

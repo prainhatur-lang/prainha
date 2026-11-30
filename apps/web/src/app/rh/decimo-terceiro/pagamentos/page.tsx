@@ -14,6 +14,7 @@ import { filiaisDoUsuario } from '@/lib/filiais';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
 import { brl } from '@/lib/format';
+import { contaInterDoPagador } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { relatorioPagamentoDecimo, type BaixaDecimo, type ContaDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 import { BuscarExtrato } from '@/app/rh/folha-contador/pagamentos/buscar-extrato';
@@ -108,6 +109,8 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
   const abertas = pessoas.filter((p) => !p.pagoEm);
   const repassesAbertos = r.repasses.filter((x) => !x.pagoEm);
 
+  // Conta do Inter de cada empresa pagadora, pra vir preenchida no arquivo (dono 30/11/2026).
+  const contas13: Record<string, string> = { EB: await contaInterDoPagador('EB'), PRAINHA: await contaInterDoPagador('PRAINHA') };
   return (
     <main className="min-h-screen bg-slate-50">
       <AppHeader userEmail={user.email} />
@@ -276,7 +279,7 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                             </label>
                             <label className="text-xs text-slate-600">
                               Conta do Inter da {pagador.curto}
-                              <input name="conta" required placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
+                              <input name="conta" required defaultValue={contas13[e.empresaFolha] ?? ''} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                             </label>
                             <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
                               Baixar arquivo do Inter

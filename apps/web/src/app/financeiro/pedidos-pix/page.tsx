@@ -34,7 +34,7 @@ import { AppHeader } from '@/components/app-header';
 import { brl } from '@/lib/format';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
-import { decimoNoArquivoDasContas, linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
+import { contaInterDoPagador, decimoNoArquivoDasContas, linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { GrupoPix, type GrupoPedidos } from './grupo-pix';
 import { conferirPixAbertosNoInter, situacaoPixDasContas } from '@/lib/pix-conferir-auto';
 import { PixEnviados, type PixEnviado } from './pix-enviados';
@@ -161,6 +161,8 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
   // folha para pagamento"): o mesmo arquivo de /rh/decimo-terceiro, oferecido
   // aqui quando a casa aberta é a empresa que paga (E.B. ou Prainha Turismo).
   // Só leitura; se falhar, a tela segue sem o quadro.
+  // Conta do Inter de cada empresa pagadora, pra vir preenchida no arquivo (dono 30/11/2026).
+  const contas13: Record<string, string> = { EB: await contaInterDoPagador('EB'), PRAINHA: await contaInterDoPagador('PRAINHA') };
   const empresa13 = (Object.keys(PAGADOR_FOLHA) as EmpresaFolha[]).find((e) => PAGADOR_FOLHA[e].cnpj === escolhida.cnpj);
   const ano13 = Number(hoje.slice(0, 4));
   const lotes13 = empresa13
@@ -713,7 +715,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
                   </label>
                   <label className="text-xs text-slate-600">
                     Conta do Inter da {PAGADOR_FOLHA[empresa13].curto}
-                    <input name="conta" required placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
+                    <input name="conta" required defaultValue={contas13[empresa13] ?? ''} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                   </label>
                   <button type="submit" className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
                     Baixar arquivo do Inter
