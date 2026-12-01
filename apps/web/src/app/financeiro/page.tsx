@@ -13,7 +13,7 @@ import { brl, formatDate, int } from '@/lib/format';
 import { hojeBr, diasAtrasBr, brDateStart, brDateEnd } from '@/lib/datas';
 import { podePagarPix } from '@/lib/pix-pagamento';
 import { codigoPagavelDaConta, STATUS_PAGAMENTO_EM_ANDAMENTO } from '@/lib/conta-codigo-pagavel';
-import { resumirContas } from '@/lib/contas-resumo';
+import { LINHAS_NA_TELA, resumirContas } from '@/lib/contas-resumo';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +30,8 @@ interface SP {
   categoriaId?: string;
   nome?: string;
   origem?: OrigemFiltro;
+  /** 1 = desenha todas as linhas, mesmo passando de LINHAS_NA_TELA. */
+  todas?: string;
 }
 
 const TIPOS_DATA: { value: TipoData; label: string; coluna: string }[] = [
@@ -80,6 +82,7 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
     sp.dataFim && /^\d{4}-\d{2}-\d{2}$/.test(sp.dataFim) ? sp.dataFim : diasAtrasBr(-30); // ate 30 dias adiante
   const categoriaId = sp.categoriaId && /^[0-9a-f-]{36}$/.test(sp.categoriaId) ? sp.categoriaId : null;
   const nomeBusca = (sp.nome ?? '').trim();
+  const mostrarTodas = sp.todas === '1';
   const origemFiltro: OrigemFiltro = (
     ['todas', 'CONSUMER', 'NFE', 'FOLHA', 'MANUAL', 'TRANSFERENCIA', 'ENCONTRO_CONTAS', 'MUTUO'] as const
   ).includes(sp.origem as OrigemFiltro)
@@ -205,6 +208,87 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
       })()
     : null;
 
+  // Filtro da tabela (tipo+periodo+status+extras): o mesmo vale pras linhas e
+  // pro total do rodapé.
+  const filtroLista = (() => {
+    const base = and(
+      filtroFilial,
+      isNull(schema.contaPagar.dataDelete),
+    );
+
+    // Filtro de data — sempre aplicado, varia a coluna
+    let dataFilter;
+    if (tipoData === 'vencimento') {
+      dataFilter = and(
+        gte(schema.contaPagar.dataVencimento, dataIni),
+        lte(schema.contaPagar.dataVencimento, dataFim),
+      );
+    } else if (tipoData === 'pagamento') {
+      dataFilter = and(
+        isNotNull(schema.contaPagar.dataPagamento),
+        gte(schema.contaPagar.dataPagamento, dataIni),
+        lte(schema.contaPagar.dataPagamento, dataFim),
+      );
+    } else {
+      // lancamento — coluna timestamp, compara com brDateStart/End
+      dataFilter = and(
+        isNotNull(schema.contaPagar.dataCadastro),
+        gte(schema.contaPagar.dataCadastro, brDateStart(dataIni)),
+        lte(schema.contaPagar.dataCadastro, brDateEnd(dataFim)),
+      );
+    }
+
+    // Filtro de status secundario
+    let statusFilter;
+    if (status === 'aberto') {
+      statusFilter = isNull(schema.contaPagar.dataPagamento);
+    } else if (status === 'pago') {
+      statusFilter = isNotNull(schema.contaPagar.dataPagamento);
+    } else if (status === 'atrasado') {
+      statusFilter = and(
+        isNull(schema.contaPagar.dataPagamento),
+        sql`${schema.contaPagar.dataVencimento} < ${hoje}`,
+      );
+    }
+
+    // Filtros adicionais
+    const categoriaFilter = categoriaId
+      ? todasFiliais && categoriaDescricaoFiltro
+        ? eq(schema.categoriaConta.descricao, categoriaDescricaoFiltro)
+        : eq(schema.contaPagar.categoriaId, categoriaId)
+      : undefined;
+    const origemFilter =
+      origemFiltro !== 'todas'
+        ? eq(schema.contaPagar.origem, origemFiltro)
+        : undefined;
+    // Busca por nome busca em fornecedor.nome OU descricao da conta
+    // (cobre os casos de conta sem fornecedor com texto na descricao,
+    //  ex: "Aluguel" sem fornecedor mas reconhecivel pela descricao).
+    const nomeFilter = nomeBusca
+      ? sql`(
+        extensions.unaccent(${schema.fornecedor.nome}) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
+        OR extensions.unaccent(${schema.contaPagar.descricao}) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
+        OR (${schema.fornecedor.grupoEconomicoId} IS NOT NULL AND EXISTS (
+          -- Mesma pessoa/empresa com outro cadastro (grupo econômico):
+          -- caso Graziella 28/10, contas no "maria mistao( ... Bonfim)"
+          -- e busca digitada pelo cadastro "GRAZIELLA ... BOMFIM".
+          SELECT 1 FROM fornecedor f_irmao
+          WHERE f_irmao.grupo_economico_id = ${schema.fornecedor.grupoEconomicoId}
+            AND extensions.unaccent(f_irmao.nome) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
+        ))
+      )`
+      : undefined;
+
+    return and(
+      base,
+      dataFilter,
+      statusFilter,
+      categoriaFilter,
+      origemFilter,
+      nomeFilter,
+    );
+  })();
+
   // Lista filtrada por tipo+periodo+status
   const contas = filialSelecionada
     ? await db
@@ -235,86 +319,7 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
           schema.categoriaConta,
           eq(schema.categoriaConta.id, schema.contaPagar.categoriaId),
         )
-        .where(
-          (() => {
-            const base = and(
-              filtroFilial,
-              isNull(schema.contaPagar.dataDelete),
-            );
-
-            // Filtro de data — sempre aplicado, varia a coluna
-            let dataFilter;
-            if (tipoData === 'vencimento') {
-              dataFilter = and(
-                gte(schema.contaPagar.dataVencimento, dataIni),
-                lte(schema.contaPagar.dataVencimento, dataFim),
-              );
-            } else if (tipoData === 'pagamento') {
-              dataFilter = and(
-                isNotNull(schema.contaPagar.dataPagamento),
-                gte(schema.contaPagar.dataPagamento, dataIni),
-                lte(schema.contaPagar.dataPagamento, dataFim),
-              );
-            } else {
-              // lancamento — coluna timestamp, compara com brDateStart/End
-              dataFilter = and(
-                isNotNull(schema.contaPagar.dataCadastro),
-                gte(schema.contaPagar.dataCadastro, brDateStart(dataIni)),
-                lte(schema.contaPagar.dataCadastro, brDateEnd(dataFim)),
-              );
-            }
-
-            // Filtro de status secundario
-            let statusFilter;
-            if (status === 'aberto') {
-              statusFilter = isNull(schema.contaPagar.dataPagamento);
-            } else if (status === 'pago') {
-              statusFilter = isNotNull(schema.contaPagar.dataPagamento);
-            } else if (status === 'atrasado') {
-              statusFilter = and(
-                isNull(schema.contaPagar.dataPagamento),
-                sql`${schema.contaPagar.dataVencimento} < ${hoje}`,
-              );
-            }
-
-            // Filtros adicionais
-            const categoriaFilter = categoriaId
-              ? todasFiliais && categoriaDescricaoFiltro
-                ? eq(schema.categoriaConta.descricao, categoriaDescricaoFiltro)
-                : eq(schema.contaPagar.categoriaId, categoriaId)
-              : undefined;
-            const origemFilter =
-              origemFiltro !== 'todas'
-                ? eq(schema.contaPagar.origem, origemFiltro)
-                : undefined;
-            // Busca por nome busca em fornecedor.nome OU descricao da conta
-            // (cobre os casos de conta sem fornecedor com texto na descricao,
-            //  ex: "Aluguel" sem fornecedor mas reconhecivel pela descricao).
-            const nomeFilter = nomeBusca
-              ? sql`(
-                extensions.unaccent(${schema.fornecedor.nome}) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
-                OR extensions.unaccent(${schema.contaPagar.descricao}) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
-                OR (${schema.fornecedor.grupoEconomicoId} IS NOT NULL AND EXISTS (
-                  -- Mesma pessoa/empresa com outro cadastro (grupo econômico):
-                  -- caso Graziella 28/10, contas no "maria mistao( ... Bonfim)"
-                  -- e busca digitada pelo cadastro "GRAZIELLA ... BOMFIM".
-                  SELECT 1 FROM fornecedor f_irmao
-                  WHERE f_irmao.grupo_economico_id = ${schema.fornecedor.grupoEconomicoId}
-                    AND extensions.unaccent(f_irmao.nome) ILIKE extensions.unaccent(${`%${nomeBusca}%`})
-                ))
-              )`
-              : undefined;
-
-            return and(
-              base,
-              dataFilter,
-              statusFilter,
-              categoriaFilter,
-              origemFilter,
-              nomeFilter,
-            );
-          })(),
-        )
+        .where(filtroLista)
         // Ordena pela data principal do filtro (mais recentes primeiro pra
         // pagamento/lancamento, mais urgentes primeiro pra vencimento)
         .orderBy(
@@ -324,7 +329,10 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
               ? desc(schema.contaPagar.dataPagamento)
               : desc(schema.contaPagar.dataCadastro),
         )
-        .limit(500)
+        // Vem a tabela inteira (dono 01/12/2026: "sem filtro tem que vir inteiro";
+        // o corte de 500 escondia 2/3 do mês). O teto é só pra tela não travar
+        // num período de ano, e aí tem o link pra mostrar todas.
+        .limit(mostrarTodas ? 100_000 : LINHAS_NA_TELA)
     : [];
 
   // Guia / boleto / Pix copia-e-cola lançado com o código (os mesmos do
@@ -354,13 +362,32 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
   const podePagarPeloSistema = comCodigo.size > 0 ? await podePagarPix(user.id).catch(() => false) : false;
 
   // Resumo do que o filtro puxou — pra não ter que rolar a lista pra saber
-  // se achou alguma coisa e quanto dá. Só as linhas listadas (máx. 500).
-  // Conta no borderô só fica fora da soma quando a conta da lotérica já está
-  // contada: filtrou por pessoa, categoria ou origem, a individual soma.
-  const filtroPorConta = !!(categoriaId || nomeBusca || origemFiltro !== 'todas');
-  const borderoIds = filtroPorConta
-    ? [...new Set(contas.flatMap((c) => (c.borderoId ? [c.borderoId] : [])))]
-    : [];
+  // se achou alguma coisa e quanto dá. Sempre o filtro INTEIRO, mesmo quando a
+  // tela não desenha todas as linhas.
+  const bateuNoTeto = !mostrarTodas && contas.length >= LINHAS_NA_TELA;
+  const contasDoTotal = bateuNoTeto
+    ? await db
+        .select({
+          id: schema.contaPagar.id,
+          valor: schema.contaPagar.valor,
+          valorPago: schema.contaPagar.valorPago,
+          dataPagamento: schema.contaPagar.dataPagamento,
+          borderoId: schema.contaPagar.borderoId,
+        })
+        .from(schema.contaPagar)
+        .leftJoin(schema.fornecedor, eq(schema.fornecedor.id, schema.contaPagar.fornecedorId))
+        .leftJoin(
+          schema.categoriaConta,
+          eq(schema.categoriaConta.id, schema.contaPagar.categoriaId),
+        )
+        .where(filtroLista)
+    : contas;
+  const cortou = contasDoTotal.length > contas.length;
+  // Conta no borderô e conta da lotérica são o mesmo dinheiro: com as duas na
+  // lista, soma só a da lotérica (ver lib/contas-resumo).
+  const borderoIds = [
+    ...new Set(contasDoTotal.flatMap((c) => (c.borderoId ? [c.borderoId] : []))),
+  ];
   const contaDoBordero = new Map(
     borderoIds.length > 0
       ? (
@@ -371,7 +398,11 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
         ).map((b) => [b.id, b.contaPagarId] as const)
       : [],
   );
-  const resumo = resumirContas(contas, { filtroPorConta, contaDoBordero });
+  const resumo = resumirContas(contasDoTotal, {
+    soSaidaDeDinheiro:
+      tipoData === 'pagamento' && !(categoriaId || nomeBusca || origemFiltro !== 'todas'),
+    contaDoBordero,
+  });
 
   function href(next: Partial<SP>): string {
     const qs = new URLSearchParams();
@@ -389,6 +420,7 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
     if (nm) qs.set('nome', nm);
     const o = next.origem ?? origemFiltro;
     if (o !== 'todas') qs.set('origem', o);
+    if (next.todas) qs.set('todas', next.todas);
     return `/financeiro?${qs.toString()}`;
   }
   const algumFiltroExtra = !!(categoriaId || nomeBusca || origemFiltro !== 'todas');
@@ -807,18 +839,18 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
               {contas.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
                   <span>
-                    <b className="text-slate-900">{int(contas.length)}</b>{' '}
-                    {contas.length === 1 ? 'conta' : 'contas'} nesse filtro
-                    {contas.length >= 500 ? ' (só as 500 primeiras)' : ''} ·{' '}
+                    <b className="text-slate-900">{int(resumo.listadas)}</b>{' '}
+                    {resumo.listadas === 1 ? 'conta' : 'contas'} nesse filtro
+                    {cortou ? ` (na tela, as ${int(contas.length)} primeiras)` : ''} ·{' '}
                     <span className="font-mono">{brl(resumo.total)}</span>
                     {resumo.noBordero > 0 && (
                       <span
                         className="text-indigo-700"
-                        title="Contas pagas pela lotérica dentro de um borderô: não somam aqui porque a saída do dinheiro é a conta da lotérica"
+                        title="Contas pagas pela lotérica dentro de um borderô: o dinheiro delas já está na conta da lotérica, somar de novo contaria em dobro"
                       >
                         {' '}
                         · {int(resumo.noBordero)} no borderô (
-                        <span className="font-mono">{brl(resumo.noBorderoValor)}</span>) fora da soma
+                        <span className="font-mono">{brl(resumo.noBorderoValor)}</span>) já contadas na lotérica
                       </span>
                     )}
                   </span>
@@ -1102,13 +1134,41 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
                       <td />
                     </tr>
                     {resumo.noBordero > 0 && (
-                      <tr title="Contas pagas pela lotérica dentro de um borderô: a saída do dinheiro é a conta da lotérica, por isso não entram no total">
+                      <tr title="Contas pagas pela lotérica dentro de um borderô: o dinheiro delas já está na conta da lotérica, somar de novo contaria em dobro">
                         <td colSpan={todasFiliais ? 8 : 7} className="px-4 py-2 text-right text-indigo-700">
-                          No borderô, fora do total (a saída é a conta da lotérica) ·{' '}
+                          No borderô, já contadas na conta da lotérica ·{' '}
                           <b>{int(resumo.noBordero)}</b> {resumo.noBordero === 1 ? 'conta' : 'contas'}
                         </td>
                         <td className="px-4 py-2 text-right font-mono text-sm text-indigo-700">
                           {brl(resumo.noBorderoValor)}
+                        </td>
+                        <td />
+                        <td />
+                        <td />
+                      </tr>
+                    )}
+                    {resumo.pagoAMaisQtd > 0 && (
+                      <tr title="Diferença entre o que saiu e o valor lançado na conta. Total + esta linha = pago + falta pagar">
+                        <td colSpan={todasFiliais ? 8 : 7} className="px-4 py-2 text-right text-slate-600">
+                          Pago acima do valor da conta (juros, multa) · <b className="text-slate-900">{int(resumo.pagoAMaisQtd)}</b>{' '}
+                          {resumo.pagoAMaisQtd === 1 ? 'conta' : 'contas'}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono text-sm text-slate-600">
+                          + {brl(resumo.pagoAMais)}
+                        </td>
+                        <td />
+                        <td />
+                        <td />
+                      </tr>
+                    )}
+                    {resumo.pagoAMenosQtd > 0 && (
+                      <tr title="Conta baixada por menos que o valor lançado">
+                        <td colSpan={todasFiliais ? 8 : 7} className="px-4 py-2 text-right text-slate-600">
+                          Pago abaixo do valor da conta (desconto) · <b className="text-slate-900">{int(resumo.pagoAMenosQtd)}</b>{' '}
+                          {resumo.pagoAMenosQtd === 1 ? 'conta' : 'contas'}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono text-sm text-slate-600">
+                          − {brl(resumo.pagoAMenos)}
                         </td>
                         <td />
                         <td />
@@ -1140,9 +1200,16 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
                   </tfoot>
                 )}
               </table>
-              {contas.length >= 500 && (
+              {cortou && (
                 <p className="border-t border-slate-200 bg-slate-50 px-4 py-2 text-center text-xs text-slate-500">
-                  Mostrando 500. Refine o período pra ver mais.
+                  Na tela, {int(contas.length)} de {int(resumo.listadas)} linhas. O total acima já é de todas.{' '}
+                  <Link
+                    href={href({ todas: '1' })}
+                    prefetch={false}
+                    className="font-medium text-sky-700 underline-offset-2 hover:underline"
+                  >
+                    Mostrar todas
+                  </Link>
                 </p>
               )}
             </div>

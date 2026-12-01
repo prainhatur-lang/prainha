@@ -1,14 +1,18 @@
-// Soma do rodapé de Contas a pagar — as linhas que o filtro listou.
+// Soma do rodapé de Contas a pagar — TODAS as linhas do filtro, cada real uma
+// vez só.
 //
-// Conta que está num borderô (paga pela lotérica) não é saída de dinheiro: a
-// saída é a conta do intermediário (origem BORDERO). Na lista geral as duas
-// aparecem, então a individual fica fora da soma, e o rodapé mostra quanto
-// ficou de fora — senão o total não bate com as linhas.
+// Conta que está num borderô (paga pela lotérica) e a conta da lotérica são o
+// mesmo dinheiro. Com as duas na lista, soma a da lotérica e a individual vai
+// pra linha "no borderô" do rodapé. Sem a da lotérica na lista (filtro por
+// nome, categoria, status, período curto), a individual TEM que somar: senão o
+// total não bate com as linhas.
 //
-// Quando o filtro é por pessoa, categoria ou origem, a conta da lotérica não
-// está na lista: aí não há o que contar em dobro e a individual TEM que somar.
 // Caso Paulo Henrique, 01/12/2026: 27 contas, R$ 8.664,05 nas linhas, e o
 // rodapé dizia R$ 4.914,05 e "em aberto R$ 0,00" com conta vermelha na lista.
+
+/** Quantas linhas a tela desenha de uma vez. O total não depende disto: vem
+ *  sempre do filtro inteiro. Acima disso aparece o link "mostrar todas". */
+export const LINHAS_NA_TELA = 3000;
 
 export type ContaResumo = {
   id: string;
@@ -19,6 +23,8 @@ export type ContaResumo = {
 };
 
 export type ResumoContas = {
+  /** Todas as contas do filtro. */
+  listadas: number;
   /** Contas que entram na soma (pagas + abertas). */
   qtd: number;
   total: number;
@@ -28,19 +34,28 @@ export type ResumoContas = {
   aberto: number;
   /** Tudo que já saiu, com pagamento parcial. */
   pagoTudo: number;
-  /** Listadas mas fora da soma: a saída é a conta da lotérica. */
+  /** Pago acima do valor da conta (juros, multa) e abaixo (desconto). Com os
+   *  dois, fecha: total + pagoAMais - pagoAMenos = pagoTudo + aberto. */
+  pagoAMaisQtd: number;
+  pagoAMais: number;
+  pagoAMenosQtd: number;
+  pagoAMenos: number;
+  /** Listadas mas já contadas na conta da lotérica. */
   noBordero: number;
   noBorderoValor: number;
 };
 
-/** `filtroPorConta`: a lista foi filtrada por nome, categoria ou origem (e não
- *  só por data/status). `contaDoBordero`: borderô → conta do intermediário. */
+/** `contaDoBordero`: borderô → conta do intermediário.
+ *  `soSaidaDeDinheiro`: lista geral por data de PAGAMENTO — o dia em que o
+ *  dinheiro saiu é o da conta da lotérica, não o do depósito pra pessoa; a
+ *  individual fica fora mesmo sem a da lotérica na lista. */
 export function resumirContas(
   contas: ContaResumo[],
-  opts: { filtroPorConta: boolean; contaDoBordero: Map<string, string | null> },
+  opts: { soSaidaDeDinheiro: boolean; contaDoBordero: Map<string, string | null> },
 ): ResumoContas {
   const listadas = new Set(contas.map((c) => c.id));
   const acc: ResumoContas = {
+    listadas: contas.length,
     qtd: 0,
     total: 0,
     pagas: 0,
@@ -48,6 +63,10 @@ export function resumirContas(
     abertas: 0,
     aberto: 0,
     pagoTudo: 0,
+    pagoAMaisQtd: 0,
+    pagoAMais: 0,
+    pagoAMenosQtd: 0,
+    pagoAMenos: 0,
     noBordero: 0,
     noBorderoValor: 0,
   };
@@ -56,8 +75,7 @@ export function resumirContas(
     const pago = Number(c.valorPago ?? 0);
     if (c.borderoId) {
       const daLoterica = opts.contaDoBordero.get(c.borderoId);
-      const jaSomada = !opts.filtroPorConta || (!!daLoterica && listadas.has(daLoterica));
-      if (jaSomada) {
+      if (opts.soSaidaDeDinheiro || (!!daLoterica && listadas.has(daLoterica))) {
         acc.noBordero += 1;
         acc.noBorderoValor += valor;
         continue;
@@ -66,6 +84,14 @@ export function resumirContas(
     acc.qtd += 1;
     acc.total += valor;
     acc.pagoTudo += pago;
+    const dif = pago - valor;
+    if (dif > 0.004) {
+      acc.pagoAMaisQtd += 1;
+      acc.pagoAMais += dif;
+    } else if (c.dataPagamento && dif < -0.004) {
+      acc.pagoAMenosQtd += 1;
+      acc.pagoAMenos -= dif;
+    }
     if (c.dataPagamento) {
       acc.pagas += 1;
       acc.pago += pago;
