@@ -846,9 +846,14 @@ export async function casarEGravar(comprovanteId: string, userId: string): Promi
   }
 
   // Mesma autenticação já enviada (a lotérica reenviou, ou a foto foi duas vezes).
+  // Se o envio anterior ficou SEM CONTA (não vale por conta nenhuma), o reenvio
+  // procura a conta: em 01/12/2026 os 12 da Tabuará foram primeiro com a casa
+  // "Prainha Bar" (não achou nenhuma) e o reenvio com a casa certa era recusado.
+  // Achou → este vale e o anterior vira repetido; não achou → repetido, como antes.
+  let anteriorSemConta = false;
   if (c.autenticacao) {
-    const [igual] = await db
-      .select({ id: schema.comprovanteLoterica.id, enviadoEm: schema.comprovanteLoterica.enviadoEm })
+    const iguais = await db
+      .select({ id: schema.comprovanteLoterica.id, status: schema.comprovanteLoterica.status })
       .from(schema.comprovanteLoterica)
       .where(
         and(
@@ -857,9 +862,9 @@ export async function casarEGravar(comprovanteId: string, userId: string): Promi
           isNull(schema.comprovanteLoterica.excluidoEm),
           inArray(schema.comprovanteLoterica.status, ['CASADO', 'BAIXADO', 'SEM_CONTA']),
         ),
-      )
-      .limit(1);
-    if (igual) {
+      );
+    anteriorSemConta = iguais.length > 0 && iguais.every((x) => x.status === 'SEM_CONTA');
+    if (iguais.length > 0 && !anteriorSemConta) {
       const erro = `comprovante repetido — a autenticação ${c.autenticacao} já foi enviada`;
       await db
         .update(schema.comprovanteLoterica)
@@ -883,6 +888,14 @@ export async function casarEGravar(comprovanteId: string, userId: string): Promi
     filiais,
     c.id,
   );
+  if (!r.ok && anteriorSemConta) {
+    const erro = `comprovante repetido — a autenticação ${c.autenticacao} já foi enviada e está sem conta (${r.motivo})`.slice(0, 500);
+    await db
+      .update(schema.comprovanteLoterica)
+      .set({ status: 'DUPLICADO', erro, contaPagarIds: [], filialId: null })
+      .where(eq(schema.comprovanteLoterica.id, c.id));
+    return { status: 'DUPLICADO', erro, ...base, contas: [] };
+  }
   if (!r.ok) {
     await db
       .update(schema.comprovanteLoterica)
@@ -916,6 +929,25 @@ export async function casarEGravar(comprovanteId: string, userId: string): Promi
       fornecedorId: primeira.fornecedorId,
     })
     .where(eq(schema.comprovanteLoterica.id, c.id));
+  // o envio anterior (sem conta) deixa de valer: quem vale é este
+  if (anteriorSemConta && c.autenticacao) {
+    await db
+      .update(schema.comprovanteLoterica)
+      .set({
+        status: 'DUPLICADO',
+        erro: `comprovante repetido — a autenticação ${c.autenticacao} foi enviada de novo e casou no outro envio`,
+        contaPagarIds: [],
+        filialId: null,
+      })
+      .where(
+        and(
+          eq(schema.comprovanteLoterica.autenticacao, c.autenticacao),
+          ne(schema.comprovanteLoterica.id, c.id),
+          isNull(schema.comprovanteLoterica.excluidoEm),
+          eq(schema.comprovanteLoterica.status, 'SEM_CONTA'),
+        ),
+      );
+  }
   return {
     status: 'CASADO',
     erro: null,
