@@ -29,8 +29,15 @@ function ultimoDiaMes(ym: string): string {
   return `${ym}-${String(d).padStart(2, '0')}`;
 }
 
-/** Tudo que a tela do banco de horas mostra de uma casa. `mesPedido` = 'AAAA-MM' do seletor. */
-export async function montarBancoHoras(filialId: string, hoje: string, mesPedido?: string | null) {
+/** Tudo que a tela do banco de horas mostra de uma casa. `mesPedido` = 'AAAA-MM' do seletor.
+ *  `opts.funcionarioId` (TRCT, 30/11/2026): só essa pessoa, mesmo já desligada
+ *  (inativa) — a conta é a mesma. Sem ele, a lista dos ativos da casa, como sempre. */
+export async function montarBancoHoras(
+  filialId: string,
+  hoje: string,
+  mesPedido?: string | null,
+  opts?: { funcionarioId?: string },
+) {
   const virada = pontoProprioDesde(filialId);
 
   // Banco de horas é do contrato: aparece na casa do cadastro (lotação principal).
@@ -47,7 +54,11 @@ export async function montarBancoHoras(filialId: string, hoje: string, mesPedido
       fornecedorId: schema.funcionario.fornecedorId,
     })
     .from(schema.funcionario)
-    .where(and(eq(schema.funcionario.filialId, filialId), eq(schema.funcionario.ativo, true)))
+    .where(
+      opts?.funcionarioId
+        ? and(eq(schema.funcionario.filialId, filialId), eq(schema.funcionario.id, opts.funcionarioId))
+        : and(eq(schema.funcionario.filialId, filialId), eq(schema.funcionario.ativo, true)),
+    )
     .orderBy(asc(schema.funcionario.nome));
   const ids = funcionarios.map((f) => f.id);
 
@@ -251,6 +262,7 @@ export async function montarBancoHoras(filialId: string, hoje: string, mesPedido
     let atestadoDias = 0;
     // Mês escolhido: o que mexeu no banco antes do mês e dentro dele.
     const m = { antes: 0, prev: 0, trab: 0, trabTotal: 0, abon: 0, semBatidaDias: 0, semBatidaMin: 0 };
+    const semBatidaLista: { dia: string; min: number }[] = [];
     const noMes = (dia: string) => mesIni != null && dia >= mesIni && dia <= mesFim!;
     // Norma do banco (19/11/2026, limite 6 meses, alerta aos 4): o que cada dia somou ou tirou.
     const eventos: EventoBanco[] = [];
@@ -286,6 +298,7 @@ export async function montarBancoHoras(filialId: string, hoje: string, mesPedido
         if (!(atest && atest.abona !== false) && prev > 0 && !t) {
           m.semBatidaDias++;
           m.semBatidaMin += prev;
+          semBatidaLista.push({ dia, min: prev });
         }
       }
       if (atest && atest.abona !== false) {
@@ -325,6 +338,7 @@ export async function montarBancoHoras(filialId: string, hoje: string, mesPedido
               abonadoMin: temBanco ? m.abon : 0,
               semBatidaDias: m.semBatidaDias,
               semBatidaMin: m.semBatidaMin,
+              ...(opts?.funcionarioId ? { semBatidaLista } : {}),
               movimentoMin: movMes,
               saldoFimMin: saldoAntesMin + acertosMes + movMes,
             };

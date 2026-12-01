@@ -9,6 +9,7 @@ import { createClient } from '@/lib/supabase/server';
 import { negarSemPerm } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { faltasDoPonto } from '@/lib/rh/trct-faltas';
+import { bancoDoTrct } from '@/lib/rh/trct-banco';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -35,5 +36,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!filiais.some((x) => x.id === f.filialId)) return NextResponse.json({ error: 'sem acesso' }, { status: 403 });
 
   const faltas = f.cpf ? await faltasDoPonto(f.cpf, f.admissao, afastamento) : null;
-  return NextResponse.json({ faltas });
+  // Banco de horas até a saída (30/11/2026): a tela abate as faltas nele e leva
+  // o saldo pro 56.1. Sem banco (ou erro) = null, a tela segue como era.
+  const banco = await bancoDoTrct(id, f.filialId, afastamento).catch(() => null);
+  return NextResponse.json({ faltas, banco });
 }

@@ -15,6 +15,8 @@ import { calcularFolhaMensal } from '@/lib/rh/folha-mensal';
 import { horasDoMesPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 import { faltasDoPonto, type FaltasDoPonto } from '@/lib/rh/trct-faltas';
+import { bancoDoTrct } from '@/lib/rh/trct-banco';
+import type { BancoTrct } from '@/lib/rh/trct-banco-conta';
 import { TrctForm } from './trct-form';
 
 export const dynamic = 'force-dynamic';
@@ -90,6 +92,15 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
     } catch {
       faltasPonto = null;
     }
+  }
+
+  // Banco de horas até a saída (dono 30/11/2026): falta com saldo sai do banco e
+  // o que sobra entra no 56.1. Quem não tem banco = null, tela igual.
+  let bancoHoras: BancoTrct | null = null;
+  try {
+    bancoHoras = await bancoDoTrct(f.id, f.filialId, afastamento);
+  } catch {
+    bancoHoras = null;
   }
 
   // Carta de pedido de demissão subida na ficha (Documentos de saída): é a
@@ -172,6 +183,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             noturnoPartes,
             salFamilia,
             faltasPonto,
+            bancoHoras,
             cartaPedido: carta ? { nome: carta.nome ?? 'arquivo' } : null,
           }}
         />

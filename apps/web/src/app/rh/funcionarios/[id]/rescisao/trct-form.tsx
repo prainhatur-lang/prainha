@@ -16,6 +16,8 @@ import {
 } from '@/lib/rh/trct';
 import type { FaltasDoPonto } from '@/lib/rh/trct-faltas';
 import { TETO_SALARIO_FAMILIA } from '@/lib/rh/folha-mensal';
+import { abaterFaltasNoBanco, valorHoraExtra50, type BancoTrct } from '@/lib/rh/trct-banco-conta';
+import { fmtHoras, fmtSaldo } from '@/lib/rh/banco-horas';
 
 interface Pessoa {
   nascimento: string | null;
@@ -125,6 +127,8 @@ export function TrctForm(props: {
     noturnoPartes?: { adicional: number; reduzida: number; dsr: number } | null;
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
+    /** Banco de horas até a saída; null = a pessoa não tem banco. */
+    bancoHoras?: BancoTrct | null;
     /** Carta de pedido de demissão subida na ficha. */
     cartaPedido?: { nome: string } | null;
   };
@@ -180,7 +184,8 @@ export function TrctForm(props: {
     }
   }, [carregou, chave, dados]);
   const setD = (k: keyof DadosTermo) => (e: { target: { value: string } }) => setDados((d) => ({ ...d, [k]: e.target.value }));
-  const [salario, setSalario] = useState(String(inicial.salario || ''));
+  // Com vírgula: o campo lê o ponto como milhar (1799.78 virava 179.978).
+  const [salario, setSalario] = useState(String(inicial.salario || '').replace('.', ','));
   const [admissao, setAdmissao] = useState(inicial.admissao);
   const [afastamento, setAfastamento] = useState(inicial.afastamento);
   const [tipo, setTipo] = useState<TipoRescisao>(
@@ -197,8 +202,20 @@ export function TrctForm(props: {
   const [saldoFgts, setSaldoFgts] = useState('');
   // Faltas: já vêm do ponto (dias sem batida fora da folga e sem atestado).
   const [fp, setFp] = useState<FaltasDoPonto | null>(inicial.faltasPonto);
-  const [faltas, setFaltas] = useState(String(inicial.faltasPonto?.faltas ?? 0));
-  const [dsrPerdidos, setDsrPerdidos] = useState(String(inicial.faltasPonto?.dsr ?? 0));
+  // Banco de horas (dono 30/11/2026): quem tem banco abate as faltas nele e leva
+  // o saldo que sobra pro 56.1. Liga sozinho (menos 12x36) e dá pra desligar;
+  // quem não tem banco fica com as faltas do ponto, como sempre.
+  const [banco, setBanco] = useState<BancoTrct | null>(inicial.bancoHoras ?? null);
+  const [usarBanco, setUsarBanco] = useState<boolean | null>(null);
+  const usarBancoRef = useRef<boolean | null>(null);
+  const [valor561, setValor561] = useState('');
+  const bancoVale = (b: BancoTrct | null, escolha: boolean | null) => !!b && (escolha ?? !b.doze36);
+  const [abatimentoInicial] = useState(() => {
+    const b = inicial.bancoHoras ?? null;
+    return b && bancoVale(b, null) ? abaterFaltasNoBanco(inicial.faltasPonto, b) : null;
+  });
+  const [faltas, setFaltas] = useState(String((abatimentoInicial ?? inicial.faltasPonto)?.faltas ?? 0));
+  const [dsrPerdidos, setDsrPerdidos] = useState(String((abatimentoInicial ?? inicial.faltasPonto)?.dsr ?? 0));
   const [buscandoFaltas, setBuscandoFaltas] = useState(false);
   // Mudou a data de saída na tela: busca as faltas do ponto de novo (o
   // servidor só calculou pra data do cadastro, ou hoje se ainda está ativo).
@@ -209,12 +226,15 @@ export function TrctForm(props: {
       setBuscandoFaltas(true);
       try {
         const r = await fetch(`/api/rh/funcionario/${props.funcionarioId}/trct-faltas?afastamento=${afastamento}`);
-        const j = (await r.json()) as { faltas?: FaltasDoPonto | null };
+        const j = (await r.json()) as { faltas?: FaltasDoPonto | null; banco?: BancoTrct | null };
         if (!vivo || !r.ok) return;
         const novo = j.faltas ?? null;
         setFp(novo);
-        setFaltas(String(novo?.faltas ?? 0));
-        setDsrPerdidos(String(novo?.dsr ?? 0));
+        const b = j.banco ?? null;
+        setBanco(b);
+        const ab = b && bancoVale(b, usarBancoRef.current) ? abaterFaltasNoBanco(novo, b) : null;
+        setFaltas(String((ab ?? novo)?.faltas ?? 0));
+        setDsrPerdidos(String((ab ?? novo)?.dsr ?? 0));
       } catch {
         /* sem rede: fica o que está na tela */
       } finally {
@@ -226,6 +246,16 @@ export function TrctForm(props: {
       clearTimeout(t);
     };
   }, [afastamento, props.funcionarioId, inicial.afastamento, inicial.faltasPonto]);
+  const bancoLigado = bancoVale(banco, usarBanco);
+  const abatimento = useMemo(() => (banco ? abaterFaltasNoBanco(fp, banco) : null), [fp, banco]);
+  // Ligar/desligar repõe as faltas: ligado = só as que o banco não cobre.
+  function alternarBanco(ligar: boolean) {
+    setUsarBanco(ligar);
+    usarBancoRef.current = ligar;
+    const base = ligar && abatimento ? abatimento : fp;
+    setFaltas(String(base?.faltas ?? 0));
+    setDsrPerdidos(String(base?.dsr ?? 0));
+  }
   const [faltasFerias, setFaltasFerias] = useState('');
   const [extras, setExtras] = useState<{ descricao: string; valor: string; tipo: 'P' | 'D'; tributavel: boolean; codigo?: string }[]>(
     inicial.noturnoPartes && inicial.noturno > 0
@@ -251,12 +281,17 @@ export function TrctForm(props: {
     if (de === ini && d === ultimo) return 30;
     return Math.max(0, Math.min(30, diasEntre(de, afastamento) + 1));
   }, [admissao, afastamento]);
+  // 56.1 pelo banco: automático, ou o valor digitado na caixa.
+  const valor561Auto = bancoLigado && abatimento ? valorHoraExtra50(num(salario) || 0, abatimento.extraMin) : 0;
+  const valor561Banco = bancoLigado ? (valor561.trim() ? num(valor561) || 0 : valor561Auto) : 0;
+  const horas561 = bancoLigado && abatimento && abatimento.extraMin > 0 ? fmtHoras(abatimento.extraMin) : '';
+  const outro561 = extras.some((e) => e.tipo === 'P' && e.codigo === '56.1' && num(e.valor) > 0);
   // Teto do salário-família (norma trabalhista, dono 19/11/2026): remuneração
   // mensal acima de TETO_SALARIO_FAMILIA não recebe. Aqui a remuneração é o
   // salário do mês cheio + os proventos tributáveis lançados (noturno etc.).
   // Só zera o valor AUTOMÁTICO; o que for digitado no campo 62 continua valendo.
   const remuneracaoSalFamilia =
-    num(salario) + extras.reduce((t, e) => t + (e.tipo === 'P' && e.tributavel ? num(e.valor) || 0 : 0), 0);
+    num(salario) + extras.reduce((t, e) => t + (e.tipo === 'P' && e.tributavel ? num(e.valor) || 0 : 0), 0) + valor561Banco;
   const salFamiliaPassaTeto = remuneracaoSalFamilia > TETO_SALARIO_FAMILIA;
   const salFamiliaAuto = inicial.salFamilia && !salFamiliaPassaTeto
     ? Math.round(inicial.salFamilia.cotas * inicial.salFamilia.valorCota * (diasMesSaida / 30) * 100) / 100
@@ -268,6 +303,15 @@ export function TrctForm(props: {
     const ex: ExtraTrct[] = extras
       .map((e) => ({ descricao: e.descricao, valor: num(e.valor), tipo: e.tipo, tributavel: e.tributavel, codigo: e.codigo }))
       .filter((e) => e.valor > 0);
+    if (valor561Banco > 0) {
+      ex.push({
+        descricao: `Horas extras a 50% — banco de horas${horas561 ? ` ${horas561}` : ''}`,
+        valor: valor561Banco,
+        tipo: 'P',
+        tributavel: true,
+        codigo: '56.1',
+      });
+    }
     return calcularTrct({
       salario: num(salario),
       admissao,
@@ -286,7 +330,7 @@ export function TrctForm(props: {
       dsrPerdidos: Number(dsrPerdidos) || 0,
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
     });
-  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias]);
+  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -530,6 +574,89 @@ export function TrctForm(props: {
           )}
         </div>
 
+        {banco && abatimento && (
+          <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3">
+            <label className="flex items-start gap-2 text-sm font-medium text-slate-800">
+              <input type="checkbox" className="mt-0.5" checked={bancoLigado} onChange={(e) => alternarBanco(e.target.checked)} />
+              <span>
+                Usar o banco de horas: {fmtSaldo(banco.saldoMin)} até {fmtData(banco.ate)}
+                <span className="block text-xs font-normal text-slate-600">
+                  As faltas saem do banco (sem descontar salário nem DSR) e o que sobra entra no 56.1, hora extra a 50%.
+                </span>
+              </span>
+            </label>
+            {bancoLigado && (
+              <div className="mt-2 grid gap-4 sm:grid-cols-3">
+                <label className={rotulo}>
+                  56.1 Horas extras do banco (R$)
+                  <input
+                    className={input}
+                    value={valor561}
+                    onChange={(e) => setValor561(e.target.value)}
+                    inputMode="decimal"
+                    placeholder={`${fmtValor(valor561Auto)} (automático)`}
+                  />
+                </label>
+                <p className="text-xs text-slate-700 sm:col-span-2 sm:pt-5">
+                  {abatimento.extraMin > 0
+                    ? `${fmtHoras(abatimento.extraMin)} × (salário ÷ 220) × 1,5 = R$ ${fmtValor(valor561Auto)}, com INSS, FGTS e IR.`
+                    : 'Não sobra hora pra pagar.'}
+                  {abatimento.cobertas + abatimento.faltas > 0 &&
+                    ` O banco cobre ${abatimento.cobertas} de ${abatimento.cobertas + abatimento.faltas} falta(s)${abatimento.gastoMin > 0 ? ` (${fmtHoras(abatimento.gastoMin)})` : ''}.`}
+                  {abatimento.folgaJornada > 0 &&
+                    ` ${abatimento.folgaJornada} dia(s) que o ponto contou como falta são folga na jornada: não descontam.`}
+                  {abatimento.faltas > 0 && ` ${abatimento.faltas} falta(s) e ${abatimento.dsr} DSR seguem descontando.`}
+                </p>
+              </div>
+            )}
+            <ul className="mt-2 space-y-0.5 text-xs text-slate-600">
+              <li>
+                {banco.jornadaNome ? `${banco.jornadaNome} · ` : ''}
+                {banco.inicialMin != null ? `saldo inicial ${fmtSaldo(banco.inicialMin)}` : 'sem saldo inicial'}
+                {banco.acertosMin !== 0 ? ` · acertos e pagamentos ${fmtSaldo(banco.acertosMin)}` : ''}
+                {banco.contaDesde ? ` · conta o ponto desde ${fmtData(banco.contaDesde)}` : ''}
+              </li>
+              {banco.semBatida.length > 0 && (
+                <li>
+                  {banco.semBatida.length} dia(s) sem batida no mês da saída já saíram do saldo (−
+                  {fmtHoras(banco.semBatida.reduce((t, x) => t + x.min, 0))}).
+                </li>
+              )}
+              {banco.saldoMin < 0 && abatimento.extraMin > 0 && (
+                <li>
+                  O banco só está negativo pelas faltas: elas descontam acima e, sem elas, o saldo é {fmtSaldo(abatimento.extraMin)}.
+                </li>
+              )}
+              {banco.saldoMin < 0 && abatimento.extraMin === 0 && (
+                <li className="text-amber-700">
+                  ⚠️ Banco negativo: o sistema não desconta sozinho. Se for descontar, lance em outros descontos
+                  {abatimento.faltas > 0 ? ' — as faltas que descontam acima já estão dentro dele, tire-as antes' : ''}.
+                </li>
+              )}
+              {banco.ate !== afastamento && (
+                <li className="text-amber-700">⚠️ O saldo vai só até {fmtData(banco.ate)} e a saída é {fmtData(afastamento)}: confira.</li>
+              )}
+              {banco.doze36 && (
+                <li className="text-amber-700">⚠️ Jornada 12x36: o previsto do banco não segue a escala. Confira o saldo antes de usar.</li>
+              )}
+              {banco.incompletos > 0 && (
+                <li className="text-amber-700">⚠️ {banco.incompletos} dia(s) com batida incompleta fora da conta: acerte o ponto antes de fechar.</li>
+              )}
+              {banco.semIntervaloDias > 0 && (
+                <li className="text-amber-700">⚠️ {banco.semIntervaloDias} dia(s) sem intervalo batido, sem movimento até acertar o ponto.</li>
+              )}
+              {bancoLigado && (Number(faltas) || 0) > abatimento.faltas && (
+                <li className="text-amber-700">
+                  ⚠️ Falta no campo acima que já saiu do banco: descontar aqui conta duas vezes.
+                </li>
+              )}
+              {bancoLigado && valor561Banco > 0 && outro561 && (
+                <li className="text-amber-700">⚠️ Já há um 56.1 lançado em outros proventos: confira se não é o mesmo banco de horas.</li>
+              )}
+            </ul>
+          </div>
+        )}
+
         <div>
           <p className={rotulo}>Outros proventos e descontos (vale, adiantamento, noturno…)</p>
           <div className="mt-1 space-y-2">
@@ -738,6 +865,7 @@ export function TrctForm(props: {
           remAnterior={dados.remAnterior.trim() ? num(dados.remAnterior) : remAnteriorAuto}
           dataAviso={dados.dataAviso || afastamento}
           pagamento={dados.pagamento || calc.dataLimite}
+          horas561={valor561Banco > 0 && !valor561.trim() && !outro561 ? horas561 : null}
         />
         </div>
       )}
@@ -851,6 +979,8 @@ function TermoOficial(props: {
   remAnterior: number;
   dataAviso: string;
   pagamento: string;
+  /** Horas do banco pagas no 56.1; sem isso o rótulo sai em branco como sempre. */
+  horas561?: string | null;
 }) {
   const { pessoa, dados, calc, tipo } = props;
   const cod = CODIGO_AFASTAMENTO[tipo];
@@ -901,7 +1031,7 @@ function TermoOficial(props: {
     cel(<>53 Adic. de Insalubridade ___%</>, '53'),
     cel(<>54 Adic. de Periculosidade ___%</>, '54'),
     cel(<>55 Adic. Noturno ___ horas ___%</>, '55'),
-    cel(<>56.1 Horas Extras ___ horas a ___%</>, '56.1'),
+    cel(props.horas561 ? <>56.1 Horas Extras {props.horas561} horas a 50%</> : <>56.1 Horas Extras ___ horas a ___%</>, '56.1'),
     cel('57 Gorjetas', '57'),
     cel('58 Descanso Semanal Remunerado (DSR)', '58'),
     cel('59 Reflexo do DSR sobre Salário Variável', '59'),

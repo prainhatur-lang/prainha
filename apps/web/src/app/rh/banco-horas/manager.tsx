@@ -65,6 +65,8 @@ export interface LinhaMes {
   abonadoMin: number;
   semBatidaDias: number;
   semBatidaMin: number;
+  /** Os dias sem batida do mês, um a um — só vem na leitura de uma pessoa (TRCT). */
+  semBatidaLista?: { dia: string; min: number }[];
   movimentoMin: number;
   saldoFimMin: number;
 }
