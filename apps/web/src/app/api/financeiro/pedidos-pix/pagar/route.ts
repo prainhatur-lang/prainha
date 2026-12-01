@@ -27,6 +27,8 @@ import { conferirChavePix, recebedorBate } from '@/lib/pix-titular';
 import { rescisoesDasContas } from '@/lib/rh/rescisao-pix';
 import { folhaMensalDasContas } from '@/lib/rh/folha-mensal-pix';
 import { decimoNoArquivoDasContas } from '@/lib/rh/decimo-terceiro-arquivo-inter';
+import { travaDecimo } from '@/lib/rh/pagamento-decimo-travas';
+import { relatorioPagamentoDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 import { destinoContaInter, folhaPessoaContaInterDasContas, folhaSemanalChavePixDasContas, folhaSemanalPixDasContas, funcionarioContaInterDasContas } from '@/lib/rh/folha-semanal-pix';
 import { consumerParado, FORNECEDORES_CONSUMER_NO_PIX } from '@/lib/consumer-contas';
 import { formaEfetiva, travaMesmaDivida } from '@/lib/conta-mesma-divida';
@@ -109,6 +111,25 @@ export async function POST(req: Request) {
       { error: 'Este 13º vai no arquivo de folha do Inter (13º → Pagamentos). O Pix NÃO foi enviado, pra não pagar duas vezes.' },
       { status: 409 },
     );
+  }
+  // Um caminho por pessoa (dono 30/11/2026: "evitar pagamentos errados"): arquivo gerado/enviado, em mãos
+  // e casa sem repasse não levam Pix — vale também no "Pagar todos". Conferido de novo dentro da trava.
+  const trava13 = await travaDecimo(contaIds);
+  if (trava13) return NextResponse.json({ error: `${trava13} O Pix NÃO foi enviado.`, trava13: true }, { status: 409 });
+  if (parsed.data.lote13) {
+    // O débito do arquivo já apareceu no extrato? Então quem vai no arquivo já recebeu.
+    const refs = await db
+      .select({ ref: schema.contaPagar.codigoReferencia })
+      .from(schema.contaPagar)
+      .where(inArray(schema.contaPagar.id, contaIds));
+    const m = /^d13e?:(\d+):([12]):/.exec(refs[0]?.ref ?? '');
+    const rel = m ? await relatorioPagamentoDecimo(Number(m[1]), m[2] === '2' ? 2 : 1, [filialId]) : null;
+    if (rel?.empresas.some((e) => e.pessoas.some((p) => contaIds.includes(p.id) && p.estado === 'debito_saiu'))) {
+      return NextResponse.json(
+        { error: 'O débito do arquivo de folha já está no extrato. Confira em 13º → Pagamentos. O Pix NÃO foi enviado.', trava13: true },
+        { status: 409 },
+      );
+    }
   }
   const cpfRescisao = contaIds.map((id) => rescisoes.get(id)?.cpf).find(Boolean) ?? null;
   // Dono 10/11/2026 (permanente): Pix SÓ na chave autorizada no cadastro. O CPF do
@@ -242,6 +263,8 @@ export async function POST(req: Request) {
        LIMIT 1
     `)) as unknown as unknown[];
     if (presas.length > 0) return { tipo: 'presa' as const };
+    const trava = await travaDecimo(contaIds, tx);
+    if (trava) return { tipo: 'trava13' as const, msg: trava };
 
     let saldo: SaldoParaPix;
     try {
@@ -276,6 +299,9 @@ export async function POST(req: Request) {
       { error: 'Uma dessas contas já está num Pix enviado pelo sistema. Confira a lista "Pix enviados pelo sistema".' },
       { status: 409 },
     );
+  }
+  if (resultado.tipo === 'trava13') {
+    return NextResponse.json({ error: `${resultado.msg} O Pix NÃO foi enviado.`, trava13: true }, { status: 409 });
   }
   if (resultado.tipo === 'saldo_erro') {
     const e = resultado.erro;

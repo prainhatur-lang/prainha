@@ -10,12 +10,13 @@
 
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '@concilia/db';
 import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { recalcularAgregado } from '@/lib/conta-pagar-baixa';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
+import { contasEmPix, travarPagamentos } from '@/lib/rh/pagamento-decimo-travas';
 import { relatorioPagamentoDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 
 export const dynamic = 'force-dynamic';
@@ -45,7 +46,9 @@ export async function POST(req: Request) {
   const e = r.empresas.find((x) => x.empresaFolha === empresa);
   if (!e) return NextResponse.json({ error: 'sem acesso à empresa que paga, ou sem 13º lançado nela' }, { status: 403 });
 
-  const noLote = e.pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm && !p.emPix);
+  // Com arquivo registrado, só quem está NELE; sem registro, quem vai no arquivo e está em aberto (como era).
+  const lote = e.lote;
+  const noLote = e.pessoas.filter((p) => (lote ? lote.abertos.has(p.id) : p.caminho === 'arquivo') && !p.pagoEm && !p.emPix && !p.emMaos);
   if (noLote.length === 0) return NextResponse.json({ error: 'ninguém do arquivo está em aberto — o lote já foi validado' }, { status: 409 });
   const parcial = noLote.filter((p) => p.baixas.length > 0);
   if (parcial.length > 0) {
@@ -55,11 +58,14 @@ export async function POST(req: Request) {
     );
   }
   const total = r2(noLote.reduce((t, p) => t + p.valor, 0));
+  if (lote && lote.itens.some((i) => noLote.some((p) => p.id === i.contaId && r2(p.valor) !== r2(i.valor)))) {
+    return NextResponse.json({ error: 'o valor de uma conta mudou depois que o arquivo foi gerado. Confira antes de validar.' }, { status: 409 });
+  }
   const debito = e.debitosFolha.find((d) => d.data === data && d.bateComLote);
   if (!debito) {
     return NextResponse.json(
       {
-        error: `não achei no extrato da ${PAGADOR_FOLHA[empresa].curto} um débito de folha em ${data.split('-').reverse().join('/')} de R$ ${reais(total)} (o total do arquivo em aberto). Sem o débito no extrato não dou baixa.`,
+        error: `não achei no extrato da ${PAGADOR_FOLHA[empresa].curto} um débito de folha em ${data.split('-').reverse().join('/')} de R$ ${reais(total)} (o total do arquivo${lote ? ' registrado' : ' em aberto'}). Sem o débito no extrato não dou baixa.`,
       },
       { status: 409 },
     );
@@ -69,6 +75,16 @@ export async function POST(req: Request) {
   let baixadas = 0;
   try {
    await db.transaction(async (tx) => {
+    await travarPagamentos(e.filialId, tx);
+    if ((await contasEmPix(e.filialId, noLote.map((p) => p.id), tx)).size) throw new Error('alguém do arquivo entrou num Pix enquanto validava — atualize a tela e confira');
+    if (lote) {
+      const [l] = await tx
+        .update(schema.folhaArquivoLote)
+        .set({ status: 'PAGO', atualizadoEm: new Date(), atualizadoPor: user.email ?? user.id })
+        .where(and(eq(schema.folhaArquivoLote.id, lote.id), inArray(schema.folhaArquivoLote.status, ['GERADO', 'ENVIADO'])))
+        .returning({ id: schema.folhaArquivoLote.id });
+      if (!l) throw new Error('o arquivo mudou enquanto validava — atualize a tela e confira');
+    }
     for (const p of noLote) {
       // De novo dentro da transação: só a conta que continua em aberto (dois cliques não pagam duas vezes).
       const [aberta] = await tx

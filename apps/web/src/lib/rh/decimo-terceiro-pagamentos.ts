@@ -19,6 +19,7 @@ import { and, eq, gte, inArray, isNull, like, sql } from 'drizzle-orm';
 import { origemInterDasBaixas } from '@/lib/comprovante-inter';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
 import { contasEmPixAberto } from '@/lib/pix-pagamento';
+import { arquivoSemResposta, contasEmMaos, contasSemRepasse, loteAtivo, type LoteDecimo } from '@/lib/rh/pagamento-decimo-travas';
 
 export interface BaixaDecimo {
   id: string;
@@ -53,7 +54,23 @@ export interface PessoaDecimo extends ContaDecimo {
   caminho: 'arquivo' | 'pix' | 'sem_destino';
   /** Já está num Pix do sistema sem desfecho (esperando aprovação, sem resposta do banco…): não vai no arquivo. */
   emPix: boolean;
+  /** Recebe em mãos: fora do Pix e do arquivo. */
+  emMaos: boolean;
+  /** Onde o pagamento está AGORA — um estado só por pessoa (dono 30/11/2026). */
+  estado: EstadoDecimo;
 }
+
+export type EstadoDecimo =
+  | 'pago'
+  | 'pix_aberto'
+  | 'arquivo_enviado'
+  | 'arquivo_gerado'
+  | 'responder'
+  | 'debito_saiu'
+  | 'em_maos'
+  | 'falta_repasse'
+  | 'sem_destino'
+  | 'pronto';
 
 export interface DebitoFolha {
   data: string;
@@ -61,6 +78,8 @@ export interface DebitoFolha {
   descricao: string;
   /** O valor é igual ao total em aberto do arquivo desta empresa. */
   bateComLote: boolean;
+  /** Débito ainda não validado que pode ser o arquivo (igual ao total de todos que vão nele, pagos ou não). */
+  pareceLote: boolean;
 }
 
 export interface EmpresaDecimo {
@@ -73,6 +92,12 @@ export interface EmpresaDecimo {
   debitosFolha: DebitoFolha[];
   /** Até que dia o extrato da empresa está guardado (null = sem extrato no sistema). */
   extratoAte: string | null;
+  /** Arquivo gerado ou enviado que ainda tem alguém em aberto. */
+  lote: LoteDecimo | null;
+  /** Pessoas do arquivo ativo que já receberam por outro caminho (cancelar a linha no Inter). */
+  lotePagosFora: string[];
+  /** Arquivo antigo, sem registro: dia em que foi gerado, esperando o dono dizer se enviou. */
+  semResposta: string | null;
 }
 
 export interface RelatorioDecimo {
@@ -167,7 +192,7 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
   });
 
   const repasses: RelatorioDecimo['repasses'] = [];
-  const pessoasPor = new Map<string, Array<Omit<PessoaDecimo, 'contaInter' | 'caminho' | 'emPix'>>>();
+  const pessoasPor = new Map<string, Array<Omit<PessoaDecimo, 'contaInter' | 'caminho' | 'emPix' | 'emMaos' | 'estado'>>>();
   for (const c of contas) {
     const partes = (c.ref ?? '').split(':');
     const dona = filialPor.get(c.filialId);
@@ -199,13 +224,38 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
       : [];
     const interPor = new Map(inter.map((i) => [i.cpf, i.conta]));
     const presas = await contasEmPixAberto(filialId);
+    const idsLista = lista.map((p) => p.id);
+    const maos = await contasEmMaos(idsLista);
+    const semRepasse = await contasSemRepasse(idsLista);
+    const lote = await loteAtivo(filialId, ano, parcela);
+    const semResposta = empresaFolha ? await arquivoSemResposta(empresaFolha, ano, parcela) : null;
     const pessoas: PessoaDecimo[] = lista
       .map((p) => {
         const contaInter = interPor.get(p.cpf) ?? null;
-        return { ...p, contaInter, emPix: !p.pagoEm && presas.has(p.id), caminho: contaInter ? ('arquivo' as const) : p.temChavePix ? ('pix' as const) : ('sem_destino' as const) };
+        const caminho = contaInter ? ('arquivo' as const) : p.temChavePix ? ('pix' as const) : ('sem_destino' as const);
+        const emPix = !p.pagoEm && presas.has(p.id);
+        const emMaos = !p.pagoEm && maos.has(p.id);
+        const estado: EstadoDecimo = p.pagoEm
+          ? 'pago'
+          : emPix
+            ? 'pix_aberto'
+            : lote?.abertos.has(p.id)
+              ? lote.status === 'ENVIADO'
+                ? 'arquivo_enviado'
+                : 'arquivo_gerado'
+              : emMaos
+                ? 'em_maos'
+                : semResposta && caminho === 'arquivo'
+                  ? 'responder'
+                  : semRepasse.has(p.id)
+                    ? 'falta_repasse'
+                    : caminho === 'sem_destino'
+                      ? 'sem_destino'
+                      : 'pronto';
+        return { ...p, contaInter, emPix, emMaos, caminho, estado };
       })
       .sort((a, c2) => a.favorecido.localeCompare(c2.favorecido));
-    const totalArquivoAberto = r2(pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm && !p.emPix).reduce((t, p) => t + p.valor, 0));
+    const totalArquivoAberto = r2(pessoas.filter((p) => p.caminho === 'arquivo' && !p.pagoEm && !p.emPix && !p.emMaos).reduce((t, p) => t + p.valor, 0));
 
     // O lote de folha sai do extrato como um débito só, sem nome.
     let debitos: Array<{ data: string; valor: string; descricao: string | null }> = [];
@@ -238,15 +288,36 @@ export async function relatorioPagamentoDecimo(ano: number, parcela: 1 | 2, casa
       const [m] = await db.select({ ate: sql<string | null>`max(${l.dataMovimento})::text` }).from(l).where(eq(l.filialId, filialId));
       extratoAte = m?.ate ?? null;
     }
+    // Com arquivo registrado, o débito confere com ELE; sem registro, com o total em aberto (como era).
+    const totalLoteAberto = lote ? r2(lote.itens.filter((i) => lote.abertos.has(i.contaId)).reduce((t, i) => t + i.valor, 0)) : 0;
+    const totalArquivoTodos = r2(pessoas.filter((p) => p.caminho === 'arquivo').reduce((t, p) => t + p.valor, 0));
+    const diasValidados = new Set(
+      pessoas.flatMap((p) => p.baixas).filter((x) => x.observacao?.startsWith('Lote de folha do Inter')).map((x) => x.data),
+    );
+    const debitosFolha = debitos
+      .map((d) => {
+        const valor = r2(Number(d.valor));
+        const bateComLote = lote ? valor === r2(lote.total) || valor === totalLoteAberto : totalArquivoAberto > 0 && valor === totalArquivoAberto;
+        return { data: d.data, valor: Number(d.valor), descricao: (d.descricao ?? '').trim(), bateComLote, pareceLote: !diasValidados.has(d.data) && (bateComLote || valor === totalArquivoTodos) };
+      })
+      .sort((a, c2) => c2.data.localeCompare(a.data));
+    if (debitosFolha.some((d) => d.pareceLote)) {
+      // O extrato responde sozinho "o arquivo foi enviado?" quando o débito é igual ao total em aberto.
+      const respondido = debitosFolha.some((d) => d.bateComLote && d.pareceLote);
+      for (const p of pessoas) {
+        if (p.caminho === 'arquivo' && (p.estado === 'pronto' || (respondido && p.estado === 'responder'))) p.estado = 'debito_saiu';
+      }
+    }
     empresas.push({
       filialId,
       nome: f?.nome ?? '—',
       empresaFolha,
       pessoas,
-      debitosFolha: debitos
-        .map((d) => ({ data: d.data, valor: Number(d.valor), descricao: (d.descricao ?? '').trim(), bateComLote: totalArquivoAberto > 0 && r2(Number(d.valor)) === totalArquivoAberto }))
-        .sort((a, c2) => c2.data.localeCompare(a.data)),
+      debitosFolha,
       extratoAte,
+      lote,
+      lotePagosFora: lote ? lote.itens.filter((i) => !lote.abertos.has(i.contaId)).map((i) => i.nome) : [],
+      semResposta: pessoas.some((p) => p.estado === 'responder') ? semResposta : null,
     });
   }
   empresas.sort((a, c2) => c2.pessoas.length - a.pessoas.length);

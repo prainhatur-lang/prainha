@@ -1,8 +1,9 @@
 // GET /api/rh/decimo-terceiro-inter?ano=AAAA&parcela=1|2&data=AAAA-MM-DD&conta=<conta do pagador>[&empresa=EB|PRAINHA]
 // 13º no modelo "Folha de pagamento" do Inter, um lote por empresa que paga —
 // igual ao arquivo do salário (/api/rh/folha-pagamento-inter). Entra quem tem
-// conta a pagar do 13º em aberto e conta Inter no próprio CPF. Só leitura: não
-// dá baixa nem lança (a baixa é depois que o lote sair do Inter).
+// conta a pagar do 13º em aberto e conta Inter no próprio CPF. Não dá baixa nem
+// lança (a baixa é depois que o lote sair do Inter). Desde 30/11/2026 o arquivo
+// gerado fica REGISTRADO (folha_arquivo_lote): quem está nele não recebe Pix.
 
 import { NextResponse } from 'next/server';
 import { gerarArquivoFolhaInter } from '@/lib/rh/arquivo-folha-inter-xlsx';
@@ -10,6 +11,9 @@ import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
+import { relatorioPagamentoDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
+import { registrarLote, type AvisoDecimo } from '@/lib/rh/pagamento-decimo-travas';
+import { filialDoCnpj } from '@/lib/impostos/guia';
 import { hojeBr } from '@/lib/datas';
 
 export const dynamic = 'force-dynamic';
@@ -51,6 +55,27 @@ export async function GET(req: Request) {
   }
   const linhas = pagar.map((l) => ({ nome: l.nome.toUpperCase(), cpf: l.cpf, conta: l.conta!, valor: l.valor }));
   const total = Math.round(linhas.reduce((t, l) => t + l.valor, 0) * 100) / 100;
+
+  // Registro e travas (dono 30/11/2026: "evitar pagamentos errados"). Recusou → volta pra tela com o motivo.
+  const recusa = (aviso: AvisoDecimo) =>
+    NextResponse.redirect(new URL(`/rh/decimo-terceiro/pagamentos?ano=${ano}&parcela=${parcela}&aviso=${aviso}`, req.url), 303);
+  const filialPagadora = await filialDoCnpj(pagador.cnpj);
+  if (!filialPagadora) return NextResponse.json({ error: 'empresa que paga não encontrada' }, { status: 404 });
+  const itens = pagar.flatMap((l) => l.itens.map((i) => ({ contaId: i.contaId, nome: l.nome, valor: i.valor })));
+  const rel = await relatorioPagamentoDecimo(ano, parcela, [filialPagadora.id]);
+  if (rel.empresas.some((e) => e.pessoas.some((p) => p.estado === 'debito_saiu' && itens.some((i) => i.contaId === p.id)))) return recusa('debito');
+  const registro = await registrarLote({
+    filialId: filialPagadora.id,
+    empresa,
+    ano,
+    parcela,
+    dataDebito: data,
+    itens,
+    total,
+    usuario: { id: auth.user.id, email: auth.user.email },
+  });
+  if (!registro.ok) return recusa(registro.aviso);
+
   const buf = gerarArquivoFolhaInter({ nome: pagador.nome, cnpj: pagador.cnpj, conta: contaPagador, total }, linhas, data);
   return new NextResponse(new Uint8Array(buf), {
     headers: {

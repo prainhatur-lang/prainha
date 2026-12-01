@@ -14,6 +14,7 @@ import { db, schema } from '@concilia/db';
 import { and, eq, inArray, isNull, like, sql } from 'drizzle-orm';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
 import { contasEmPixAberto } from '@/lib/pix-pagamento';
+import { contasEmMaos } from '@/lib/rh/pagamento-decimo-travas';
 
 export interface LinhaDecimoInter {
   /** Casa onde a pessoa trabalha (id inteiro quando dá pra achar pelo prefixo). */
@@ -23,6 +24,8 @@ export interface LinhaDecimoInter {
   /** Conta Inter (conta_inter_folha); null = não tem. */
   conta: string | null;
   valor: number;
+  /** Contas a pagar que somam este valor (pro registro do arquivo). */
+  itens: Array<{ contaId: string; valor: number }>;
 }
 
 /**
@@ -64,9 +67,11 @@ export async function linhasDecimoTerceiroInter(
   // Quem já está num Pix sem desfecho (esperando aprovação, sem resposta…) não vai no arquivo:
   // pagaria duas vezes (dono 30/11/2026, "Pagar todos por Pix").
   const emPix = await contasEmPixAberto(filialPagadora.id);
+  // Quem recebe em mãos também não (dono 30/11/2026).
+  const maos = await contasEmMaos(contas.map((c) => c.id));
   const porCpf = new Map<string, LinhaDecimoInter>();
   for (const c of contas) {
-    if (emPix.has(c.id)) continue;
+    if (emPix.has(c.id) || maos.has(c.id)) continue;
     const partes = (c.ref ?? '').split(':');
     const cpf = partes[partes.length - 1] ?? '';
     if (!/^\d{11}$/.test(cpf)) continue; // repasse da casa (sem CPF) não é pagamento a pessoa
@@ -76,8 +81,10 @@ export async function linhasDecimoTerceiroInter(
     const valor = Number(c.valor);
     if (!(valor > 0)) continue;
     const a = porCpf.get(cpf);
-    if (a) a.valor = Math.round((a.valor + valor) * 100) / 100;
-    else porCpf.set(cpf, { casaId, nome: c.fornecedor ?? cpf, cpf, conta: null, valor });
+    if (a) {
+      a.valor = Math.round((a.valor + valor) * 100) / 100;
+      a.itens.push({ contaId: c.id, valor });
+    } else porCpf.set(cpf, { casaId, nome: c.fornecedor ?? cpf, cpf, conta: null, valor, itens: [{ contaId: c.id, valor }] });
   }
 
   const cpfs = [...porCpf.keys()];

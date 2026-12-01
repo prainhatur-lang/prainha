@@ -48,7 +48,7 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
       !window.confirm(
         `Pagar ${pessoas.length} pessoas por Pix agora, saindo do Inter da ${empresa}?\n\n${pessoas
           .map((p) => `${p.nome} — ${brl(p.valor)}`)
-          .join('\n')}\n\nTotal: ${brl(total)}\n\nSó confirme se o arquivo de folha NÃO foi enviado ao Inter. Se foi, pagaria duas vezes.`,
+          .join('\n')}\n\nTotal: ${brl(total)}\n\nQuem está em arquivo de folha registrado não entra nesta lista.`,
       )
     )
       return;
@@ -122,8 +122,8 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
         Pagar direto por Pix, sem arquivo: {pessoas.length} pessoas, {brl(total)}
       </p>
       <p className="mt-0.5 text-[11px] text-slate-600">
-        Um Pix por pessoa, na chave ou na conta Inter do cadastro, com comprovante e baixa de cada um. Quem sai por aqui sai do
-        arquivo. Não use se o arquivo já foi enviado ao Inter.
+        Um Pix por pessoa, na chave ou na conta Inter do cadastro, com comprovante e baixa de cada um. Quem está num
+        arquivo de folha não entra aqui, e quem sai por aqui não vai no arquivo.
       </p>
       <button
         onClick={pagar}
