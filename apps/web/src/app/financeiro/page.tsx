@@ -13,6 +13,7 @@ import { brl, formatDate, int } from '@/lib/format';
 import { hojeBr, diasAtrasBr, brDateStart, brDateEnd } from '@/lib/datas';
 import { podePagarPix } from '@/lib/pix-pagamento';
 import { codigoPagavelDaConta, STATUS_PAGAMENTO_EM_ANDAMENTO } from '@/lib/conta-codigo-pagavel';
+import { resumirContas } from '@/lib/contas-resumo';
 
 export const dynamic = 'force-dynamic';
 
@@ -354,25 +355,23 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
 
   // Resumo do que o filtro puxou — pra não ter que rolar a lista pra saber
   // se achou alguma coisa e quanto dá. Só as linhas listadas (máx. 500).
-  const resumo = contas.reduce(
-    (acc, c) => {
-      // No borderô: aparece na lista, mas o dinheiro é a conta do intermediário.
-      if (c.borderoId) return acc;
-      const valor = Number(c.valor);
-      const pago = Number(c.valorPago ?? 0);
-      acc.total += valor;
-      acc.pagoTudo += pago;
-      if (c.dataPagamento) {
-        acc.pagas += 1;
-        acc.pago += pago;
-      } else {
-        acc.abertas += 1;
-        acc.aberto += Math.max(0, valor - pago);
-      }
-      return acc;
-    },
-    { total: 0, pagas: 0, pago: 0, abertas: 0, aberto: 0, pagoTudo: 0 },
+  // Conta no borderô só fica fora da soma quando a conta da lotérica já está
+  // contada: filtrou por pessoa, categoria ou origem, a individual soma.
+  const filtroPorConta = !!(categoriaId || nomeBusca || origemFiltro !== 'todas');
+  const borderoIds = filtroPorConta
+    ? [...new Set(contas.flatMap((c) => (c.borderoId ? [c.borderoId] : [])))]
+    : [];
+  const contaDoBordero = new Map(
+    borderoIds.length > 0
+      ? (
+          await db
+            .select({ id: schema.bordero.id, contaPagarId: schema.bordero.contaPagarId })
+            .from(schema.bordero)
+            .where(inArray(schema.bordero.id, borderoIds))
+        ).map((b) => [b.id, b.contaPagarId] as const)
+      : [],
   );
+  const resumo = resumirContas(contas, { filtroPorConta, contaDoBordero });
 
   function href(next: Partial<SP>): string {
     const qs = new URLSearchParams();
@@ -812,6 +811,16 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
                     {contas.length === 1 ? 'conta' : 'contas'} nesse filtro
                     {contas.length >= 500 ? ' (só as 500 primeiras)' : ''} ·{' '}
                     <span className="font-mono">{brl(resumo.total)}</span>
+                    {resumo.noBordero > 0 && (
+                      <span
+                        className="text-indigo-700"
+                        title="Contas pagas pela lotérica dentro de um borderô: não somam aqui porque a saída do dinheiro é a conta da lotérica"
+                      >
+                        {' '}
+                        · {int(resumo.noBordero)} no borderô (
+                        <span className="font-mono">{brl(resumo.noBorderoValor)}</span>) fora da soma
+                      </span>
+                    )}
                   </span>
                   <span>
                     em aberto <span className="font-mono text-slate-900">{brl(resumo.aberto)}</span> ({int(resumo.abertas)}) · pagas{' '}
@@ -1092,10 +1101,24 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
                       <td />
                       <td />
                     </tr>
+                    {resumo.noBordero > 0 && (
+                      <tr title="Contas pagas pela lotérica dentro de um borderô: a saída do dinheiro é a conta da lotérica, por isso não entram no total">
+                        <td colSpan={todasFiliais ? 8 : 7} className="px-4 py-2 text-right text-indigo-700">
+                          No borderô, fora do total (a saída é a conta da lotérica) ·{' '}
+                          <b>{int(resumo.noBordero)}</b> {resumo.noBordero === 1 ? 'conta' : 'contas'}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono text-sm text-indigo-700">
+                          {brl(resumo.noBorderoValor)}
+                        </td>
+                        <td />
+                        <td />
+                        <td />
+                      </tr>
+                    )}
                     <tr className="border-t border-slate-200">
                       <td colSpan={todasFiliais ? 8 : 7} className="px-4 py-2 text-right font-medium text-slate-700">
-                        Total · <b className="text-slate-900">{int(contas.length)}</b>{' '}
-                        {contas.length === 1 ? 'conta' : 'contas'}
+                        Total · <b className="text-slate-900">{int(resumo.qtd)}</b>{' '}
+                        {resumo.qtd === 1 ? 'conta' : 'contas'}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-sm font-bold text-slate-900">
                         {brl(resumo.total)}
