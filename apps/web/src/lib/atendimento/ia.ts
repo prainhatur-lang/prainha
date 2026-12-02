@@ -1386,6 +1386,13 @@ export async function gerarResposta(params: Parameters<typeof gerarRespostaInter
   }
 }
 
+/** Hora de início dos capítulos (env ATENDIMENTO_CAPITULOS_DESDE, data ISO com
+ *  fuso). Sem a env, ou com data ilegível, vale só a ATENDIMENTO_CAPITULOS. */
+function capitulosJaComecaram(): boolean {
+  const desde = Date.parse((process.env.ATENDIMENTO_CAPITULOS_DESDE ?? '').trim());
+  return Number.isNaN(desde) || Date.now() >= desde;
+}
+
 async function gerarRespostaInterna(params: {
   nomeAtendente: string;
   filialId: string;
@@ -1791,7 +1798,9 @@ Como usar, SEM EXCEÇÃO:
   const envCapitulos = (process.env.ATENDIMENTO_CAPITULOS ?? '').trim();
   const capitulosLigados =
     modo === 'cliente' &&
-    (params.capitulos ?? (envCapitulos === '1' || envCapitulos.split(',').map((x) => x.trim()).includes(params.filialId)));
+    (params.capitulos ??
+      (capitulosJaComecaram() &&
+        (envCapitulos === '1' || envCapitulos.split(',').map((x) => x.trim()).includes(params.filialId))));
   const manualMarcado = capitulosLigados
     ? montarManualMarcado({
         ...params,
