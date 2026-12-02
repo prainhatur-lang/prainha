@@ -704,6 +704,14 @@ function Casa({ c, ff }: { c: RelatorioCasa; ff?: FolhaFaturamentoMes | null }) 
               : ''}
             {c.movimento.desconto > 0 ? ` · descontos ${brl(c.movimento.desconto)}` : ''}
           </p>
+          {c.permuta && (c.permuta.lancado >= 0.01 || c.permuta.estornado >= 0.01) && (
+            <p className="mt-1 text-xs text-slate-500">
+              Permuta (crédito de consumo, não é dinheiro — fora do recebido):{' '}
+              {c.permuta.lancado >= 0.01 ? `lançado ${brl(c.permuta.lancado)} (${c.permuta.qtd}x)` : ''}
+              {c.permuta.lancado >= 0.01 && c.permuta.estornado >= 0.01 ? ' · ' : ''}
+              {c.permuta.estornado >= 0.01 ? `estornado ${brl(c.permuta.estornado)}` : ''}
+            </p>
+          )}
           {c.descontos.length > 0 && (
             <p className="mt-1 text-xs text-amber-700">
               Desconto alto:{' '}

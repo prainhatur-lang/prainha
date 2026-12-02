@@ -20,6 +20,7 @@ import { enviarTexto } from '@/lib/atendimento/zap';
 import { eventosDoDia, reais, rotuloDia, somaDias, ultimoDiaFechado, ticketsDeEvento } from './relatorio-diario';
 import { enviarModelo, janelaAberta, lerConfig, registrar, type OrigemEnvio, type PedidoRelatorio } from './relatorio-diario-envio';
 import { rotuloMes } from './relatorio-casa-envio';
+import { PERMUTA_FORMA_CODIGO } from './permuta';
 
 const TZ = 'America/Sao_Paulo';
 
@@ -64,7 +65,10 @@ export interface MesCasa {
   dias: number;
   melhor: { dia: string; valor: number } | null;
   periodos: Array<{ nome: string; contas: number; valor: number }>;
+  /** Dinheiro que entrou (cartão, Pix, dinheiro, baixa de fiado) — sem a permuta. */
   pagamentos: Array<{ forma: string; qtd: number; valor: number }>;
+  /** Crédito de permuta usado no mês (não é dinheiro; fora do total recebido). */
+  permuta: { lancado: number; qtd: number; estornado: number };
   top: Array<{ nome: string; qtd: number; valor: number }>;
 }
 
@@ -74,7 +78,7 @@ export async function montarMesCasa(filial: { id: string; nome: string }, primei
   const fim = `${proximoMes(primeiroDia)} 05:00:00-03`;
   const doMes = sql`p.filial_id = ${F} AND p.data_abertura >= ${ini}::timestamptz AND p.data_abertura < ${fim}::timestamptz AND p.data_delete IS NULL`;
 
-  const [resumo, porDia, porHora, pagRows, topRows, diasEvento] = await Promise.all([
+  const [resumo, porDia, porHora, pagRows, topRows, diasEvento, estornoRows] = await Promise.all([
     q<{ contas: number; total: number; servico: number; desconto: number; ticket: number }>(sql`
       SELECT count(*)::int AS contas,
              coalesce(sum(p.valor_total), 0)::float8 AS total,
@@ -100,15 +104,24 @@ export async function montarMesCasa(filial: { id: string; nome: string }, primei
        WHERE ${doMes}
        GROUP BY 1
     `),
-    q<{ forma: string; qtd: number; valor: number }>(sql`
-      SELECT coalesce(forma_efetiva, forma_pagamento,
-                      CASE WHEN codigo_pedido_externo IS NULL THEN 'Fiado/permuta (baixa)' END, '?') AS forma,
+    // Crédito de permuta (fiado_lancamento forma 20 aplicado na loja) é consumo
+    // pago em mercadoria/serviço, não dinheiro: vem marcado e sai do "Total recebido".
+    q<{ forma: string; permuta: boolean; qtd: number; valor: number }>(sql`
+      WITH perm AS (
+        SELECT DISTINCT pagamento_codigo FROM fiado_lancamento
+         WHERE filial_id = ${F} AND tipo = 'pagamento' AND forma_codigo = ${PERMUTA_FORMA_CODIGO}
+           AND pagamento_codigo IS NOT NULL
+      )
+      SELECT coalesce(p.forma_efetiva, p.forma_pagamento,
+                      CASE WHEN p.codigo_pedido_externo IS NULL THEN 'Fiado/permuta (baixa)' END, '?') AS forma,
+             (perm.pagamento_codigo IS NOT NULL) AS permuta,
              count(*)::int AS qtd,
-             coalesce(sum(valor), 0)::float8 AS valor
-        FROM pagamento
-       WHERE filial_id = ${F}
-         AND data_pagamento >= ${ini}::timestamptz AND data_pagamento < ${fim}::timestamptz
-       GROUP BY 1
+             coalesce(sum(p.valor), 0)::float8 AS valor
+        FROM pagamento p
+        LEFT JOIN perm ON perm.pagamento_codigo = p.codigo_externo AND p.codigo_pedido_externo IS NULL
+       WHERE p.filial_id = ${F}
+         AND p.data_pagamento >= ${ini}::timestamptz AND p.data_pagamento < ${fim}::timestamptz
+       GROUP BY 1, 2
     `),
     q<{ nome: string; qtd: number; valor: number }>(sql`
       SELECT pi.nome_produto AS nome,
@@ -127,6 +140,15 @@ export async function montarMesCasa(filial: { id: string; nome: string }, primei
       SELECT DISTINCT dia::text AS dia FROM evento_ticket
        WHERE filial_id = ${F} AND dia >= ${primeiroDia}::date AND dia < ${proximoMes(primeiroDia)}::date
     `).catch(() => [] as Array<{ dia: string }>),
+    // Estorno de permuta: devolve à conta do parceiro parte do crédito lançado.
+    q<{ qtd: number; valor: number }>(sql`
+      SELECT count(*)::int AS qtd, coalesce(sum(valor), 0)::float8 AS valor
+        FROM fiado_lancamento
+       WHERE filial_id = ${F} AND tipo = 'credito' AND status = 'aplicado'
+         AND observacao ILIKE 'Permuta%estorn%'
+         AND coalesce(aplicado_em, criado_em) >= ${ini}::timestamptz
+         AND coalesce(aplicado_em, criado_em) < ${fim}::timestamptz
+    `),
   ]);
 
   // Tickets de evento (recebidos por fora do PDV) entram no faturamento, igual ao diário.
@@ -155,7 +177,13 @@ export async function montarMesCasa(filial: { id: string; nome: string }, primei
 
   // "Crédito à vista" e "Crédito" são a mesma coisa pro dono (igual ao diário).
   const pagMap = new Map<string, { forma: string; qtd: number; valor: number }>();
+  const permuta = { lancado: 0, qtd: 0, estornado: n(estornoRows[0]?.valor) };
   for (const p of pagRows) {
+    if (p.permuta) {
+      permuta.lancado += n(p.valor);
+      permuta.qtd += n(p.qtd);
+      continue;
+    }
     const forma = String(p.forma).replace(/\s+à vista$/i, '').trim() || '?';
     const a = pagMap.get(forma) ?? { forma, qtd: 0, valor: 0 };
     a.qtd += n(p.qtd);
@@ -176,6 +204,7 @@ export async function montarMesCasa(filial: { id: string; nome: string }, primei
     melhor,
     periodos,
     pagamentos: [...pagMap.values()].sort((a, b) => b.valor - a.valor),
+    permuta,
     top: topRows.map((t) => ({ nome: t.nome, qtd: n(t.qtd), valor: n(t.valor) })),
   };
 }
@@ -220,6 +249,13 @@ function textoCasaMes(c: MesCasa): string {
     l.push('', '_Recebido por forma_');
     for (const p of c.pagamentos) l.push(`• ${p.forma}: ${reais(p.valor)} (${fmtN(p.qtd)})`);
     l.push(`Total recebido: ${reais(c.pagamentos.reduce((s, p) => s + p.valor, 0))}`);
+  }
+  if (c.permuta.lancado > 0 || c.permuta.estornado > 0) {
+    const liquido = c.permuta.lancado - c.permuta.estornado;
+    l.push(
+      `Permuta (crédito de consumo, não é dinheiro — fora do total): ${reais(liquido)}` +
+        (c.permuta.estornado > 0 ? ` (lançado ${reais(c.permuta.lancado)}, estornado ${reais(c.permuta.estornado)})` : ` (${fmtN(c.permuta.qtd)})`),
+    );
   }
   if (c.top.length) {
     l.push('', '_Mais vendidos_');

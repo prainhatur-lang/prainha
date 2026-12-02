@@ -19,6 +19,7 @@ import { saldosDaFilial, type PortadorSaldo } from './portador';
 import { X509Certificate } from 'node:crypto';
 import { credencialSicredi } from './sicredi-pix';
 import { contarEvento } from './evento-ticket';
+import { PERMUTA_FORMA_CODIGO } from './permuta';
 import { pendenciasEscala, totalPendencias, type PendenciasEscala } from './rh/escala-pendencias';
 import { escalaMudou, refazerEscalaDaCasa, type EscalaRefeita } from './rh/escala-refazer';
 import { calcularDia, faltaIntervalo } from './rh/calcular-ponto';
@@ -258,8 +259,11 @@ export interface RelatorioCasa {
   semanaPassada: { contas: number; total: number };
   periodos: PeriodoDia[];
   porHora: Array<{ hora: number; contas: number; total: number }>;
+  /** dinheiro que entrou (sem o crédito de permuta) */
   pagamentos: Array<{ forma: string; qtd: number; valor: number }>;
   recebido: number;
+  /** crédito de permuta lançado/estornado no dia — não é dinheiro, fica fora do `recebido` */
+  permuta?: { lancado: number; qtd: number; estornado: number };
   pracas: PracaDia[];
   top: Array<{ nome: string; qtd: number; valor: number }>;
   equipe: { total: number; funcoes: FuncaoEquipe[]; semCargo: number };
@@ -531,6 +535,7 @@ export async function montarRelatorioCasa(
     porHoraRows,
     ocupacao,
     pagRows,
+    estornoPermutaRows,
     itens,
     topRows,
     pontoRows,
@@ -612,17 +617,35 @@ export async function montarRelatorioCasa(
         FROM generate_series(${ini}::timestamptz, ${fim}::timestamptz - interval '30 minutes', interval '30 minutes') AS t(h)
        ORDER BY 1
     `),
-    q<{ forma: string; qtd: number; valor: number; sem_conta: number }>(sql`
-      SELECT coalesce(forma_efetiva, forma_pagamento,
-                      CASE WHEN codigo_pedido_externo IS NULL THEN 'Fiado/permuta (baixa)' END, '?') AS forma,
+    // Crédito de permuta (fiado_lancamento forma 20 aplicado na loja) não é
+    // dinheiro: vem marcado e fica fora do recebido (dono, 02/12/2026).
+    q<{ forma: string; permuta: boolean; qtd: number; valor: number; sem_conta: number }>(sql`
+      WITH perm AS (
+        SELECT DISTINCT pagamento_codigo FROM fiado_lancamento
+         WHERE filial_id = ${F} AND tipo = 'pagamento' AND forma_codigo = ${PERMUTA_FORMA_CODIGO}
+           AND pagamento_codigo IS NOT NULL
+      )
+      SELECT coalesce(p.forma_efetiva, p.forma_pagamento,
+                      CASE WHEN p.codigo_pedido_externo IS NULL THEN 'Fiado/permuta (baixa)' END, '?') AS forma,
+             (perm.pagamento_codigo IS NOT NULL) AS permuta,
              count(*)::int AS qtd,
-             coalesce(sum(valor), 0)::float8 AS valor,
-             coalesce(sum(valor) FILTER (WHERE codigo_pedido_externo IS NULL), 0)::float8 AS sem_conta
-        FROM pagamento
-       WHERE filial_id = ${F}
-         AND data_pagamento >= ${ini}::timestamptz AND data_pagamento < ${fim}::timestamptz
-       GROUP BY 1
+             coalesce(sum(p.valor), 0)::float8 AS valor,
+             coalesce(sum(p.valor) FILTER (WHERE p.codigo_pedido_externo IS NULL), 0)::float8 AS sem_conta
+        FROM pagamento p
+        LEFT JOIN perm ON perm.pagamento_codigo = p.codigo_externo AND p.codigo_pedido_externo IS NULL
+       WHERE p.filial_id = ${F}
+         AND p.data_pagamento >= ${ini}::timestamptz AND p.data_pagamento < ${fim}::timestamptz
+       GROUP BY 1, 2
     `),
+    // Estorno de permuta no dia: devolve à conta do parceiro parte do crédito lançado.
+    q<{ qtd: number; valor: number }>(sql`
+      SELECT count(*)::int AS qtd, coalesce(sum(valor), 0)::float8 AS valor
+        FROM fiado_lancamento
+       WHERE filial_id = ${F} AND tipo = 'credito' AND status = 'aplicado'
+         AND observacao ILIKE 'Permuta%estorn%'
+         AND coalesce(aplicado_em, criado_em) >= ${ini}::timestamptz
+         AND coalesce(aplicado_em, criado_em) < ${fim}::timestamptz
+    `).catch(() => [] as Array<{ qtd: number; valor: number }>),
     // Um por item lançado (sem complemento), com a praça do produto e os tempos do KDS.
     q<{
       nome: string;
@@ -845,7 +868,13 @@ export async function montarRelatorioCasa(
 
   // --- Pagamentos ("Crédito à vista" e "Crédito" são a mesma coisa pro dono) ---
   const pagMap = new Map<string, { forma: string; qtd: number; valor: number }>();
+  const permuta = { lancado: 0, qtd: 0, estornado: num(estornoPermutaRows[0]?.valor) };
   for (const p of pagRows) {
+    if (p.permuta) {
+      permuta.lancado += num(p.valor);
+      permuta.qtd += num(p.qtd);
+      continue;
+    }
     const forma = String(p.forma).replace(/\s+à vista$/i, '').trim() || '?';
     const atual = pagMap.get(forma) ?? { forma, qtd: 0, valor: 0 };
     atual.qtd += num(p.qtd);
@@ -856,7 +885,7 @@ export async function montarRelatorioCasa(
   const recebido = pagamentos.reduce((s, p) => s + p.valor, 0);
   // Recebimento sem conta = baixa de fiado/permuta (dívida antiga quitada hoje).
   // Entra no recebido, mas não é venda do dia: fica fora da comparação com as contas.
-  const recebidoSemConta = pagRows.reduce((s, p) => s + num(p.sem_conta), 0);
+  const recebidoSemConta = pagRows.reduce((s, p) => s + (p.permuta ? 0 : num(p.sem_conta)), 0);
 
   // --- Praças + tempos do KDS --------------------------------------------------
   const pracaMap = new Map<string, { nome: string; codigo: number | null; itens: number; valor: number; tempos: number[] }>();
@@ -1027,6 +1056,12 @@ export async function montarRelatorioCasa(
   if (recebidoSemConta >= 0.01) {
     atencao.push(`${reais(recebidoSemConta)} de baixa de fiado/permuta lançada no dia — não é venda de hoje e ficou fora da comparação acima`);
   }
+  if (permuta.lancado >= 0.01) {
+    atencao.push(`${reais(permuta.lancado)} de crédito de permuta lançado na conta do parceiro — não é dinheiro, ficou fora do recebido`);
+  }
+  if (permuta.estornado >= 0.01) {
+    atencao.push(`${reais(permuta.estornado)} de crédito de permuta estornado no dia`);
+  }
   if (jornadasLongas.length) {
     atencao.push(
       `Jornada acima de 11 h: ${jornadasLongas
@@ -1052,6 +1087,7 @@ export async function montarRelatorioCasa(
     porHora,
     pagamentos,
     recebido,
+    permuta,
     pracas,
     top: topRows.map((t) => ({ nome: t.nome, qtd: num(t.qtd), valor: num(t.valor) })),
     equipe: {
