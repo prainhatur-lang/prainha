@@ -447,7 +447,11 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
     const nome = l.fornecedorNome ?? '';
     const temChave = !!l.chavePix?.trim();
     const semNota = /pedido sem nota/i.test(descricao);
-    const boleto = pareceBoleto(descricao, nome, l.temBoleto);
+    // Repasse da guia do contador (02/12/2026, dono: "não aparece"): a conta
+    // "Repasse E.B. Serviços — DARF INSS…" carrega o PDF da guia e tem DARF/INSS
+    // no nome, mas é Pix da casa pra quem paga a guia inteira — não é boleto.
+    const repasseGuia = l.origem === 'MANUAL' && descricao.startsWith('Repasse ') && temChave;
+    const boleto = !repasseGuia && pareceBoleto(descricao, nome, l.temBoleto);
     // Borderô da folha (22/10/2026): conta única do intermediário (Sobral) se
     // paga por Pix — aparece mesmo sem chave cadastrada, pra cadastrar e pagar.
     const rescisao = rescisoes.get(l.id);
