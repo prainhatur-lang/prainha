@@ -444,6 +444,104 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
         `)) as unknown as Array<{ id: string; casa: string; descricao: string | null; venc: string; saldo: string }>)
       : null;
 
+  // Guias e boletos pra pagar, fora do filtro de datas — dono 02/12/2026:
+  // "Esses pagamentos, mostrar também no contas a pagar… com link para ir para
+  // o pagamento… porque fica escondido, às vezes eu esqueço de pagar".
+  // Conta em aberto com código (boleto, DARF, Pix copia-e-cola) ou lançada de
+  // uma guia do contador (o repasse pra quem paga a guia inteira e a guia sem
+  // código, que precisa de guia nova, também). Atrasadas + as que vencem nos
+  // próximos 15 dias. No "Todas" entram também a E.B. e a Lelis que o usuário
+  // já vê (a guia inteira mora lá); não mexe nos totais da tela. Só leitura:
+  // se a consulta falhar, a tela segue sem o quadro.
+  const guiasAte = diasAtrasBr(-15);
+  const guiasFiliais = todasFiliais ? filiais.map((f) => f.id) : filialSelecionada ? [filialSelecionada.id] : [];
+  type GuiaPagarRow = {
+    id: string;
+    filial_id: string;
+    descricao: string | null;
+    observacao: string | null;
+    venc: string;
+    saldo: string;
+    de_guia: boolean;
+  };
+  const guiasRows: GuiaPagarRow[] =
+    guiasFiliais.length === 0
+      ? []
+      : ((await db
+          .execute(
+            sql`
+          SELECT c.id, c.filial_id, c.descricao, c.observacao, c.data_vencimento::text AS venc,
+                 (c.valor - COALESCE((SELECT SUM(b.valor) FROM conta_pagar_baixa b WHERE b.conta_pagar_id = c.id), 0))::text AS saldo,
+                 EXISTS (SELECT 1 FROM imposto_guia g
+                          WHERE g.status = 'LANCADA'
+                            AND (g.conta_guia_id = c.id
+                                 OR g.rateio @> jsonb_build_array(jsonb_build_object('contaPagarId', c.id::text)))) AS de_guia
+            FROM conta_pagar c
+           WHERE c.filial_id IN (${sql.join(
+             guiasFiliais.map((id) => sql`${id}::uuid`),
+             sql`, `,
+           )})
+             AND c.data_delete IS NULL
+             AND c.data_pagamento IS NULL
+             AND c.bordero_id IS NULL
+             AND c.data_vencimento <= ${guiasAte}::date
+             AND (c.observacao ILIKE '%digo de barras:%'
+                  OR c.observacao ILIKE '%Pix copia-e-cola:%'
+                  OR EXISTS (SELECT 1 FROM imposto_guia g
+                              WHERE g.status = 'LANCADA'
+                                AND (g.conta_guia_id = c.id
+                                     OR g.rateio @> jsonb_build_array(jsonb_build_object('contaPagarId', c.id::text)))))
+           ORDER BY c.data_vencimento, c.filial_id, c.descricao
+           LIMIT 200
+        `,
+          )
+          .catch(() => [])) as unknown as GuiaPagarRow[]);
+  const guiasPagar = guiasRows
+    .map((g) => {
+      const codigo = codigoPagavelDaConta(g.descricao, g.observacao);
+      const repasse = (g.descricao ?? '').startsWith('Repasse ');
+      return {
+        ...g,
+        codigo,
+        repasse,
+        saldoNum: Number(g.saldo),
+        // Pix "com vencimento" (cobv: guia do FGTS Digital) só vale até o "Pagar até"
+        pixVencido: !!codigo && codigo.startsWith('000201') && codigo.includes('/cobv/') && g.venc < hoje,
+        dias: Math.round((Date.parse(g.venc) - Date.parse(hoje)) / 86_400_000),
+      };
+    })
+    .filter((g) => g.saldoNum > 0.004 && (g.codigo || g.de_guia));
+  const guiasSaindo = new Set<string>();
+  if (guiasPagar.length > 0) {
+    const emAnd = await db
+      .select({ contaPagarId: schema.contaConsumoPagamento.contaPagarId })
+      .from(schema.contaConsumoPagamento)
+      .where(
+        and(
+          inArray(
+            schema.contaConsumoPagamento.contaPagarId,
+            guiasPagar.map((g) => g.id),
+          ),
+          inArray(schema.contaConsumoPagamento.status, [...STATUS_PAGAMENTO_EM_ANDAMENTO]),
+        ),
+      )
+      .catch(() => []);
+    for (const p of emAnd) if (p.contaPagarId) guiasSaindo.add(p.contaPagarId);
+  }
+  const podePagarGuias = guiasPagar.some((g) => g.codigo) ? await podePagarPix(user.id).catch(() => false) : false;
+  const guiasAtrasadas = guiasPagar.filter((g) => g.dias < 0);
+  // Guia que o contador subiu e ninguém lançou ainda não vira conta: avisa aqui também.
+  const guiasLidas = ((await db
+    .execute(
+      sql`
+      SELECT count(*)::int AS n, COALESCE(SUM(valor), 0)::text AS total
+        FROM imposto_guia
+       WHERE status = 'LIDA'
+         AND (vencimento IS NULL OR vencimento >= ${diasAtrasBr(90)}::date)
+    `,
+    )
+    .catch(() => [])) as unknown as Array<{ n: number; total: string }>)[0];
+
   return (
     <main className="min-h-screen bg-slate-50">
       <AppHeader userEmail={user.email} />
@@ -541,6 +639,164 @@ export default async function FinanceiroPage(props: { searchParams: Promise<SP> 
           <p className="mt-10 text-sm text-slate-500">Nenhuma filial disponível.</p>
         ) : (
           <>
+            {/* Guias e boletos pra pagar — dono 02/12/2026: "fica escondido, às vezes eu esqueço de pagar" */}
+            <div
+              className={`mt-6 rounded-lg border p-4 ${
+                guiasAtrasadas.length > 0 ? 'border-rose-200 bg-rose-50/40' : 'border-amber-200 bg-amber-50/40'
+              }`}
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">🔳 Guias e boletos pra pagar</h2>
+                <span className="text-xs text-slate-700">
+                  {int(guiasPagar.length)} em aberto ·{' '}
+                  <span className="font-mono">{brl(guiasPagar.reduce((a, g) => a + g.saldoNum, 0))}</span>
+                  {guiasAtrasadas.length > 0 && (
+                    <>
+                      {' · '}
+                      <span className="font-semibold text-rose-700">
+                        {int(guiasAtrasadas.length)} atrasada{guiasAtrasadas.length === 1 ? '' : 's'} ·{' '}
+                        <span className="font-mono">{brl(guiasAtrasadas.reduce((a, g) => a + g.saldoNum, 0))}</span>
+                      </span>
+                    </>
+                  )}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                Guias do contador, boletos e Pix copia-e-cola em aberto: as atrasadas e as que vencem até{' '}
+                {formatDate(guiasAte)}, fora do filtro de datas lá embaixo. Cada uma tem o link pra pagar.
+                {!todasFiliais && casas.length > 1 && (
+                  <>
+                    {' '}
+                    <Link href="/financeiro?filialId=todas" className="font-medium text-slate-800 underline">
+                      Ver de todas as casas
+                    </Link>
+                  </>
+                )}
+              </p>
+              {guiasPagar.length === 0 ? (
+                <p className="mt-3 text-xs text-emerald-700">
+                  ✓ Nada atrasado nem vencendo nos próximos 15 dias.
+                </p>
+              ) : (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-slate-500">
+                        <th className="py-1 pr-2">Vencimento</th>
+                        {todasFiliais && <th className="py-1 pr-2">Casa</th>}
+                        <th className="py-1 pr-2">Descrição</th>
+                        <th className="py-1 pr-2 text-right">Saldo</th>
+                        <th className="py-1">Pagar</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {guiasPagar.map((g) => {
+                        const ateRepasse = g.venc > diasAtrasBr(-7) ? g.venc : diasAtrasBr(-7);
+                        return (
+                          <tr key={g.id} className="border-t border-slate-200/70 align-top">
+                            <td className="whitespace-nowrap py-1.5 pr-2">
+                              {formatDate(g.venc)}
+                              <span
+                                className={`ml-1 ${
+                                  g.dias < 0
+                                    ? 'font-semibold text-rose-700'
+                                    : g.dias === 0
+                                      ? 'font-semibold text-amber-700'
+                                      : 'text-slate-500'
+                                }`}
+                              >
+                                {g.dias < 0
+                                  ? `atrasada ${-g.dias} dia${g.dias === -1 ? '' : 's'}`
+                                  : g.dias === 0
+                                    ? 'vence hoje'
+                                    : `em ${g.dias} dia${g.dias === 1 ? '' : 's'}`}
+                              </span>
+                            </td>
+                            {todasFiliais && (
+                              <td className="whitespace-nowrap py-1.5 pr-2">{nomeFilial.get(g.filial_id) ?? '—'}</td>
+                            )}
+                            <td className="py-1.5 pr-2">
+                              <Link href={`/financeiro/conta/${g.id}`} className="text-slate-800 hover:underline">
+                                {g.descricao ?? '—'}
+                              </Link>
+                            </td>
+                            <td className="whitespace-nowrap py-1.5 pr-2 text-right font-mono">{brl(g.saldoNum)}</td>
+                            <td className="py-1.5">
+                              {guiasSaindo.has(g.id) ? (
+                                <Link
+                                  href={`/financeiro/pagar-conta?filialId=${g.filial_id}`}
+                                  className="inline-block whitespace-nowrap rounded-md bg-amber-100 px-2 py-0.5 text-amber-800 hover:underline"
+                                  title="O pagamento já saiu pela tela Pagar conta (aguardando aprovação, agendado ou esperando a baixa). Clique pra acompanhar."
+                                >
+                                  ⏳ pagamento saindo
+                                </Link>
+                              ) : g.codigo && g.pixVencido ? (
+                                <Link
+                                  href={`/financeiro/conta/${g.id}`}
+                                  className="inline-block rounded-md bg-amber-100 px-2 py-0.5 text-amber-900 hover:underline"
+                                  title="O Pix da guia do FGTS Digital só vale até o 'Pagar até' da guia. Vencido, o banco recusa: precisa de guia atualizada do contador."
+                                >
+                                  ⚠ Pix vencido — pedir guia nova ao contador
+                                </Link>
+                              ) : g.codigo && podePagarGuias ? (
+                                <Link
+                                  href={`/financeiro/pagar-conta?filialId=${g.filial_id}&contaId=${g.id}`}
+                                  className="inline-block whitespace-nowrap rounded-md bg-emerald-600 px-2 py-0.5 font-medium text-white hover:bg-emerald-700"
+                                  title="Abre o Pagar conta já com esta conta escolhida — é só conferir e confirmar."
+                                >
+                                  Pagar pelo código →
+                                </Link>
+                              ) : g.codigo ? (
+                                <Link
+                                  href={`/financeiro/conta/${g.id}`}
+                                  className="inline-block whitespace-nowrap rounded-md bg-slate-100 px-2 py-0.5 text-slate-700 hover:underline"
+                                  title="A conta tem o código (boleto ou Pix). Quem tem permissão paga pela tela Pagar conta."
+                                >
+                                  🔳 ver código
+                                </Link>
+                              ) : g.repasse ? (
+                                <Link
+                                  href={`/financeiro/pedidos-pix?filialId=${g.filial_id}&ate=${ateRepasse}&ver=todas`}
+                                  className="inline-block whitespace-nowrap rounded-md bg-sky-600 px-2 py-0.5 font-medium text-white hover:bg-sky-700"
+                                  title="Repasse da parte desta casa pra quem paga a guia inteira: sai por Pix na tela Pagar por Pix."
+                                >
+                                  💠 Pagar por Pix →
+                                </Link>
+                              ) : (
+                                <Link
+                                  href={`/financeiro/conta/${g.id}`}
+                                  className="inline-block rounded-md bg-amber-100 px-2 py-0.5 text-amber-900 hover:underline"
+                                  title="Conta lançada de uma guia do contador, mas sem código de barras nem Pix válido. Peça a guia atualizada ao contador."
+                                >
+                                  ⚠ sem código — pedir guia atualizada ao contador
+                                </Link>
+                              )}
+                              {g.codigo && g.dias < 0 && !g.pixVencido && !guiasSaindo.has(g.id) && !g.codigo.startsWith('000201') ? (
+                                <div className="mt-0.5 text-[10px] leading-tight text-slate-500">
+                                  vencida: se o banco recusar o código, pedir guia atualizada
+                                </div>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {guiasLidas && guiasLidas.n > 0 && (
+                <p className="mt-3 text-xs text-slate-700">
+                  📄 {int(guiasLidas.n)} guia{guiasLidas.n === 1 ? '' : 's'} do contador lida
+                  {guiasLidas.n === 1 ? '' : 's'} e ainda não lançada{guiasLidas.n === 1 ? '' : 's'} (
+                  <span className="font-mono">{brl(Number(guiasLidas.total))}</span>): sem lançar, não vira conta a
+                  pagar.{' '}
+                  <Link href="/financeiro/impostos" className="font-medium text-slate-900 underline">
+                    Ver em Impostos →
+                  </Link>
+                </p>
+              )}
+            </div>
+
             {ebReceber && (
               <div className="mt-6 rounded-lg border border-emerald-200 bg-emerald-50/50 p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
