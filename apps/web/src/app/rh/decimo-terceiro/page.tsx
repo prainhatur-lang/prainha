@@ -282,7 +282,7 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
             <li>1ª parcela = metade do 13º, sem desconto. 2ª parcela = o 13º inteiro, menos o INSS, menos a 1ª.</li>
             <li>Dias afastado pelo INSS e meses como intermitente não contam (o intermitente recebe o 13º todo mês na folha).</li>
             <li>
-              A média de hora extra e adicional noturno do ano já entra (na 2ª parcela): contracheque do mês ou, sem ele, as horas do ponto no salário de hoje. Ainda não entram: gorjeta e imposto de renda.
+              A média de hora extra e adicional noturno do ano já entra (na 2ª parcela): contracheque do mês ou, sem ele, as horas do ponto no salário de hoje. Gorjeta não entra (é paga à parte). Ainda não entra: imposto de renda.
             </li>
             <li>
               <span className="font-semibold text-slate-900">Quem saiu não tem 13º aqui:</span> a rescisão da contadora já vem

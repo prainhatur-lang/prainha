@@ -121,8 +121,10 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   `lib/rh/medias-variaveis-dados.ts` (`variaveisDosMeses`/`variaveisDosMesesEmLote`,
   sempre em lote pra lista de pessoas); o TRCT recebe em `variaveis` e mostra em
   `medias`; no 13º a média cai na 2ª parcela (a 1ª segue metade do salário). Conta
-  nova de 13º, férias ou rescisão usa essa lib, nunca só o salário-base. Ainda fora
-  (decisão do dono): gorjeta, noturno do intermitente e IR do 13º.
+  nova de 13º, férias ou rescisão usa essa lib, nunca só o salário-base. NÃO entram
+  (dono 02/12/2026): **gorjeta** (paga à parte, fora do 13º e das férias) e o **saldo
+  do banco de horas pago na saída** (56.1 e o reflexo dele: é acerto de uma vez, não
+  hora extra habitual). Ainda em aberto: noturno do intermitente e IR do 13º.
 - **Banco de horas: limite de 6 meses, alerta aos 4:** hora de banco não pode passar
   de **6 meses** sem ser compensada; com **4 meses** já entra em alerta (dono
   19/11/2026). Saldo positivo em alerta tem que virar folga antes de vencer; passou

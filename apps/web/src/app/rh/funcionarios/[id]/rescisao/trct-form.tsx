@@ -328,6 +328,10 @@ export function TrctForm(props: {
   // Médias de hora extra e noturno (dono 02/12/2026: "as verbas rescisórias têm
   // que calcular todas, como manda a lei"). Mês da saída = o noturno e a hora
   // extra lançados aqui na tela; meses anteriores = contracheque ou ponto.
+  // O saldo do banco de horas pago na saída (56.1 e o reflexo dele) NÃO entra na
+  // média (dono 02/12/2026): quem é banco de horas não tem hora extra habitual,
+  // o que sai no termo é o acerto do saldo, de uma vez só. Gorjeta também não
+  // (paga à parte). Entram o noturno e a hora extra lançada à mão.
   const variavelMesSaida =
     Math.round(
       (extras.reduce(
@@ -337,9 +341,7 @@ export function TrctForm(props: {
             ? num(e.valor) || 0
             : 0),
         0,
-      ) +
-        valor561Banco +
-        reflexoDsr561) *
+      )) *
         100,
     ) / 100;
   const variaveis = useMemo(() => {
@@ -743,7 +745,7 @@ export function TrctForm(props: {
             <p className="mt-1 text-xs text-sky-900">
               A lei manda: o que a pessoa recebeu de hora extra e noturno entra, pela média dos meses, no 13º, nas férias e
               no aviso indenizado. Mês com contracheque usa o valor pago; mês sem contracheque usa as horas do ponto no
-              salário de hoje.
+              salário de hoje. O saldo do banco de horas pago na saída e a gorjeta não entram na média.
             </p>
             {mediasLigadas && (
               <>
@@ -761,7 +763,7 @@ export function TrctForm(props: {
                     {variavelMesSaida > 0 && afastamento && (
                       <tr className="border-t border-sky-200">
                         <td className="py-0.5 pr-2 font-mono">{afastamento.slice(5, 7)}/{afastamento.slice(0, 4)}</td>
-                        <td className="py-0.5 pr-2">mês da saída — noturno e hora extra lançados neste termo</td>
+                        <td className="py-0.5 pr-2">mês da saída — noturno lançado neste termo</td>
                         <td className="py-0.5 text-right font-mono">{variavelMesSaida.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
                       </tr>
                     )}
@@ -951,7 +953,7 @@ export function TrctForm(props: {
             {envio.fase === 'enviando' ? 'Enviando…' : '✍️ Enviar pra assinar (WhatsApp)'}
           </button>
           <span className="text-xs text-slate-500">
-            Confira com o contador antes de pagar. As médias de hora extra e noturno já entram sozinhas (CLT mensal); comissão e gorjeta não: lance em “outros proventos”.
+            Confira com o contador antes de pagar. As médias de hora extra e noturno já entram sozinhas (CLT mensal). Gorjeta não entra (é paga à parte).
           </span>
         </div>
         {envio.fase === 'ok' && (
