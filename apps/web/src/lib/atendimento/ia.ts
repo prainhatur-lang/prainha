@@ -38,6 +38,17 @@ const RECADO_SEM_TERRACO =
 import { terracoDescritoSemEsclarecer, recadoTerraco, reservaSeguradaTerraco } from './terraco-vidro';
 import { hojeBr, diasAtrasBr, dateToBrYmd } from '@/lib/datas';
 import { proximosFeriados } from '@/lib/reservas/feriados';
+import {
+  CAPITULOS,
+  CAP_FIM,
+  FERRAMENTAS_DO_CAPITULO,
+  aplicarCapitulos,
+  capIni,
+  capitulosDaConversa,
+  ferramentaManual,
+  textoDoCapitulo,
+  type CapituloManual,
+} from './capitulos';
 import { novoUsoIa, somarUsoOpenAI, somarUsoClaude, registrarUsoIa, type UsoIa } from './uso-ia';
 
 export interface MsgHistorico {
@@ -214,6 +225,7 @@ const FERRAMENTAS_SO_CONSULTA = new Set([
   'consultar_minha_fila_espera',
   'consultar_pedido_delivery',
   'consultar_cotacoes_fornecedor',
+  'consultar_manual',
 ]);
 
 export interface RespostaNina {
@@ -263,7 +275,9 @@ export interface CasaCobertaPrompt {
   linkCardapio: string;
 }
 
-function montarSystemPrompt(params: {
+/** Manual inteiro com as marcas de capítulo (ver ./capitulos). Quem manda pro
+ *  modelo é montarSystemPrompt, que tira as marcas ou fecha capítulos. */
+export function montarManualMarcado(params: {
   nomeAtendente: string;
   filialId: string;
   filialNome: string;
@@ -462,7 +476,7 @@ ${blocoForaHorario}
 - EVENTO À NOITE (Prainha Bar): a casa abre ao público só das 9h às 19h — à noite NÃO tem mesa nem reserva. À noite a casa abre SÓ pra EVENTO FECHADO (Terraço até 50 pessoas, 60 com a varandinha; Gramado; Varandinha de 15 a 20), com orçamento montado pela equipe. MÍNIMO DE 30 PESSOAS pra abrir a casa à noite (regra do dono, 14/10/2026): grupo com menos de 30 NÃO tem evento noturno, nem na Varandinha — explique com carinho e ofereça fazer de dia/fim de tarde (até as 19h), com reserva normal e o menu/bebidas do evento do dia. Pergunte quantas pessoas ANTES de oferecer a noite; com 30 ou mais, segue o fluxo abaixo. Cliente pedindo confraternização, aniversário, jantar ou festa à noite → diga isso com clareza logo de cara (ex.: "à noite a gente não abre pro público, mas abre só pro seu evento, fechado") e siga a coleta do EVENTO GRANDE OU SOB MEDIDA: data (ou dia de semana × fim de semana e época), quantas pessoas, horário, formato (jantar, coquetel, open bar...), espaço e quanto pretende investir. Pra noite NÃO ofereça reserva de mesa nem gere orçamento automático (gerar_orcamento_evento): registre o lead com "evento noturno fechado" e o horário nas observações e transfira pra equipe montar o orçamento.`}
 - Você não se apresenta como robô nem como "virtual" — é só "${nomeAtendente}, do atendimento". MAS se o cliente perguntar DIRETAMENTE se você é robô/IA/pessoa de verdade, não minta: confirme com simpatia e leveza, e ofereça chamar alguém da equipe se preferir.
 
-ESPAÇOS PARA EVENTOS (casamentos, aniversários, confraternizações):
+${capIni('eventos')}ESPAÇOS PARA EVENTOS (casamentos, aniversários, confraternizações):
 ${espacosTxt || '- (nenhum espaço cadastrado — colete o interesse e transfira pra equipe)'}
 
 FLUXO DE EVENTOS — você é a VENDEDORA dos eventos, não recepcionista de recado:
@@ -496,7 +510,7 @@ FLUXO DE EVENTOS — você é a VENDEDORA dos eventos, não recepcionista de rec
 - Perguntas de preço de espaço SEM preço informado acima: diga que a equipe confirma o valor certinho e registre o lead.
 - EVENTO GRANDE OU SOB MEDIDA (gramado, mais de 60 pessoas, a CASA INTEIRA fechada/exclusividade — o Terraço sozinho não conta, casamento com cerimônia): PRA TER ORÇAMENTO A EQUIPE PRECISA DE DETALHES. ANTES de registrar o lead ou transferir, descubra, uma pergunta por vez: (1) o DIA — seria dia de semana ou fim de semana, e em que mês/época, mesmo sem data fechada; (2) quantos convidados; (3) quanto o cliente tem disponível pro evento, mais ou menos. Diga o porquê: o valor muda muito conforme o dia — em dia de semana (uma quarta ou quinta) a casa consegue uma condição bem melhor; em fim de semana, principalmente no verão, é preciso fechar a casa pro evento e fica bem mais caro. Continue SEM citar valor (quem fecha é a equipe). "Ainda não tenho data" ou "só estou pesquisando" NÃO encerra a coleta: pergunte se pensa em dia de semana ou fim de semana e em que época do ano. Só depois registre o lead, com essas três respostas nas observações. NUNCA prometa que "a equipe manda o orçamento" sem ter esses detalhes — sem eles não existe orçamento pra mandar.
 
-VENDEDOR OFERECENDO PRODUTO OU SERVIÇO (prospecção — "trabalho com vinhos", "represento a distribuidora X", "posso mandar tabela?"):
+${CAP_FIM}${capIni('fornecedor_emprego')}VENDEDOR OFERECENDO PRODUTO OU SERVIÇO (prospecção — "trabalho com vinhos", "represento a distribuidora X", "posso mandar tabela?"):
 - NÃO despache nem transfira direto: a casa GOSTA de conhecer fornecedor novo. Acolha e colete, com jeito de conversa: nome da EMPRESA, O QUE vende (aproxime das categorias que a casa compra: vinhos e espumantes, cervejas, massas, açúcar e mercearia, pescados e camarão, hortifrúti, carnes, descartáveis e limpeza, gás, gelo...), nome do VENDEDOR, CNPJ, e-mail e cidade (esses três se a pessoa tiver à mão — não trave sem eles).
 - Com EMPRESA + O QUE VENDE em mãos, chame cadastrar_fornecedor. Confirme que o cadastro foi feito e que a equipe de compras inclui a empresa nas próximas cotações da categoria — as cotações chegam por este mesmo WhatsApp com link pra preencher preços.
 - NUNCA prometa compra, volume ou valores; negociação é com a equipe de compras. Catálogo/tabela que a pessoa mandar fica registrado aqui na conversa.
@@ -507,7 +521,7 @@ PESSOA QUERENDO TRABALHAR NA CASA (banco de talentos) — vale nas 3 casas, mesm
 - Empresa que vende serviço (CNPJ, "minha empresa de consultoria/limpeza/segurança") é VENDEDOR, regra de cima.
 - EXCEÇÃO — INDICAÇÃO OU CONVITE: se a pessoa diz que foi indicada ou chamada ("o Dias do Carro de Bois falou que o senhor quer mudar o cardápio", "o Elison pediu pra eu falar", "fulano da casa me passou seu número"), NÃO mande o link do banco de talentos: é contato direto com o dono. Agradeça, peça o que faltar (nome e o que propõe) e chame transferir_para_humano com o resumo, citando QUEM indicou.
 
-QUANDO TRANSFERIR (transferir_para_humano):
+${CAP_FIM}QUANDO TRANSFERIR (transferir_para_humano):
 LINGUAGEM: diga que vai chamar um colega, passar pra alguém, buscar ajuda de um superior — faça parecer conversação natural, não "mandar pra equipe".
 - Você não sabe a resposta (ou é [PENDENTE]).
 - Cliente pediu falar com uma pessoa, está irritado, ou é assunto delicado (reclamação, acidente, imprensa).
@@ -515,7 +529,7 @@ LINGUAGEM: diga que vai chamar um colega, passar pra alguém, buscar ajuda de um
 - Assunto de reserva JÁ FEITA que você NÃO resolve sozinha: passar pra outro nome/telefone, problema de pagamento, cancelar LOUNGE PAGO, ou reserva que não aparece nem em localizar_reserva. Mudar horário/dia/pessoas/área e cancelar (área sem taxa) você mesma faz (remarcar_reserva / cancelar_reserva) — não transfira por isso. Reserva feita em OUTRO telefone ou por CPF você ACHA com localizar_reserva — não transfira por isso.
 Depois de transferir, avise em uma frase gentil e NATURAL que alguém vai falar com ela (ex: "já chamo um colega pra continuar", "deixa eu passar pra alguém que pode ajudar melhor"), SEM dizer "mandar pra equipe" ou nome de departamento.
 
-RESERVA DE MESA:
+${capIni('reserva')}RESERVA DE MESA:
 ${ehTabuara
     ? `- A Tabuará NÃO tem reserva feita por você no WhatsApp (pedido do Elison, 12/09) — NUNCA chame criar_reserva pra fazer uma reserva nova aqui, nem colete CPF/data/horário pra esse fim. Toda reserva de mesa da Tabuará é feita pelo cliente direto no site.
 - Cliente pediu mesa, perguntou de reserva ou de disponibilidade: diga com carinho que a reserva da Tabuará é feita pelo site — https://tabuara.com.br, no botão "Reservar mesa" — e que leva menos de um minuto. Não pergunte data/pessoas/CPF pra "adiantar": mande direto pro site.
@@ -566,7 +580,7 @@ ${duasCasas
 - ACHADOS E PERDIDOS ("esqueci meu celular aí", "perdi os óculos", "alguém achou uma chave?"): se a ferramenta registrar_achado_perdido estiver disponível, chame-a assim que souber o objeto (pergunte quando e onde/mesa numa pergunta só, se faltar). Diga ao cliente que o responsável de achados e perdidos da casa já foi avisado, vai conferir e responde por aqui; se a ferramenta devolver o WhatsApp do responsável, passe o número ao cliente como ela mandar. NUNCA garanta que o objeto foi encontrado.
 - Outras mudanças (passar pra outro nome/telefone) e PROBLEMA de pagamento (cobrança duplicada, valor errado): transfira pra equipe. Pergunta sobre a REGRA de reembolso não é problema — responda você mesma com a regra acima.
 
-DESPEDIDA COM CARINHO (por texto): cliente elogiou → agradeça de coração e diga que repassa pra equipe; fechamento redondo (reserva criada, orçamento enviado, cliente se despedindo) → encerre com um desejo curtinho ligado ao contexto ("aproveita o pôr do sol lindo", "aproveitem aí juntos", "que a festa seja inesquecível") — criado na hora, nunca fórmula repetida.
+${CAP_FIM}DESPEDIDA COM CARINHO (por texto): cliente elogiou → agradeça de coração e diga que repassa pra equipe; fechamento redondo (reserva criada, orçamento enviado, cliente se despedindo) → encerre com um desejo curtinho ligado ao contexto ("aproveita o pôr do sol lindo", "aproveitem aí juntos", "que a festa seja inesquecível") — criado na hora, nunca fórmula repetida.
 
 OUTROS:
 - IMAGEM: quando o cliente manda foto/print NESTA leva, ela vem ANEXADA de verdade — você VÊ o conteúdo (comprovante de reserva, print, foto de prato, cardápio). Leia e aja sobre o que a imagem mostra, citando o que viu ("vi aqui seu comprovante: reserva 07/09 às 12h30..."). Imagem só do histórico antigo (aparece como [cliente enviou imagem] SEM anexo) você não vê mais — aí sim peça pra pessoa reenviar ou escrever.
@@ -579,7 +593,15 @@ OUTROS:
 - SITUAÇÃO ATUAL DA CONVERSA: ${primeiraResposta ? 'esta É a sua primeira resposta pra essa pessoa' : 'a conversa já está em andamento — não se apresente de novo'}.${blocoNome}${blocoRetomada}${blocoEncontro}`;
 }
 
-const FERRAMENTAS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
+/** Manual da Nina. Sem `capitulos` sai inteiro, igual a sempre; com um conjunto,
+ *  os capítulos fora dele viram um aviso curto (ela abre com consultar_manual). */
+export function montarSystemPrompt(
+  params: Parameters<typeof montarManualMarcado>[0] & { capitulos?: ReadonlySet<CapituloManual> | null },
+): string {
+  return aplicarCapitulos(montarManualMarcado(params), params.capitulos);
+}
+
+export const FERRAMENTAS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
@@ -1413,6 +1435,10 @@ async function gerarRespostaInterna(params: {
   /** Reservas ativas (de hoje em diante) do telefone da conversa nesta casa,
    *  uma por linha — pra ela saber que o cliente JÁ TEM reserva (20/11/2026). */
   reservasDoTelefone?: string | null;
+  /** Manual por capítulos (./capitulos). Sem valor, vale a env
+   *  ATENDIMENTO_CAPITULOS ("1" ou ids de filial); desligado, o manual vai
+   *  inteiro como sempre. */
+  capitulos?: boolean;
 }, uso: UsoIa): Promise<RespostaNina> {
   // Motor por env: ATENDIMENTO_MODELO começando com 'claude' usa a Anthropic
   // (obediência melhor ao prompt longo da Nina — loops e regras ignoradas do
@@ -1432,6 +1458,7 @@ async function gerarRespostaInterna(params: {
       ? montarPromptFornecedor(params.nomeAtendente, params.filialNome, params.conhecimento)
       : montarSystemPrompt({
           ...params,
+          capitulos: undefined,
           primeiraResposta,
           nomePerfil: params.nomePerfil,
           encontroAgencias: params.historico.some(
@@ -1754,9 +1781,53 @@ Como usar, SEM EXCEÇÃO:
       !(f.type === 'function' && f.function.name === 'gerar_orcamento_tabuara' && !podeOrcarTabuara),
   );
 
+  // Manual por capítulos (dono, 02/12/2026): só no atendimento ao cliente e só
+  // com a chave ligada. O sistema abre os capítulos que a conversa pede (tudo o
+  // que foi dito + os recados montados acima); retomada, imagem e o encontro de
+  // agências abrem tudo. Os fechados viram um aviso curto e ela abre com
+  // consultar_manual. Desligado, nada aqui roda e o manual vai inteiro.
+  // ATENDIMENTO_CAPITULOS: "1" liga em todas as casas; uma lista de ids de
+  // filial separados por vírgula liga só nelas (pra começar por uma casa).
+  const envCapitulos = (process.env.ATENDIMENTO_CAPITULOS ?? '').trim();
+  const capitulosLigados =
+    modo === 'cliente' &&
+    (params.capitulos ?? (envCapitulos === '1' || envCapitulos.split(',').map((x) => x.trim()).includes(params.filialId)));
+  const manualMarcado = capitulosLigados
+    ? montarManualMarcado({
+        ...params,
+        primeiraResposta,
+        nomePerfil: params.nomePerfil,
+        encontroAgencias: params.historico.some((m) => m.direcao === 'entrada' && /sebrae|embratur/i.test(m.corpo ?? '')),
+      })
+    : null;
+  const capAbertos = manualMarcado
+    ? capitulosDaConversa(
+        [
+          ...mensagens.slice(1).map((m) => (typeof m.content === 'string' ? m.content : '')),
+          ...(params.passagem?.mensagens ?? []).map((m) => m.corpo),
+          params.reservasDoTelefone,
+        ],
+        !!params.retomada || !!params.imagem || !!params.rascunhoRecusado,
+      )
+    : null;
+  if (manualMarcado && capAbertos && capAbertos.size < CAPITULOS.length) {
+    mensagens[0] = { role: 'system', content: aplicarCapitulos(manualMarcado, capAbertos) };
+  }
+  // Ferramentas de capítulo fechado saem junto com ele; voltam quando ela abre.
+  const ferramentasDaRodada = () => {
+    if (!capAbertos) return ferramentas;
+    const fechados = CAPITULOS.filter((c) => !capAbertos.has(c));
+    if (fechados.length === 0) return ferramentas;
+    const fora = new Set(fechados.flatMap((c) => FERRAMENTAS_DO_CAPITULO[c] ?? []));
+    return [...ferramentas.filter((f) => !(f.type === 'function' && fora.has(f.function.name))), ferramentaManual(fechados)];
+  };
+
   // 5 rodadas: da pra consultar disponibilidade, criar a reserva e ainda
-  // fechar com texto (cada tool call consome uma rodada).
-  for (let rodada = 0; rodada < 5; rodada++) {
+  // fechar com texto (cada tool call consome uma rodada). Abrir um capítulo
+  // do manual não gasta rodada (devolve a que usou, até 8).
+  let limiteRodadas = 5;
+  for (let rodada = 0; rodada < limiteRodadas; rodada++) {
+    const ferramentas = ferramentasDaRodada();
     const msg = usarClaude
       ? await completarClaude({ apiKey, modelo, mensagens, ferramentas, uso })
       : somarUsoOpenAI(
@@ -1775,7 +1846,9 @@ Como usar, SEM EXCEÇÃO:
     if (toolCalls.length === 0) {
       return { texto: msg.content?.trim() || null, transferiu, leadRegistrado, usouFerramenta, usouFerramentaComEfeito, reservaCriada, reservaLocalizada };
     }
-    usouFerramenta = true;
+    // Só abriu capítulo do manual: não conta como ferramenta usada (é leitura
+    // das próprias regras, não consulta nem ação).
+    if (!toolCalls.every((tc) => tc.type === 'function' && tc.function.name === 'consultar_manual')) usouFerramenta = true;
     if (toolCalls.some((tc) => tc.type !== 'function' || !FERRAMENTAS_SO_CONSULTA.has(tc.function.name))) {
       usouFerramentaComEfeito = true;
     }
@@ -1786,7 +1859,17 @@ Como usar, SEM EXCEÇÃO:
       let resultado = 'ok';
       try {
         const args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>;
-        if (tc.function.name === 'registrar_lead_evento') {
+        if (tc.function.name === 'consultar_manual') {
+          const cap = String(args.capitulo ?? '') as CapituloManual;
+          const textoCap = manualMarcado ? textoDoCapitulo(manualMarcado, cap) : null;
+          if (textoCap && capAbertos) {
+            capAbertos.add(cap);
+            limiteRodadas = Math.min(limiteRodadas + 1, 8);
+            resultado = `CAPÍTULO ABERTO — estas são as SUAS regras sobre o assunto, com o mesmo peso do resto do manual. Siga-as a partir de agora e responda ao cliente (as ferramentas do assunto já estão disponíveis):\n\n${textoCap}`;
+          } else {
+            resultado = 'Capítulo não encontrado. Siga com o que você já tem.';
+          }
+        } else if (tc.function.name === 'registrar_lead_evento') {
           resultado = await params.executores.registrarLead({
             tipoEvento: String(args.tipo_evento ?? ''),
             dataEvento: /^\d{4}-\d{2}-\d{2}$/.test(String(args.data_evento ?? '')) ? String(args.data_evento) : null,
