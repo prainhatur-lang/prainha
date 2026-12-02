@@ -59,8 +59,12 @@ Fontes que a lib junta: `funcionario` (admissão, desligamento), `funcionario_re
 - **Diarista**: fora da folha; sem 13º pela folha.
 - **Afastado pelo INSS**: sem salário e sem avo nos dias com o INSS.
 - **Quem saiu**: 13º e férias vão dentro da rescisão (TRCT). Nunca pagar separado.
+- **Rescisão de intermitente**: não é contrato de experiência e não tem prazo —
+  art. 479/480 NÃO se aplicam (nada de "metade dos dias que faltavam"). Convocação
+  aceita e descumprida sem justo motivo = multa de 50% daquela convocação
+  (art. 452-A §4º).
 - Demais normas (salário-família com teto, hora noturna de 52min30, banco de horas
-  6 meses): seção "Normas trabalhistas" do `CLAUDE.md`.
+  6 meses, art. 480 só com prazo): seção "Normas trabalhistas" do `CLAUDE.md`.
 
 ## Passo 4 — mostrar a validação junto com o resultado
 

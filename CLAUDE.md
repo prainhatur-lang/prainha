@@ -112,6 +112,17 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   `BANCO_HORAS_PRAZO_MESES` e `BANCO_HORAS_ALERTA_MESES` em `lib/rh/banco-horas.ts`
   (`idadeDoBanco`); a tela /rh/banco-horas e o relatório diário avisam. Tela ou
   cálculo novo de banco de horas usa essas constantes.
+- **Art. 480 só vale pra contrato com prazo; intermitente tem multa própria:** a
+  indenização do art. 480 (empregado que sai antes do prazo paga metade dos dias que
+  faltavam) e a do art. 479 (lado da empresa) exigem "termo estipulado" — só contrato
+  por prazo determinado, como o de experiência. O **intermitente** (CLT art. 443 §3º)
+  não tem data de término: NUNCA descontar art. 480 nem tratar como experiência, mesmo
+  saindo com menos de 90 dias (dono 02/12/2026; caso Carlos Viana Neto, garçom, 28/10
+  a 24/11/2026, pedido de demissão sem desconto). O que cabe ao intermitente que
+  aceitou a convocação e faltou sem justo motivo é a **multa de 50% da remuneração
+  daquela convocação**, em até 30 dias, permitida a compensação (art. 452-A §4º) —
+  vale pros dois lados. No TRCT (`lib/rh/trct.ts`, `intermitente`) o sistema não
+  sugere experiência nem lança 479/480 pra `intermitente_hora`.
 - **Antes de qualquer conta, ler o histórico de vínculo:** intermitente é uma conta,
   CLT mensal é outra, e o cadastro só guarda o regime de HOJE (dono 30/11/2026: "sempre
   que for fazer essa conta, observe as mudanças que houveram"). 13º, folha, férias,

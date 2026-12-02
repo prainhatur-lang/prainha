@@ -11,6 +11,9 @@
 // - Contrato de experiência: no prazo, sem aviso; antes do prazo pelo
 //   empregador paga metade dos dias que faltam (art. 479); pelo empregado,
 //   pode descontar até essa metade (art. 480).
+// - Intermitente (art. 443 §3º) não tem "termo estipulado": arts. 479 e 480
+//   NÃO valem. Convocação aceita e descumprida sem justo motivo = multa de
+//   50% da remuneração daquela convocação (art. 452-A §4º), em até 30 dias.
 // - 13º proporcional: 1/12 por mês do ano com 15 dias ou mais.
 // - Férias proporcionais: 1/12 por mês do período aquisitivo com 15 dias ou
 //   mais, mais 1/3. Justa causa perde 13º e férias proporcionais.
@@ -109,6 +112,8 @@ export interface TrctInput {
   fimExperiencia?: string | null;
   /** Experiência encerrada pelo empregado: descontar a indenização do art. 480. */
   descontarArt480?: boolean;
+  /** Contrato intermitente: sem prazo estipulado, arts. 479/480 não se aplicam. */
+  intermitente?: boolean;
   /** Períodos de férias vencidas não gozadas (0, 1 ou 2). */
   feriasVencidas?: number;
   /** 13º já adiantado no ano (1ª parcela). */
@@ -317,7 +322,9 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   }
 
   // Contrato de experiência antes do prazo.
-  if (tipo === 'experiencia_empregador' || tipo === 'experiencia_empregado') {
+  if ((tipo === 'experiencia_empregador' || tipo === 'experiencia_empregado') && input.intermitente) {
+    avisos.push('Intermitente não tem prazo estipulado: arts. 479 e 480 não se aplicam (nenhuma indenização lançada). Use pedido de demissão ou dispensa; convocação aceita e descumprida = multa de 50% (art. 452-A §4º).');
+  } else if (tipo === 'experiencia_empregador' || tipo === 'experiencia_empregado') {
     if (!input.fimExperiencia || input.fimExperiencia <= afastamento) {
       avisos.push('Informe o fim previsto do contrato de experiência (depois da saída).');
     } else {

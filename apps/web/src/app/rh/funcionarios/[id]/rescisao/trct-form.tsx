@@ -104,11 +104,19 @@ function diasEntre(a: string, b: string) {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 }
 
-function tipoSugerido(admissao: string, afastamento: string, motivo: string | null, temCarta = false): TipoRescisao {
+// Intermitente não tem prazo estipulado (CLT art. 443 §3º): não é contrato de
+// experiência e os arts. 479/480 não valem pra ele. Ver "Normas trabalhistas".
+function tipoSugerido(
+  admissao: string,
+  afastamento: string,
+  motivo: string | null,
+  temCarta = false,
+  intermitente = false,
+): TipoRescisao {
   const m = (motivo ?? '').toLowerCase();
   const dias = admissao && afastamento ? diasEntre(admissao, afastamento) + 1 : 999;
   const pedido = temCarta || m.includes('pedido') || m.includes('pediu');
-  if (dias <= 90) return pedido ? 'experiencia_empregado' : 'experiencia_empregador';
+  if (dias <= 90 && !intermitente) return pedido ? 'experiencia_empregado' : 'experiencia_empregador';
   if (m.includes('justa')) return 'justa_causa';
   if (m.includes('acordo')) return 'acordo';
   return pedido ? 'pedido_demissao' : 'sem_justa_causa';
@@ -188,14 +196,15 @@ export function TrctForm(props: {
   const [salario, setSalario] = useState(String(inicial.salario || '').replace('.', ','));
   const [admissao, setAdmissao] = useState(inicial.admissao);
   const [afastamento, setAfastamento] = useState(inicial.afastamento);
+  const intermitente = pessoa.regime === 'intermitente_hora';
   const [tipo, setTipo] = useState<TipoRescisao>(
-    tipoSugerido(inicial.admissao, inicial.afastamento, pessoa.motivo, !!inicial.cartaPedido),
+    tipoSugerido(inicial.admissao, inicial.afastamento, pessoa.motivo, !!inicial.cartaPedido, intermitente),
   );
   const [aviso, setAviso] = useState<AvisoPrevio>('indenizado');
   // Contrato de experiência de 45 dias (o padrão da E.B.): fim = admissão + 44.
   const [fimExp, setFimExp] = useState(inicial.admissao ? somarDiasYmd(inicial.admissao, 44) : '');
   // Com a carta de pedido na ficha já vem marcado (é como o contador faz); dá pra desmarcar.
-  const [art480, setArt480] = useState(!!inicial.cartaPedido);
+  const [art480, setArt480] = useState(!!inicial.cartaPedido && !intermitente);
   const [feriasVenc, setFeriasVenc] = useState('0');
   const [adiant13, setAdiant13] = useState('');
   const [dependentes, setDependentes] = useState('0');
@@ -320,6 +329,7 @@ export function TrctForm(props: {
       aviso,
       fimExperiencia: fimExp || null,
       descontarArt480: art480,
+      intermitente,
       feriasVencidas: Number(feriasVenc) || 0,
       adiantamento13: num(adiant13),
       dependentesIr: Number(dependentes) || 0,
@@ -330,7 +340,7 @@ export function TrctForm(props: {
       dsrPerdidos: Number(dsrPerdidos) || 0,
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
     });
-  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561]);
+  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -492,6 +502,14 @@ export function TrctForm(props: {
           </label>
         )}
 
+        {intermitente && tipoEhExperiencia(tipo) && (
+          <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            ⚠️ Contrato intermitente não tem prazo estipulado: não é experiência e os arts. 479 e 480 não se aplicam
+            (nada de indenização pela metade dos dias). Use &quot;Pedido de demissão&quot; ou &quot;Dispensa sem justa
+            causa&quot;. Se a pessoa aceitou a convocação e faltou sem justo motivo, o que cabe é a multa de 50% da
+            remuneração daquela convocação (art. 452-A, § 4º), lançada como desconto.
+          </p>
+        )}
         {tipoEhExperiencia(tipo) && (
           <div className="grid gap-4 sm:grid-cols-2">
             <label className={rotulo}>
