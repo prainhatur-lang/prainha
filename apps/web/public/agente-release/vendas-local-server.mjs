@@ -1070,6 +1070,10 @@ async function initSchema() {
   // dia que o gerente autorizou bater mais cedo, vindos do roster da nuvem.
   await addCol('ponto_funcionario', 'hora_entrada text');
   await addCol('ponto_funcionario', 'cedo_liberado_dia text');
+  // Ponto pela escala (02/12/2026): dia → 'folga'|'trabalha'|'troca' (ontem,
+  // hoje e amanhã), do roster da nuvem. Bate fora da escala → passa, mas fica
+  // pendente pro gerente liberar (a nuvem cria a pendência e avisa no WhatsApp).
+  await addCol('ponto_funcionario', 'escala_dias jsonb');
   // Troca de folga entre colegas feita no tablet (05/11/2026). Quem pede
   // trabalha em dia_trabalha no lugar do colega e folga em dia_devolve, que o
   // colega cobre. Só o colega confirma (pelo rosto, no tablet). sync_pendente
@@ -11931,6 +11935,45 @@ function pontoTravaCedo(pessoa, dia, agora) {
     return null;
   }
 }
+// ---- PONTO PELA ESCALA (02/12/2026) ----
+// Dono: "quando tiver escala, ele tem que cumprir a escala. Para ele chegar
+// antes ou depois, ele pode chegar, bate o ponto, mas o gerente tem que
+// receber uma informação para poder liberar ou não". A partir do dia que a
+// nuvem manda em ponto_escala_desde, a entrada antes da hora NÃO é mais
+// recusada: passa e o tablet mostra a tela vermelha (falta a liberação do
+// gerente). Quem decide e avisa o gerente é a nuvem, quando a batida sobe.
+// Nuvem antiga (sem escala_desde) = trava antiga, igual antes.
+async function pontoEscalaAtiva(dia) {
+  try {
+    const desde = String((await cfgGet('ponto_escala_desde', '')) || '');
+    return /^\d{4}-\d{2}-\d{2}$/.test(desde) && String(dia) >= desde;
+  } catch { return false; }
+}
+function pontoEscalaDoDia(pessoa, dia) {
+  let o = pessoa && pessoa.escala_dias;
+  if (typeof o === 'string') { try { o = JSON.parse(o); } catch { o = null; } }
+  return o && typeof o === 'object' ? (o[dia] || null) : null;
+}
+// Mesma conta da nuvem (lib/rh/ponto-escala avaliarEntrada): folga na escala;
+// ou a 1ª entrada mais de 10 min antes/depois da hora. Dia por troca não confere.
+function pontoForaEscala(pessoa, dia, agora) {
+  try {
+    const st = pontoEscalaDoDia(pessoa, dia);
+    if (st === 'folga') return { motivo: 'folga', hora_escala: null, minutos: null };
+    if (st === 'troca') return null;
+    const h = /^(\d{2}):(\d{2})$/.exec(String(pessoa.hora_entrada || ''));
+    if (!h) return null;
+    if (String(pessoa.cedo_liberado_dia || '') === dia) return null;
+    const noDiaOp = (hh, mm) => (hh < PONTO_VIRADA_HORA ? 1440 : 0) + hh * 60 + mm;
+    const diff = noDiaOp(agora.getHours(), agora.getMinutes()) - noDiaOp(Number(h[1]), Number(h[2]));
+    if (diff < -PONTO_TOLERANCIA_CEDO_MIN) return { motivo: 'cedo', hora_escala: pessoa.hora_entrada, minutos: -diff };
+    if (diff > PONTO_TOLERANCIA_CEDO_MIN) return { motivo: 'atraso', hora_escala: pessoa.hora_entrada, minutos: diff };
+    return null;
+  } catch (err) {
+    console.error('[ponto] fora da escala:', err.message);
+    return null;
+  }
+}
 // ---- TROCA DE FOLGA NO TABLET (05/11/2026) ----
 // Claudia (Prainha Mar) trocou a folga com Edjane e a trava barrou a entrada.
 // Agora, barrada a entrada, o tablet oferece "Troquei a folga com um colega":
@@ -12286,19 +12329,31 @@ async function apiPontoBaterFacial(body) {
     WHERE funcionario_id=${funcionarioId} AND dia_operacional=${dia} AND anulada_em IS NULL
     ORDER BY quando DESC LIMIT 1`)[0];
   const tipo = ultimaHoje && ultimaHoje.tipo === 'entrada' ? 'saida' : 'entrada';
+  let foraEscala = null;
   if (!ultimaHoje && !(await pontoTrocaLibera(funcionarioId, dia))) {
+    const escala = await pontoEscalaAtiva(dia);
+    // Folga na escala (02/12/2026): antes de bater, o tablet pergunta se é
+    // troca de turno com um colega (registra a troca e a entrada passa limpa).
+    if (escala && body.perguntar_folga && pontoEscalaDoDia(pessoa, dia) === 'folga') {
+      return { ok: false, pergunta_folga: true, nome: pessoa.nome };
+    }
     const trava = await pontoTravaSemana(pessoa, dia);
     if (trava) return trava;
-    const cedo = pontoTravaCedo(pessoa, dia, agora);
-    if (cedo) return cedo;
+    if (escala) {
+      foraEscala = pontoForaEscala(pessoa, dia, agora);
+    } else {
+      const cedo = pontoTravaCedo(pessoa, dia, agora);
+      if (cedo) return cedo;
+    }
   }
   const [nova] = await sql`INSERT INTO ponto_batida (funcionario_id, quando, dia_operacional, tipo, dispositivo, login_local)
     VALUES (${funcionarioId}, ${agora}, ${dia}, ${tipo}, 'reconhecimento_facial', ${pessoa.login_local}) RETURNING id`;
+  if (foraEscala) console.log(`[ponto] fora da escala (${foraEscala.motivo}): ${pessoa.nome} — pendente do gerente`);
 
   const batidasHoje = await sql`SELECT tipo, quando FROM ponto_batida
     WHERE funcionario_id=${funcionarioId} AND dia_operacional=${dia} AND anulada_em IS NULL ORDER BY quando`;
   const resumo = pontoResumoDia(batidasHoje, dia);
-  return { ok: true, nome: pessoa.nome, tipo, quando: agora, ...resumo, pergunta_intervalo: tipo === 'saida' && resumo.pergunta_intervalo, batida_id: Number(nova.id) };
+  return { ok: true, nome: pessoa.nome, tipo, quando: agora, ...resumo, pergunta_intervalo: tipo === 'saida' && resumo.pergunta_intervalo, batida_id: Number(nova.id), fora_escala: foraEscala };
 }
 // POST /api/ponto/anular {batida_id} — botão "Não sou eu" da tela de
 // confirmação do ponto facial (27/09/2026: a Mayara foi cadastrar o rosto e
@@ -12409,21 +12464,28 @@ async function apiPontoBater(body) {
       ? `${pessoa.nome} já está com entrada batida.`
       : `${pessoa.nome} já bateu saída — pra sair nesse turno, bate entrada de novo primeiro.` };
   }
+  let foraEscala = null;
   if (!ultima && tipo === 'entrada' && !(await pontoTrocaLibera(funcionarioId, dia))) {
     const trava = await pontoTravaSemana(pessoa, dia);
     if (trava) return trava;
-    const cedo = pontoTravaCedo(pessoa, dia, agora);
-    if (cedo) return cedo;
+    // Ponto pela escala (02/12/2026): fora da hora passa e fica pendente do gerente.
+    if (await pontoEscalaAtiva(dia)) {
+      foraEscala = pontoForaEscala(pessoa, dia, agora);
+    } else {
+      const cedo = pontoTravaCedo(pessoa, dia, agora);
+      if (cedo) return cedo;
+    }
   }
 
   const dispositivo = String(body.dispositivo || '').slice(0, 120) || null;
   await sql`INSERT INTO ponto_batida (funcionario_id, quando, dia_operacional, tipo, dispositivo, login_local)
     VALUES (${funcionarioId}, ${agora}, ${dia}, ${tipo}, ${dispositivo}, ${pessoa.login_local})`;
+  if (foraEscala) console.log(`[ponto] fora da escala (${foraEscala.motivo}): ${pessoa.nome} — pendente do gerente`);
 
   const batidasHoje = await sql`SELECT tipo, quando FROM ponto_batida
     WHERE funcionario_id=${funcionarioId} AND dia_operacional=${dia} AND anulada_em IS NULL ORDER BY quando`;
   const resumo = pontoResumoDia(batidasHoje, dia);
-  return { ok: true, nome: pessoa.nome, tipo, quando: agora, ...resumo, pergunta_intervalo: tipo === 'saida' && resumo.pergunta_intervalo, criado };
+  return { ok: true, nome: pessoa.nome, tipo, quando: agora, ...resumo, pergunta_intervalo: tipo === 'saida' && resumo.pergunta_intervalo, criado, fora_escala: foraEscala };
 }
 // GET /api/ponto/meu-dia?f=<funcionario_id> — a própria pessoa confere as batidas de hoje
 async function apiPontoMeuDia(funcionarioId) {
@@ -12548,6 +12610,25 @@ async function loopPontoRoster() {
         await sql`UPDATE ponto_funcionario SET hora_entrada=${hora}, cedo_liberado_dia=${lib}
           WHERE funcionario_id=${p.funcionario_id}`;
       } catch (err) { console.error('[ponto] trava antes da hora (gravação):', err.message); }
+    }
+    // Ponto pela escala (02/12/2026): dia de início da regra e a escala de
+    // ontem/hoje/amanhã de cada um. Nuvem antiga (sem os campos) não mexe.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(j.escala_desde || ''))) {
+      try {
+        if ((await cfgGet('ponto_escala_desde', '')) !== j.escala_desde) await cfgSet('ponto_escala_desde', j.escala_desde);
+      } catch (err) { console.error('[ponto] escala (início):', err.message); }
+    }
+    for (const p of j.pessoas) {
+      if (!('escala_dias' in p)) continue;
+      try {
+        const o = {};
+        if (p.escala_dias && typeof p.escala_dias === 'object') {
+          for (const [d, v] of Object.entries(p.escala_dias)) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(d) && ['folga', 'trabalha', 'troca'].includes(v)) o[d] = v;
+          }
+        }
+        await sql`UPDATE ponto_funcionario SET escala_dias=${sql.json(o)} WHERE funcionario_id=${p.funcionario_id}`;
+      } catch (err) { console.error('[ponto] escala (gravação):', err.message); }
     }
     const ids = j.pessoas.map((p) => p.funcionario_id);
     if (ids.length) await sql`UPDATE ponto_funcionario SET ativo=false WHERE NOT (funcionario_id = ANY(${ids})) AND ativo`;
@@ -18621,6 +18702,47 @@ function pfResFecha(){
 function pfResHora(q){
   try { return new Date(q).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}); } catch(x) { return ''; }
 }
+// ---- Ponto pela escala (02/12/2026) ----
+// Fora da escala o ponto É registrado, mas fica pendente: a tela fica vermelha,
+// grande, pra pessoa ir avisar o gerente (ele recebe no WhatsApp pra liberar).
+function pfForaEscalaTexto(fe){
+  var m=fe&&fe.minutos?Number(fe.minutos):0;
+  var dur=m>=60?Math.floor(m/60)+'h'+(m%60?String(m%60).padStart(2,'0'):''):m+' min';
+  if (!fe||fe.motivo==='folga') return 'Hoje é sua FOLGA na escala';
+  if (fe.motivo==='cedo') return 'Você chegou '+dur+' ANTES da escala ('+fe.hora_escala+')';
+  return 'Você chegou '+dur+' DEPOIS da escala ('+fe.hora_escala+')';
+}
+function pfForaEscalaMostra(r, pessoa){
+  var hora=pfResHora(r.quando);
+  var st=document.getElementById('pfStatus'); st.innerHTML='';
+  var cx=document.createElement('div'); cx.className='pfconfirm '+r.tipo;
+  cx.innerHTML='<div class="pfbig">➡️ ENTRADA</div><div class="pfhora">registrada às '+hora+' — PENDENTE</div>';
+  st.appendChild(cx);
+  document.getElementById('pfSub').textContent='⚠ '+pfForaEscalaTexto(r.fora_escala)+'. Avise o gerente.';
+  if (r.batida_id) {
+    var primeiro=String(pessoa.nome||'').split(' ')[0];
+    document.getElementById('pfExtra').innerHTML=
+      '<button class="pfbusca" id="pfNaoSou" style="cursor:pointer;font-weight:700;background:#7f1d1d;color:#fff;border-color:#b91c1c">✋ Não sou '+esc(primeiro)+' — desfazer</button>';
+    document.getElementById('pfNaoSou').onclick=function(){ pfNaoSouEu(r.batida_id); };
+  }
+  pfResMostra('erro','⚠','Atenção: ponto fora da escala',
+    'ENTRADA às '+hora+' · '+pfForaEscalaTexto(r.fora_escala),
+    pessoa.nome+': seu ponto foi batido, mas FALTA A LIBERAÇÃO DO GERENTE. Avise o gerente agora.', 12000);
+}
+function pfPerguntaFolga(pessoa){
+  pfTrocaEspera(45000);
+  var st=document.getElementById('pfStatus'); st.textContent='Olá, '+pessoa.nome;
+  document.getElementById('pfSub').textContent='';
+  var ex=document.getElementById('pfExtra');
+  ex.innerHTML='<div style="margin-top:12px;color:#fff;font-size:22px;font-weight:800;text-align:center;background:#7f1d1d;border-radius:14px;padding:14px">'+
+    '⚠ Hoje é sua FOLGA na escala.<br><span style="font-weight:600;font-size:18px">É troca de turno com um colega?</span></div>'+
+    '<button id="pfFolgaTroca" style="'+PF_BTN+'background:#2563eb;width:100%;margin-top:10px">🔁 Sim, troquei com um colega</button>'+
+    '<button id="pfFolgaBate" style="'+PF_BTN+'background:#b91c1c;width:100%;margin-top:8px">Não — bater assim mesmo (o gerente libera)</button>'+
+    '<button id="pfFolgaSai" style="'+PF_BTN+'background:#334155;width:100%;margin-top:8px">Cancelar</button>';
+  document.getElementById('pfFolgaTroca').onclick=function(){ pfTrocaIniciar(pessoa); };
+  document.getElementById('pfFolgaBate').onclick=function(){ ex.innerHTML=''; pfBater(pessoa, {semTroca:true, semFolga:true}); };
+  document.getElementById('pfFolgaSai').onclick=fecharPontoFacial;
+}
 async function pfBater(pessoa, opts){
   opts=opts||{};
   clearInterval(PF_LOOP); PF_LOOP=null;
@@ -18630,11 +18752,15 @@ async function pfBater(pessoa, opts){
   var r;
   try {
     r=await (await fetch('/api/ponto/bater-facial',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({funcionario_id:pessoa.funcionario_id, diag:dg, perguntar_troca:!opts.semTroca})})).json();
+      body:JSON.stringify({funcionario_id:pessoa.funcionario_id, diag:dg, perguntar_troca:!opts.semTroca, perguntar_folga:!opts.semFolga})})).json();
   } catch(e){ r={ok:false,erro:'sem conexão com o servidor da loja'}; }
   // Troca de folga esperando a resposta desta pessoa: pergunta antes de bater.
   if (r && r.troca_pendente && r.troca_pendente.length) { pfTrocaResponder(pessoa, r.troca_pendente); return r; }
-  if (r.ok) {
+  // Ponto pela escala (02/12/2026): hoje é folga dela na escala — antes de
+  // bater, pergunta se é troca de turno com um colega.
+  if (r && r.pergunta_folga) { pfPerguntaFolga(pessoa); return r; }
+  if (r.ok && r.fora_escala) { pfForaEscalaMostra(r, pessoa); }
+  else if (r.ok) {
     // A pessoa TEM que ver se foi entrada ou saída — grande, com cor e hora.
     var ent=(r.tipo==='entrada');
     var hora=new Date(r.quando).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
@@ -18680,7 +18806,7 @@ async function pfBater(pessoa, opts){
   }
   clearTimeout(PF_FECHA_T);
   // a tela cheia cobre os primeiros segundos: o fechamento conta depois dela
-  PF_FECHA_T=setTimeout(fecharPontoFacial, ((r.ok&&r.batida_id)||r.bloqueio?8000:4500)+(PF_RES_T?PF_RES_MS:0));
+  PF_FECHA_T=setTimeout(fecharPontoFacial, ((r.ok&&r.batida_id)||r.bloqueio?8000:4500)+(PF_RES_T?PF_RES_MS:0)+(r.ok&&r.fora_escala?9000:0));
   return r; // só a escolha entre gêmeos lê (pfGemeoEscolhe)
 }
 // ---- Troca de folga no tablet (05/11/2026) ----
@@ -25233,6 +25359,21 @@ function mostraConfirmacao(r){
     ? 'Entrada '+horaCurta(r.quando)
     : 'Sa' + String.fromCharCode(237) + 'da '+horaCurta(r.quando)+(r.total_min_hoje ? ' — '+Math.floor(r.total_min_hoje/60)+'h'+String(r.total_min_hoje%60).padStart(2,'0')+' hoje' : '');
   ov.innerHTML = '<div class="confirm">'+saudacao+esc(r.nome)+'.<b>'+linha2+'</b></div>';
+  // Ponto pela escala (02/12/2026): batido, mas pendente do gerente — aviso
+  // vermelho grande pra pessoa ir falar com ele.
+  if (r.fora_escala) {
+    var fe=r.fora_escala, m=Number(fe.minutos||0);
+    var dur=m>=60?Math.floor(m/60)+'h'+(m%60?String(m%60).padStart(2,'0'):''):m+' min';
+    var mot=fe.motivo==='folga'?'Hoje &eacute; sua FOLGA na escala'
+      :(fe.motivo==='cedo'?'Voc&ecirc; chegou '+dur+' ANTES da escala ('+esc(fe.hora_escala)+')'
+      :'Voc&ecirc; chegou '+dur+' DEPOIS da escala ('+esc(fe.hora_escala)+')');
+    ov.innerHTML += '<div style="margin-top:18px;background:#b91c1c;color:#fff;border-radius:16px;padding:18px;text-align:center;max-width:560px">'+
+      '<div style="font-size:30px;font-weight:900">&#9888; ATEN&Ccedil;&Atilde;O: PONTO FORA DA ESCALA</div>'+
+      '<div style="font-size:21px;font-weight:700;margin-top:8px">'+mot+'</div>'+
+      '<div style="font-size:19px;margin-top:8px">Ponto batido, mas FALTA A LIBERA&Ccedil;&Atilde;O DO GERENTE. Avise o gerente agora.</div></div>';
+    setTimeout(function(){ fecharPin(); carrega(); }, 10000);
+    return;
+  }
   // Intervalo obrigatório (03/11/2026): saída sem intervalo batido pergunta
   // se é intervalo ou fim do expediente.
   if (r.tipo==='saida' && r.pergunta_intervalo) { perguntaIntervalo(r); return; }
