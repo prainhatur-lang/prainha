@@ -6,7 +6,10 @@
 import { db, schema } from '@concilia/db';
 import { and, eq, ilike, isNull } from 'drizzle-orm';
 import type { RescisaoLida } from '@/lib/rh/rescisao';
-import { empregadorEbDoFuncionario, lancarRepasseEb, prepararRepasseEb } from '@/lib/rh/rescisao-empregador';
+import { inArray } from 'drizzle-orm';
+import { EB_CNPJ } from '@/lib/eb/faturas';
+import { fornecedorPagadorNaCasa } from '@/lib/impostos/guia';
+import { empregadorEbDoFuncionario, lancarRepasseEb, prepararRepasseEb, rateioDoTermo } from '@/lib/rh/rescisao-empregador';
 
 export interface DocRescisao {
   id: string;
@@ -59,6 +62,20 @@ export async function lancarContaRescisao(
   if (eb) {
     const prep = await prepararRepasseEb(doc.filialId);
     const [casa] = await db.select({ nome: schema.filial.nome }).from(schema.filial).where(eq(schema.filial.id, doc.filialId)).limit(1);
+    // Repartido entre casas (dados.rateioCasas do termo): prepara fora da
+    // transação o cadastro da E.B. em cada uma das outras casas.
+    const rateio = rateioDoTermo(doc.dados, doc.filialId, d.valor);
+    const outrasIds = (rateio ?? []).filter((x) => x.filialId !== doc.filialId).map((x) => x.filialId);
+    const nomes = outrasIds.length
+      ? await db.select({ id: schema.filial.id, nome: schema.filial.nome }).from(schema.filial).where(inArray(schema.filial.id, outrasIds))
+      : [];
+    const outrasCasas: Array<{ filialId: string; casaNome: string; valor: number; fornecedorEbNaCasa: string }> = [];
+    for (const x of rateio ?? []) {
+      if (x.filialId === doc.filialId) continue;
+      const nome = nomes.find((n) => n.id === x.filialId)?.nome;
+      if (!nome) throw new Error('Casa da divisão da rescisão não encontrada.');
+      outrasCasas.push({ filialId: x.filialId, casaNome: nome, valor: x.valor, fornecedorEbNaCasa: await fornecedorPagadorNaCasa(x.filialId, EB_CNPJ) });
+    }
     const r = await db.transaction((tx) =>
       lancarRepasseEb(
         tx,
@@ -74,6 +91,7 @@ export async function lancarContaRescisao(
           competencia,
           observacao: obs,
           usuarioId: d.usuarioId,
+          outrasCasas,
         },
         prep,
       ),

@@ -119,6 +119,45 @@ export interface LancarRepasseEb {
   usuarioId: string;
   /** Conta já lançada pra pessoa na casa (converter). Sem ela, cria a conta da casa. */
   contaCasaExistenteId?: string | null;
+  /**
+   * Repasse repartido entre casas (dono 02/12/2026: quem trabalhou numa casa e
+   * depois foi pra outra — cada casa repassa a sua parte pra E.B.). Só as OUTRAS
+   * casas: a parte da casa da lotação é `valor` menos a soma destas.
+   */
+  outrasCasas?: Array<{ filialId: string; casaNome: string; valor: number; fornecedorEbNaCasa: string }>;
+}
+
+/** Parte de cada casa no repasse da rescisão, gravada em funcionario_documento.dados.rateioCasas. */
+export interface RateioCasaRescisao {
+  filialId: string;
+  valor: number;
+}
+
+/**
+ * Lê `dados.rateioCasas` do termo e ajusta ao valor que vai ser lançado (se o
+ * líquido mudou, mantém a proporção; a diferença de centavo cai na casa da
+ * lotação). Devolve null quando não há divisão válida — aí segue 100% na casa
+ * da lotação, como sempre foi.
+ */
+export function rateioDoTermo(dados: unknown, casaFilialId: string, valor: number): RateioCasaRescisao[] | null {
+  const bruto = (dados as { rateioCasas?: unknown } | null)?.rateioCasas;
+  if (!Array.isArray(bruto)) return null;
+  const partes = new Map<string, number>();
+  for (const x of bruto as Array<{ filialId?: unknown; valor?: unknown }>) {
+    const v = Number(x?.valor);
+    if (typeof x?.filialId !== 'string' || !Number.isFinite(v) || v <= 0) return null;
+    partes.set(x.filialId, (partes.get(x.filialId) ?? 0) + v);
+  }
+  const total = [...partes.values()].reduce((a, b) => a + b, 0);
+  if (total <= 0 || valor <= 0) return null;
+  const outras = [...partes.entries()]
+    .filter(([id]) => id !== casaFilialId)
+    .map(([filialId, v]) => ({ filialId, valor: Math.round((v / total) * valor * 100) / 100 }))
+    .filter((x) => x.valor > 0);
+  if (!outras.length) return null;
+  const daCasa = Math.round((valor - outras.reduce((a, b) => a + b.valor, 0)) * 100) / 100;
+  if (daCasa < 0) return null;
+  return [{ filialId: casaFilialId, valor: daCasa }, ...outras];
 }
 
 /** Prepara fora da transação o que pode criar cadastro (filial e fornecedor E.B. na casa). */
@@ -142,6 +181,14 @@ export async function lancarRepasseEb(
   const fornFuncEb = await fornecedorFuncionarioNaEb(tx, prep.ebFilialId, p.funcionarioNome, p.cpf, p.fornecedorFuncionarioId);
   const valor = p.valor.toFixed(2);
   const valorBr = valor.replace('.', ',');
+  // Repartido entre casas: a casa da lotação repassa só a parte dela.
+  const outras = (p.outrasCasas ?? []).filter((o) => o.valor > 0 && o.filialId !== p.casaFilialId);
+  const somaOutras = outras.reduce((a, o) => a + o.valor, 0);
+  const valorCasa = outras.length ? (Math.round((p.valor - somaOutras) * 100) / 100).toFixed(2) : valor;
+  const br = (v: number | string) => Number(v).toFixed(2).replace('.', ',');
+  const textoRateio = outras.length
+    ? `\nRepasse repartido entre as casas: ${p.casaNome} R$ ${br(valorCasa)}${outras.map((o) => ` · ${o.casaNome} R$ ${br(o.valor)}`).join('')} (total R$ ${valorBr}).`
+    : '';
 
   const [contaEb] = await tx
     .insert(schema.contaPagar)
@@ -155,14 +202,16 @@ export async function lancarRepasseEb(
       dataVencimento: p.vencimento,
       valor,
       descricao: descEb,
-      observacao: `${p.observacao}\nEmpregado da E.B. lotado na ${p.casaNome}: a E.B. paga a pessoa com o repasse de R$ ${valorBr} da casa.`,
+      observacao: outras.length
+        ? `${p.observacao}\nEmpregado da E.B.: a E.B. paga a pessoa com o repasse das casas.${textoRateio}`
+        : `${p.observacao}\nEmpregado da E.B. lotado na ${p.casaNome}: a E.B. paga a pessoa com o repasse de R$ ${valorBr} da casa.`,
       competencia: p.competencia,
       origem: 'FOLHA',
       folhaSemanaId: null,
     })
     .returning({ id: schema.contaPagar.id });
 
-  const obsCasa = `${p.observacao}\nEmpregado da E.B.: Pix pra E.B. Serviços, que paga a rescisão de ${p.funcionarioNome}. Não pagar o funcionário direto.`;
+  const obsCasa = `${p.observacao}\nEmpregado da E.B.: Pix pra E.B. Serviços, que paga a rescisão de ${p.funcionarioNome}. Não pagar o funcionário direto.${textoRateio}`;
   let contaCasaId: string;
   if (p.contaCasaExistenteId) {
     await tx
@@ -186,7 +235,7 @@ export async function lancarRepasseEb(
         fornecedorId: prep.fornecedorEbNaCasa,
         categoriaId: catCasa,
         dataVencimento: p.vencimento,
-        valor,
+        valor: valorCasa,
         descricao: descCasa,
         observacao: obsCasa,
         competencia: p.competencia,
@@ -210,5 +259,39 @@ export async function lancarRepasseEb(
     )
     .returning({ id: t.id });
   if (!ligou.length) throw new Error('JA_LANCADA');
+
+  // Parte das outras casas: cada uma ganha o seu "Repasse E.B." e os ids ficam
+  // em dados.contasRepasseCasas (é por ali que entram no Pix a pagar).
+  if (outras.length && !p.contaCasaExistenteId) {
+    const ids: string[] = [];
+    for (const o of outras) {
+      const cat = await categoriaRescisao(tx, o.filialId);
+      const [c] = await tx
+        .insert(schema.contaPagar)
+        .values({
+          filialId: o.filialId,
+          criadoPor: p.usuarioId,
+          criadoEm: new Date(),
+          codigoExterno: null,
+          fornecedorId: o.fornecedorEbNaCasa,
+          categoriaId: cat,
+          dataVencimento: p.vencimento,
+          valor: o.valor.toFixed(2),
+          descricao: descCasa,
+          observacao: obsCasa,
+          competencia: p.competencia,
+          origem: 'FOLHA',
+          folhaSemanaId: null,
+        })
+        .returning({ id: schema.contaPagar.id });
+      ids.push(c!.id);
+    }
+    await tx
+      .update(t)
+      .set({
+        dados: sql`jsonb_set(coalesce(${t.dados}, '{}'::jsonb), '{contasRepasseCasas}', ${JSON.stringify(ids)}::jsonb)`,
+      })
+      .where(eq(t.id, p.documentoId));
+  }
   return { contaCasaId, contaEbId: contaEb!.id };
 }

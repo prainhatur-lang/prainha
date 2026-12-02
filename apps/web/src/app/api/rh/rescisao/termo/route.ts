@@ -12,7 +12,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db, schema } from '@concilia/db';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { createAdminClient } from '@/lib/supabase/server';
 import { exigirPermApi, negarSemPerm } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
@@ -87,6 +87,21 @@ export async function POST(req: Request) {
     lancarAoAssinar: true,
     vencimento: d.vencimento,
   };
+  // Rescisão repartida entre casas (02/12/2026): termo refeito herda a divisão do
+  // termo anterior da pessoa; no lançamento a proporção se ajusta ao líquido novo.
+  const [anterior] = await db
+    .select({ rateio: sql<unknown>`${schema.funcionarioDocumento.dados}->'rateioCasas'` })
+    .from(schema.funcionarioDocumento)
+    .where(
+      and(
+        eq(schema.funcionarioDocumento.funcionarioId, func.id),
+        eq(schema.funcionarioDocumento.tipo, 'trct'),
+        sql`jsonb_typeof(${schema.funcionarioDocumento.dados}->'rateioCasas') = 'array'`,
+      ),
+    )
+    .orderBy(desc(schema.funcionarioDocumento.criadoEm))
+    .limit(1);
+  const dadosTermo = Array.isArray(anterior?.rateio) ? { ...lida, rateioCasas: anterior.rateio, rateioHerdado: true } : lida;
   const primeiro = func.nome.trim().split(/\s+/)[0] ?? 'funcionario';
   const [criado] = await db
     .insert(schema.funcionarioDocumento)
@@ -99,7 +114,7 @@ export async function POST(req: Request) {
       arquivoPath: path,
       arquivoNome: `trct-${primeiro.toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '')}.html`,
       usuarioId: user.id,
-      dados: lida,
+      dados: dadosTermo,
     })
     .returning({ id: schema.funcionarioDocumento.id });
   return NextResponse.json({ ok: true, documentoId: criado!.id });

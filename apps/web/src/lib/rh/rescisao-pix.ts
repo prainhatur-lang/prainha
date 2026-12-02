@@ -37,6 +37,16 @@ export async function rescisoesDasContas(contaIds: string[]): Promise<Map<string
       JOIN funcionario f ON f.id = d.funcionario_id
      WHERE d.conta_pagar_empregador_id IN (${lista})
        AND d.cancelado_em IS NULL
+    UNION ALL
+    -- repasse das outras casas (rescisão repartida, 02/12/2026): favorecido é a E.B.
+    SELECT x.id, ''
+      FROM funcionario_documento d
+     CROSS JOIN LATERAL jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(d.dados->'contasRepasseCasas') = 'array' THEN d.dados->'contasRepasseCasas' ELSE '[]'::jsonb END
+          ) AS x(id)
+     WHERE d.cancelado_em IS NULL
+       AND jsonb_exists(d.dados, 'contasRepasseCasas')
+       AND x.id IN (${sql.join(contaIds.map((id) => sql`${id}`), sql`, `)})
   `)) as unknown as Array<{ conta_id: string; cpf: string }>;
   for (const r of rows) {
     out.set(r.conta_id, { contaId: r.conta_id, cpf: r.cpf.length === 11 ? r.cpf : null });
@@ -46,4 +56,4 @@ export async function rescisoesDasContas(contaIds: string[]): Promise<Map<string
 
 /** Condição SQL: a conta é de rescisão (ligada a um termo na ficha). */
 export const sqlEhRescisao = (contaIdCol: unknown) =>
-  sql`exists (select 1 from funcionario_documento rd where (rd.conta_pagar_id = ${contaIdCol} or rd.conta_pagar_empregador_id = ${contaIdCol}) and rd.cancelado_em is null)`;
+  sql`exists (select 1 from funcionario_documento rd where (rd.conta_pagar_id = ${contaIdCol} or rd.conta_pagar_empregador_id = ${contaIdCol} or (jsonb_typeof(rd.dados->'contasRepasseCasas') = 'array' and jsonb_exists(rd.dados->'contasRepasseCasas', (${contaIdCol})::text))) and rd.cancelado_em is null)`;
