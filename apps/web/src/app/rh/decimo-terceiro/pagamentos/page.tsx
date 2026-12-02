@@ -72,7 +72,7 @@ const ESTADO: Record<EstadoDecimo, { rotulo: string; cor: string }> = {
   pago: { rotulo: 'Pago', cor: VERDE },
   pix_aberto: { rotulo: 'Pix enviado, esperando o banco', cor: AZUL },
   arquivo_enviado: { rotulo: 'No arquivo enviado, esperando o débito', cor: AZUL },
-  arquivo_gerado: { rotulo: 'No arquivo gerado', cor: LARANJA },
+  arquivo_gerado: { rotulo: 'Parado: no arquivo gerado (Pix travado)', cor: LARANJA },
   responder: { rotulo: 'Parado: o arquivo foi enviado?', cor: VERMELHO },
   debito_saiu: { rotulo: 'Débito já saiu: validar', cor: LARANJA },
   em_maos: { rotulo: 'Em mãos, falta entregar', cor: AMARELO },
@@ -124,14 +124,27 @@ function AgoraEmpresa(props: { e: EmpresaDecimo; ano: number; parcela: 1 | 2; re
   } else if (de('debito_saiu').length > 0) {
     texto = 'Já tem no extrato um débito de folha com o total do arquivo. Conferir no quadro do arquivo, abaixo, antes de pagar alguém.';
   } else if (e.lote?.status === 'GERADO') {
-    texto = `Arquivo gerado em ${e.lote.quando}${e.lote.quem ? ` por ${e.lote.quem}` : ''}: ${e.lote.itens.length} pessoas, ${brl(e.lote.total)}. Você enviou ao Inter?`;
+    const descartar = { url, corpo: { ...corpo, acao: 'descartar', loteId: e.lote.id }, confirma: 'Confirma que este arquivo NÃO foi enviado ao Inter?\n\nAs pessoas ficam liberadas pro Pix. Apague o arquivo baixado.' };
+    const enviei = { rotulo: 'Enviei ao Inter', url, corpo: { ...corpo, acao: 'enviado', loteId: e.lote.id } };
+    // Quem paga por Pix (dono, 02/12/2026: "via Pix pelo Inter direto para o Inter"): o arquivo gerado só está
+    // travando o Pix. O caminho da frente é descartar e pagar pelo botão azul; "enviei" continua ao lado.
+    texto = props.podePix
+      ? `O Pix está travado: foi gerado um arquivo de folha em ${e.lote.quando}${e.lote.quem ? ` por ${e.lote.quem}` : ''} (${e.lote.itens.length} pessoas, ${brl(e.lote.total)}). Se o arquivo NÃO subiu no Inter, descarte aqui: o botão azul “Pagar todos por Pix” aparece em seguida.`
+      : `Arquivo gerado em ${e.lote.quando}${e.lote.quem ? ` por ${e.lote.quem}` : ''}: ${e.lote.itens.length} pessoas, ${brl(e.lote.total)}. Você enviou ao Inter?`;
     if (podeBaixar) {
       acao = (
         <AcoesDecimo
-          botoes={[
-            { rotulo: 'Enviei ao Inter', url, corpo: { ...corpo, acao: 'enviado', loteId: e.lote.id }, tom: 'forte' },
-            { rotulo: 'Não enviei, descartar', url, corpo: { ...corpo, acao: 'descartar', loteId: e.lote.id }, confirma: 'Confirma que este arquivo NÃO foi enviado ao Inter?\n\nAs pessoas ficam liberadas pro Pix. Apague o arquivo baixado.' },
-          ]}
+          botoes={
+            props.podePix
+              ? [
+                  { ...descartar, rotulo: 'Não enviei: descartar e liberar o Pix', tom: 'forte' },
+                  { ...enviei, tom: 'fraco', confirma: 'Confirma que o arquivo JÁ SUBIU no Inter?\n\nAs pessoas dele ficam esperando o débito e não recebem Pix.' },
+                ]
+              : [
+                  { ...enviei, tom: 'forte' },
+                  { ...descartar, rotulo: 'Não enviei, descartar' },
+                ]
+          }
         />
       );
     }
@@ -397,7 +410,7 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                             <td className="py-1.5 pr-3 text-right tabular-nums">{brl(p.valor)}</td>
                             <td className="py-1.5 pr-3 text-xs">
                               {p.caminho === 'arquivo' ? (
-                                <span>Arquivo de folha · conta Inter {p.contaInter}</span>
+                                <span>{podePix ? 'Pix na conta Inter' : 'Arquivo de folha · conta Inter'} {p.contaInter}</span>
                               ) : p.caminho === 'pix' ? (
                                 <span>Pix na chave cadastrada</span>
                               ) : (
@@ -445,7 +458,19 @@ export default async function DecimoPagamentosPage(props: { searchParams: Promis
                       </summary>
                       {e.lote?.status !== 'ENVIADO' && !e.semResposta && !e.debitosFolha.some((d) => d.pareceLote) && arquivoAberto.length > 0 && (
                         <>
-                          <FormArquivo>
+                          {podePix && !e.lote && (
+                            <p className="mt-2 rounded border border-orange-300 bg-white px-2 py-1.5 text-[11px] font-medium text-orange-900">
+                              Pra pagar por Pix NÃO precisa deste arquivo: é o botão azul “Pagar todos por Pix”, lá em cima. Gerar o
+                              arquivo trava o Pix de quem está nele. Só gere se for subir no site do Inter.
+                            </p>
+                          )}
+                          <FormArquivo
+                            confirma={
+                              podePix && !e.lote
+                                ? 'Este arquivo é só pra subir no site do Inter (Folha de pagamento).\n\nQuem entra nele deixa de receber Pix até você descartar. Pra pagar por Pix, cancele e use o botão azul “Pagar todos por Pix”.\n\nGerar o arquivo mesmo assim?'
+                                : undefined
+                            }
+                          >
                             <input type="hidden" name="ano" value={ano} />
                             <input type="hidden" name="parcela" value={parcela} />
                             <input type="hidden" name="empresa" value={e.empresaFolha} />

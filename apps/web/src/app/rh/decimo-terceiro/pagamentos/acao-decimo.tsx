@@ -54,14 +54,18 @@ export function AcoesDecimo({ botoes }: { botoes: BotaoDecimo[] }) {
 }
 
 /** Depois de gerar o arquivo (download não troca de página), relê a tela: as pessoas passam pra "no arquivo". */
-export function FormArquivo({ children }: { children: React.ReactNode }) {
+export function FormArquivo({ children, confirma }: { children: React.ReactNode; confirma?: string }) {
   const router = useRouter();
   return (
     <form
       action="/api/rh/decimo-terceiro-inter"
       method="get"
       className="mt-2 flex flex-wrap items-end gap-2"
-      onSubmit={() => {
+      onSubmit={(ev) => {
+        if (confirma && !window.confirm(confirma)) {
+          ev.preventDefault();
+          return;
+        }
         setTimeout(() => router.refresh(), 4000);
         setTimeout(() => router.refresh(), 10000);
       }}
