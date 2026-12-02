@@ -6614,6 +6614,73 @@ async function nsuJaLancado(nsu, valor, ignorarRetido = null) {
   } catch (e) { falha = falha || e.message; }
   return falha ? { indeterminado: true, erro: falha } : null;
 }
+/** ⚠️ ÚNICA exceção da trava do NSU: o RATEIO do "Receber TUDO" (02/12/2026).
+ *  No TUDO a maquininha passa o cartão UMA vez (um NSU) e manda um lançamento
+ *  por conta — a mesa e cada comanda dela. Quando duas contas têm o MESMO
+ *  valor, o segundo lançamento batia em nsuJaLancado (NSU + valor iguais), era
+ *  recusado como duplicata e a maquininha, que lê `ja_registrado` como "já
+ *  está lá", dizia "tudo pago": o cliente pagou as duas e uma ficava aberta
+ *  (teste: mesa 214 R$ 17,60 + comanda 371 R$ 17,60, NSU 432422).
+ *  Só passa quando TUDO isto é verdade — qualquer dúvida ou erro de consulta
+ *  devolve null e a recusa segue igual (a trava nunca abre por falha):
+ *   · veio da maquininha (quem chama confere origem 'lio-sdk'; a rota de fora
+ *     apaga `origem`, então não dá pra forjar);
+ *   · NENHUM registro desse NSU+valor está no MESMO número — em estado nenhum,
+ *     nem retido nem descartado: reenvio da mesma parte continua barrado;
+ *   · todos os registros vieram da maquininha (lançamento na mão com o mesmo
+ *     NSU é duplicata);
+ *   · todos estão na MESMA MESA do número de agora (a mesa e as comandas
+ *     ligadas a ela em mesa_comanda — ligação aberta ou fechada há < 12h);
+ *   · todos são de agora há pouco (12h).
+ *  Mesa sem relação nenhuma continua recusada. A conta que de fato recebe é
+ *  conferida de novo dentro de apiContaPagarSemTrava (opc.rateio), depois que
+ *  a regra da conta certa resolve o destino. */
+async function nsuEhRateioDaMesa(nsuTxt, valor, numero, ignorarRetido = null) {
+  try {
+    if (!nativo()) return null;
+    const alvo = Number(numero);
+    const chave = String(nsuTxt || '').replace(/\D/g, '').replace(/^0+/, '');
+    const v = +Number(valor).toFixed(2);
+    if (!(alvo > 0) || !chave || !(v > 0)) return null;
+    // a mesa do número de agora
+    let mesa = alvo;
+    if (alvo >= COMANDA_DE) {
+      const [l] = await sql`SELECT mesa FROM mesa_comanda WHERE comanda=${alvo}
+        AND (fechada_em IS NULL OR fechada_em > now() - interval '12 hours')`;
+      if (!l) return null; // comanda solta: não é rateio de mesa
+      mesa = Number(l.mesa);
+    }
+    if (!(mesa > 0)) return null;
+    const grupo = new Set([mesa]);
+    for (const c of await sql`SELECT comanda FROM mesa_comanda WHERE mesa=${mesa}
+      AND (fechada_em IS NULL OR fechada_em > now() - interval '12 hours')`) grupo.add(Number(c.comanda));
+    // todo registro vivo desse NSU+valor (as mesmas três fontes de nsuJaLancado)
+    const donos = [];
+    for (const r of await sql`SELECT c.numero, p.observacao, (p.quando > now() - interval '12 hours') AS recente
+        FROM pagamento_local p LEFT JOIN comanda c ON c.codigo=p.pedido
+        WHERE ltrim(regexp_replace(COALESCE(p.nsu,''),'\\D','','g'),'0')=${chave} AND p.valor=${v}
+          AND p.cancelado_em IS NULL AND p.quando > now() - interval '7 days'`) {
+      donos.push({ numero: Number(r.numero), lio: /^Prainha LIO/.test(String(r.observacao || '')), recente: r.recente === true });
+    }
+    for (const r of await sql`SELECT numero, origem, (criado_em > now() - interval '12 hours') AS recente
+        FROM venda_pagamento
+        WHERE ltrim(regexp_replace(COALESCE(nsu,''),'\\D','','g'),'0')=${chave} AND valor=${v}
+          AND ((status='ok' AND criado_em > now() - interval '7 days')
+            OR (status='iniciado' AND criado_em > now() - interval '10 minutes')
+            OR (status IN ('retido','descartado') AND criado_em > now() - interval '30 days'
+                AND id <> ${Number(ignorarRetido) || -1}))`) {
+      donos.push({ numero: Number(r.numero), lio: r.origem === 'lio-sdk', recente: r.recente === true });
+    }
+    if (!donos.length) return null;
+    for (const d of donos) {
+      if (!(d.numero > 0) || d.numero === alvo || !d.lio || !d.recente || !grupo.has(d.numero)) return null;
+    }
+    return { mesa, irmas: [...new Set(donos.map((d) => d.numero))] };
+  } catch (e) {
+    console.error('[pagar] conferência do rateio do TUDO falhou — segue recusado:', e.message);
+    return null;
+  }
+}
 // ⚠️⚠️ O DINHEIRO POUSA NA CONTA QUE ESTAVA ABERTA QUANDO ELE FOI COBRADO.
 // 07/09/2026, mesa 10: a fila de pendentes do app da maquininha guardava um
 // Pix de R$ 353,30 cobrado NA VÉSPERA (E2E das 19:31 do dia 06). O reenvio
@@ -6829,6 +6896,15 @@ async function apiContaPagar(body) {
         erro: `Não consegui conferir se o NSU ${nsuTxt} já foi lançado (${ja.erro}). NADA foi gravado — espere uns segundos e registre de novo.` };
     }
     if (ja) {
+      // RATEIO do "Receber TUDO": a mesma transação repartida entre a mesa e as
+      // comandas DELA não é duplicata (ver nsuEhRateioDaMesa). Só a maquininha.
+      if (body.origem === 'lio-sdk') {
+        const rateio = await nsuEhRateioDaMesa(nsuTxt, valor, body.numero, body.retido_id);
+        if (rateio) {
+          console.error(`[pagar] NSU ${nsuTxt} R$ ${valor.toFixed(2)} já lançado ${ja.onde} — é RATEIO do TUDO da mesa ${rateio.mesa} (números ${rateio.irmas.join(', ')}); segue pro número ${body.numero}`);
+          return apiContaPagarSemTrava(body, { rateio: { nsuTxt, valor } });
+        }
+      }
       console.error(`[pagar] NSU ${nsuTxt} R$ ${valor.toFixed(2)} JÁ LANÇADO ${ja.onde} — recusado (${quem})`);
       return { ok: false, ja_registrado: true, pagamento_fb: ja.pagamento_fb,
         erro: ja.msg || `Essa transação (NSU ${nsuTxt}, R$ ${valor.toFixed(2)}) já está lançada ${ja.onde}. Não entra duas vezes — confira o comprovante.` };
@@ -6854,7 +6930,7 @@ async function apiContaPagar(body) {
   pagarEmVoo.set(k, p);
   try { return await p; } finally { pagarEmVoo.delete(k); }
 }
-async function apiContaPagarSemTrava(body) {
+async function apiContaPagarSemTrava(body, opc = {}) {
   let n = Number(body.numero);
   const valor = +Number(body.valor || 0).toFixed(2);
   const forma = String(body.forma || '').toLowerCase(); // dinheiro|credito|debito|pix
@@ -6958,6 +7034,28 @@ async function apiContaPagarSemTrava(body) {
     }
   }
   if (!ped) return { ok: false, erro: 'comanda não está aberta' };
+  // RATEIO do TUDO (opc.rateio, só apiContaPagar põe): a trava do NSU abriu a
+  // exceção olhando o NÚMERO pedido, mas a regra da conta certa aí em cima pode
+  // ter levado o dinheiro pra outra conta (mesa transferida, conta da hora da
+  // cobrança). A conta que VAI receber não pode já ter essa transação — senão o
+  // reenvio de uma parte que foi parar na conta irmã entrava nela duas vezes.
+  // Consulta falhou = recusa (a trava nunca abre por falha).
+  if (opc && opc.rateio) {
+    let jaTem = true;
+    try {
+      const [a] = await sql`SELECT codigo FROM pagamento_local WHERE pedido=${Number(ped)} AND cancelado_em IS NULL
+        AND ltrim(regexp_replace(COALESCE(nsu,''),'\\D','','g'),'0')=${String(opc.rateio.nsuTxt)} AND valor=${Number(opc.rateio.valor)} LIMIT 1`;
+      const [b] = a ? [a] : await sql`SELECT id FROM venda_pagamento WHERE pedido_fb=${Number(ped)}
+        AND ltrim(regexp_replace(COALESCE(nsu,''),'\\D','','g'),'0')=${String(opc.rateio.nsuTxt)} AND valor=${Number(opc.rateio.valor)}
+        AND (status='ok' OR (status='iniciado' AND criado_em > now() - interval '10 minutes')) LIMIT 1`;
+      jaTem = !!(a || b);
+    } catch (e) { console.error('[pagar] conferência da conta do rateio falhou — recusado:', e.message); }
+    if (jaTem) {
+      console.error(`[pagar] NSU ${opc.rateio.nsuTxt} R$ ${Number(opc.rateio.valor).toFixed(2)} — rateio do TUDO, mas a conta ${ped} (número ${n}) JÁ TEM essa transação — recusado`);
+      return { ok: false, ja_registrado: true,
+        erro: `Essa transação (NSU ${opc.rateio.nsuTxt}, R$ ${Number(opc.rateio.valor).toFixed(2)}) já está lançada nesta conta. Não entra duas vezes — confira o comprovante.` };
+    }
+  }
   const cab = (await pedTotais(ped)) || {};
   const pagoAtual = await fbPagoDoPedido(ped);
   const saldo = +((cab.total || 0) - pagoAtual).toFixed(2);
