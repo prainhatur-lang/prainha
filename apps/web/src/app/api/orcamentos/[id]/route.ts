@@ -8,6 +8,8 @@ import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { sanitizarPratos } from '@/lib/orcamentos';
 import { descontoEspacoMembro } from '@/lib/fidelidade/membro';
+import { normalizarTelefone } from '@/lib/fidelidade/codigo';
+import { novoTokenAdesao } from '@/lib/orcamento-adesao';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -100,6 +102,51 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         ? b.validoAte
         : null;
   }
+
+  // Evento por adesão: link do evento, valor por pessoa, WhatsApp da responsável.
+  if (b?.adesao !== undefined) {
+    set.adesao = b.adesao === true;
+    if (set.adesao) {
+      const [t] = await db
+        .select({
+          adesaoToken: schema.orcamentoEvento.adesaoToken,
+          adesaoPainelToken: schema.orcamentoEvento.adesaoPainelToken,
+        })
+        .from(schema.orcamentoEvento)
+        .where(eq(schema.orcamentoEvento.id, id))
+        .limit(1);
+      if (!t?.adesaoToken) set.adesaoToken = novoTokenAdesao();
+      if (!t?.adesaoPainelToken) set.adesaoPainelToken = novoTokenAdesao();
+    }
+  }
+  if (b?.adesaoTitulo !== undefined) set.adesaoTitulo = txt(b.adesaoTitulo, 200);
+  if (b?.adesaoValor !== undefined) {
+    if (b.adesaoValor === null || b.adesaoValor === '') set.adesaoValor = null;
+    else if (typeof b.adesaoValor === 'number' && Number.isFinite(b.adesaoValor) && b.adesaoValor >= 1) {
+      set.adesaoValor = b.adesaoValor.toFixed(2);
+    } else {
+      return NextResponse.json({ error: 'valor por pessoa inválido (mínimo R$ 1,00)' }, { status: 400 });
+    }
+  }
+  if (b?.adesaoWhatsapp !== undefined) {
+    if (b.adesaoWhatsapp === null || String(b.adesaoWhatsapp).trim() === '') set.adesaoWhatsapp = null;
+    else {
+      const tel = normalizarTelefone(String(b.adesaoWhatsapp));
+      if (!tel || !/^\d{2}9\d{8}$/.test(tel)) {
+        return NextResponse.json({ error: 'WhatsApp da responsável inválido — celular com DDD' }, { status: 400 });
+      }
+      set.adesaoWhatsapp = tel;
+    }
+  }
+  if (b?.adesaoLimite !== undefined) {
+    if (b.adesaoLimite === null || b.adesaoLimite === '') set.adesaoLimite = null;
+    else if (Number.isInteger(b.adesaoLimite) && b.adesaoLimite >= 1 && b.adesaoLimite <= 5000) {
+      set.adesaoLimite = b.adesaoLimite;
+    } else {
+      return NextResponse.json({ error: 'limite de vagas inválido' }, { status: 400 });
+    }
+  }
+  if (b?.adesaoEncerrada !== undefined) set.adesaoEncerrada = b.adesaoEncerrada === true;
 
   if (Object.keys(set).length === 1) {
     return NextResponse.json({ error: 'nada para atualizar' }, { status: 400 });

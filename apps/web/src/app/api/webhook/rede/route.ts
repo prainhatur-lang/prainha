@@ -16,6 +16,7 @@ import { queryPayment, refundPayment } from '@/lib/pagamento-online';
 import { marcarReservaPaga } from '@/lib/reservas/pagamento';
 import { marcarOrcamentoEntradaPaga } from '@/lib/orcamentos-server';
 import { marcarDeliveryPedidoPago } from '@/lib/delivery/pedido';
+import { processarInscricaoPorPagamento } from '@/lib/orcamento-adesao';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -26,7 +27,11 @@ async function processarOrcamento(paymentId: string, origin: string): Promise<vo
     .from(schema.orcamentoEvento)
     .where(eq(schema.orcamentoEvento.pagamentoId, paymentId))
     .limit(1);
-  if (!orc) { await processarDelivery(paymentId, origin); return; }
+  if (!orc) {
+    if (await processarInscricaoPorPagamento(paymentId)) return; // evento por adesão
+    await processarDelivery(paymentId, origin);
+    return;
+  }
   const p = await queryPayment(paymentId, orc.filialId);
   if (p.status === 'pago' && orc.pagamentoStatus !== 'pago') {
     await marcarOrcamentoEntradaPaga(orc.id);

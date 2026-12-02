@@ -17,6 +17,7 @@ import {
   timestamp,
   jsonb,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { filial } from './tenant';
@@ -111,6 +112,23 @@ export const orcamentoEvento = pgTable(
     pagamentoQrcodeImg: text('pagamento_qrcode_img'),
     /** Quando a entrada foi paga. */
     pagoEm: timestamp('pago_em', { withTimezone: true }),
+    // ── Evento POR ADESÃO (02/12/2026): cada convidado se inscreve e paga o seu ──
+    /** true = orçamento por adesão: link público de inscrição individual. */
+    adesao: boolean('adesao').notNull().default(false),
+    /** Nome do evento mostrado na página de inscrição. */
+    adesaoTitulo: varchar('adesao_titulo', { length: 200 }),
+    /** Valor que cada pessoa paga no Pix. Null = usa valorPessoa. */
+    adesaoValor: numeric('adesao_valor', { precision: 12, scale: 2 }),
+    /** Token do link público de inscrição (/orcamento/adesao/[token]). */
+    adesaoToken: text('adesao_token').unique(),
+    /** Token do painel da responsável pelo evento (/orcamento/painel/[token]). */
+    adesaoPainelToken: text('adesao_painel_token').unique(),
+    /** WhatsApp da responsável: recebe a lista a cada inscrição e a cada pagamento. */
+    adesaoWhatsapp: varchar('adesao_whatsapp', { length: 20 }),
+    /** Máximo de pagantes. Null = sem limite. */
+    adesaoLimite: integer('adesao_limite'),
+    /** Inscrições encerradas pela casa (o link para de aceitar gente nova). */
+    adesaoEncerrada: boolean('adesao_encerrada').notNull().default(false),
     /** Workflow: aberto | enviado | aceito | recusado */
     status: varchar('status', { length: 20 }).notNull().default('aberto'),
     /** Email de quem criou (auditoria leve). */
@@ -123,5 +141,46 @@ export const orcamentoEvento = pgTable(
   (t) => ({
     filialDataIdx: index('orcamento_evento_filial_data_idx').on(t.filialId, t.dataEvento),
     filialCriadoIdx: index('orcamento_evento_filial_criado_idx').on(t.filialId, t.criadoEm),
+  }),
+);
+
+/** Inscrição individual num evento por adesão: a pessoa informa CPF e celular
+ *  no link do evento, a casa identifica (cadastro → SPC) e ela paga o Pix.
+ *  Pagou = validada no evento. Uma linha por CPF por evento. */
+export const orcamentoInscricao = pgTable(
+  'orcamento_inscricao',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    orcamentoId: uuid('orcamento_id')
+      .notNull()
+      .references(() => orcamentoEvento.id, { onDelete: 'cascade' }),
+    filialId: uuid('filial_id')
+      .notNull()
+      .references(() => filial.id, { onDelete: 'cascade' }),
+    /** Só dígitos, com dígito verificador conferido. */
+    cpf: varchar('cpf', { length: 11 }).notNull(),
+    nome: varchar('nome', { length: 200 }).notNull(),
+    /** Celular com DDD, só dígitos (sem 55). */
+    telefone: varchar('telefone', { length: 20 }).notNull(),
+    valor: numeric('valor', { precision: 12, scale: 2 }).notNull(),
+    /** inscrito (ainda não pagou) | pago | reembolsado */
+    status: varchar('status', { length: 20 }).notNull().default('inscrito'),
+    /** Token da própria inscrição: a página acompanha o Pix por ele. */
+    token: varchar('token', { length: 64 }).notNull().unique(),
+    pagamentoId: varchar('pagamento_id', { length: 50 }),
+    pagamentoQrcode: text('pagamento_qrcode'),
+    pagamentoQrcodeImg: text('pagamento_qrcode_img'),
+    pagamentoGeradoEm: timestamp('pagamento_gerado_em', { withTimezone: true }),
+    pagoEm: timestamp('pago_em', { withTimezone: true }),
+    /** De onde veio o nome: cadastro | spc | digitado */
+    nomeFonte: varchar('nome_fonte', { length: 12 }),
+    ip: varchar('ip', { length: 64 }),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+    atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orcCpfUq: uniqueIndex('orcamento_inscricao_orc_cpf_uq').on(t.orcamentoId, t.cpf),
+    orcIdx: index('orcamento_inscricao_orc_idx').on(t.orcamentoId, t.criadoEm),
+    pagamentoIdx: index('orcamento_inscricao_pagamento_idx').on(t.pagamentoId),
   }),
 );

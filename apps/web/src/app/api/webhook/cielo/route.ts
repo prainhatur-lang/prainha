@@ -13,6 +13,7 @@ import { marcarReservaPaga } from '@/lib/reservas/pagamento';
 import { marcarOrcamentoEntradaPaga } from '@/lib/orcamentos-server';
 import { processarWebhookVale } from '@/lib/vale-presente';
 import { marcarDeliveryPedidoPago } from '@/lib/delivery/pedido';
+import { processarInscricaoPorPagamento } from '@/lib/orcamento-adesao';
 
 /** Entrada de orçamento de evento paga/estornada via webhook. Best-effort.
  *  Se não for orçamento, cai pro pedido de delivery. */
@@ -27,6 +28,7 @@ async function processarOrcamento(paymentId: string, origin: string): Promise<vo
     .where(eq(schema.orcamentoEvento.pagamentoId, paymentId))
     .limit(1);
   if (!orc) {
+    if (await processarInscricaoPorPagamento(paymentId)) return; // evento por adesão
     await processarDelivery(paymentId, origin);
     return;
   }

@@ -16,6 +16,8 @@ import { ConferenciaBox } from './conferencia-box';
 import { hojeBr } from '@/lib/datas';
 import { recebimentosDoOrcamento } from '@/lib/orcamentos-server';
 import { RecebimentosBox } from './recebimentos-box';
+import { AdesaoBox } from './adesao-box';
+import { reconciliarInscricoes, resumoAdesao } from '@/lib/orcamento-adesao';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +57,11 @@ export default async function OrcamentoDocPage(props: {
   const recebimentos = podeEditar ? await recebimentosDoOrcamento(o) : null;
   const [, mesEv, diaEv] = String(o.dataEvento).slice(0, 10).split('-');
 
+  // Evento por adesão: reconfere os Pix abertos e monta a lista de quem pagou.
+  if (o.adesao) await reconciliarInscricoes(o.id).catch(() => null);
+  const resumoDaAdesao = o.adesao || o.adesaoToken ? await resumoAdesao(o.id) : null;
+  const base = `${proto}://${host}`;
+
   return (
     <main className="min-h-screen bg-slate-100 print:bg-white">
       <DocActions
@@ -87,6 +94,23 @@ export default async function OrcamentoDocPage(props: {
           telefonePadrao={o.clienteTelefone ?? ''}
         />
       )}
+
+      <AdesaoBox
+        id={o.id}
+        podeEditar={podeEditar}
+        filialNome={filial.nome}
+        ativo={o.adesao}
+        titulo={o.adesaoTitulo}
+        tituloPadrao={`Evento ${o.clienteNome}`}
+        valor={o.adesaoValor == null ? null : Number(o.adesaoValor)}
+        valorPessoa={o.valorPessoa == null ? null : Number(o.valorPessoa)}
+        whatsapp={o.adesaoWhatsapp}
+        limite={o.adesaoLimite}
+        encerrada={o.adesaoEncerrada}
+        linkInscricao={o.adesaoToken ? `${base}/orcamento/adesao/${o.adesaoToken}` : null}
+        linkPainel={o.adesaoPainelToken ? `${base}/orcamento/painel/${o.adesaoPainelToken}` : null}
+        resumo={resumoDaAdesao}
+      />
 
       {String(o.dataEvento) <= hojeBr() && (
         <ConferenciaBox id={o.id} podeEditar={podeEditar} />
