@@ -48,6 +48,50 @@ export async function enviarTexto(
   }
 }
 
+/**
+ * Texto com até 3 botões de resposta (janela de 24h). O toque volta no webhook
+ * como `interactive.button_reply.id` (02/12/2026: gerente libera o ponto fora
+ * da escala). Título do botão: até 20 caracteres.
+ */
+export async function enviarBotoes(
+  phoneNumberId: string,
+  para: string,
+  corpo: string,
+  botoes: Array<{ id: string; titulo: string }>,
+): Promise<{ waMessageId: string | null; erro?: string }> {
+  if (!token()) return { waMessageId: null, erro: 'WHATSAPP_TOKEN/META ausente' };
+  try {
+    const resp = await fetch(`https://graph.facebook.com/${versao()}/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: para,
+        type: 'interactive',
+        interactive: {
+          type: 'button',
+          body: { text: corpo.slice(0, 1024) },
+          action: {
+            buttons: botoes.slice(0, 3).map((b) => ({
+              type: 'reply',
+              reply: { id: b.id.slice(0, 256), title: b.titulo.slice(0, 20) },
+            })),
+          },
+        },
+      }),
+    });
+    const json = (await resp.json().catch(() => null)) as
+      | { messages?: Array<{ id?: string }>; error?: { message?: string } }
+      | null;
+    if (!resp.ok) {
+      return { waMessageId: null, erro: `${resp.status}: ${json?.error?.message ?? 'erro desconhecido'}` };
+    }
+    return { waMessageId: json?.messages?.[0]?.id ?? null };
+  } catch (e) {
+    return { waMessageId: null, erro: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** Envia IMAGEM por link público (https). Só dentro da janela de 24h, como o texto. */
 export async function enviarImagem(
   phoneNumberId: string,

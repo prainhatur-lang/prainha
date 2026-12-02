@@ -34,12 +34,14 @@
 // última batida do dia foi uma saída pro intervalo, e fica na mesma casa.
 
 import crypto from 'node:crypto';
+import { after } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { and, asc, desc, eq, gte, inArray, isNull, lt } from 'drizzle-orm';
 import { dateToBrYmd } from '@/lib/datas';
 import { PONTO_VIRADA_HORA, horaMinutoBr, somarDias } from '@/lib/rh/dia-operacional';
 import { projetarPontoEmFolhaHoras } from '@/lib/rh/projetar-horas';
 import { avisarLojaRosterPonto } from '@/lib/ponto-loja';
+import { PONTO_ESCALA_DESDE, avisarPendencias, registrarPendenciasEscala, type ForaDaEscala } from '@/lib/rh/ponto-escala';
 import { distanciaAoPoligonoM, verticesValidos, type Vertice } from '@/lib/rh/geo-cerca';
 
 /** Mesmo limiar do reconhecimento do tablet (PF_LIMIAR). */
@@ -254,7 +256,16 @@ function selfieDoPedido(raw: string | null | undefined): { buf: Buffer; mime: st
 }
 
 export type RespostaBatida =
-  | { ok: true; tipo: 'entrada' | 'saida'; casa: string; quando: string; distanciaM: number | null; intervalo?: 'sair' | 'voltar' }
+  | {
+      ok: true;
+      tipo: 'entrada' | 'saida';
+      casa: string;
+      quando: string;
+      distanciaM: number | null;
+      intervalo?: 'sair' | 'voltar';
+      /** Entrada fora da escala (02/12/2026): a batida valeu, mas falta o gerente liberar. */
+      pendente?: ForaDaEscala;
+    }
   | { ok: false; resultado: ResultadoTentativa; erro: string; distanciaM?: number; casa?: string };
 
 /** Bate o ponto (ou recusa). Toda chamada grava uma linha em ponto_celular_tentativa. */
@@ -498,7 +509,9 @@ export async function baterPontoCelular(p: PessoaToken, req: PedidoBatida): Prom
     // Trava antes da hora (pontoTravaCedo).
     const h = /^(\d{2}):(\d{2})$/.exec(String(p.pontoHoraEntrada ?? ''));
     // Entrada flexível (19/11/2026): hora só prevista, não trava.
-    if (h && !p.pontoHoraFlexivel && String(p.pontoCedoLiberadoDia ?? '') !== dia) {
+    // Desde 02/12/2026 (ponto pela escala) quem chega cedo BATE e vira
+    // pendência pro gerente liberar — a recusa vale só pros dias de antes.
+    if (h && !p.pontoHoraFlexivel && String(p.pontoCedoLiberadoDia ?? '') !== dia && dia < PONTO_ESCALA_DESDE) {
       const [hh, mm] = horaMinutoBr(agora).split(':').map(Number);
       if (hh >= PONTO_VIRADA_HORA) {
         const abreMin = Number(h[1]) * 60 + Number(h[2]) - TOLERANCIA_CEDO_MIN;
@@ -535,10 +548,35 @@ export async function baterPontoCelular(p: PessoaToken, req: PedidoBatida): Prom
   await registrar('aceita', null, tipo, nova.id);
 
   // Daqui pra baixo nada derruba a batida: já foi gravada.
+  // Ponto pela escala (02/12/2026): entrada fora da escala vira pendência antes
+  // de projetar (a folha conta pela escala até o gerente liberar).
+  let pendente: ForaDaEscala | undefined;
+  let pendIds: string[] = [];
+  if (tipo === 'entrada') {
+    try {
+      const novas = await registrarPendenciasEscala(casa.id, [{ funcionarioId: p.id, dia }], 'celular', { avisar: false });
+      pendIds = novas.map((n) => n.id);
+      if (novas[0]) pendente = { motivo: novas[0].motivo, horaEscala: novas[0].horaEscala, minutos: novas[0].minutos };
+    } catch (err) {
+      console.error('[ponto-celular] pendência da escala:', err instanceof Error ? err.message : err);
+    }
+  }
   try {
     await projetarPontoEmFolhaHoras(casa.id, dia, dia);
   } catch (err) {
     console.error('[ponto-celular] projetar folha:', err instanceof Error ? err.message : err);
+  }
+  if (pendIds.length) {
+    // WhatsApp do gerente depois da resposta (a pessoa não fica esperando).
+    const avisar = () =>
+      avisarPendencias(pendIds).catch((err) =>
+        console.error('[ponto-celular] aviso ao gerente:', err instanceof Error ? err.message : err),
+      );
+    try {
+      after(avisar);
+    } catch {
+      await avisar();
+    }
   }
   try {
     const r = await avisarLojaRosterPonto(casa.id);
@@ -553,5 +591,6 @@ export async function baterPontoCelular(p: PessoaToken, req: PedidoBatida): Prom
     casa: area.cerca ? `${casa.nome} (${area.cerca.nome})` : casa.nome,
     quando: agora.toISOString(),
     distanciaM: Math.round(dist),
+    ...(pendente ? { pendente } : {}),
   };
 }

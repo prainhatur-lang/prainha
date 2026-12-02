@@ -141,6 +141,21 @@ export async function POST(req: Request) {
           // Resposta de botao de template (quick_reply) chega como type 'button'.
           // Botao interativo (lista/reply) chega como 'interactive'.
           const payload = msg.button?.payload ?? msg.interactive?.button_reply?.id ?? '';
+          // Ponto fora da escala (02/12/2026): o gerente toca em Liberar/Recusar
+          // (ou no botão do modelo, que devolve os dois botões).
+          if (payload.startsWith('ponto')) {
+            const { tratarPontoWhatsapp } = await import('@/lib/rh/ponto-escala');
+            const respostaPonto = await tratarPontoWhatsapp({
+              from: msg.from,
+              payload,
+              phoneNumberId: value?.metadata?.phone_number_id,
+              nomePerfil: value?.contacts?.find((c) => c.wa_id === msg.from)?.profile?.name ?? null,
+            }).catch(() => null);
+            if (respostaPonto) {
+              after(() => respostaPonto());
+              continue;
+            }
+          }
           // Reservas do dia (20/10): toque no "Ver resumo" do aviso das 07:00
           // (payload reservas:<dia>) ou um cadastrado pedindo "reservas de hoje".
           const pedidoReservas = await tratarPedidoReservas({

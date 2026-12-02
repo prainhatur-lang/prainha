@@ -95,7 +95,9 @@ export function PontoCelularCliente({ token }: { token: string }) {
   const [fase, setFase] = useState<'inicio' | 'camera' | 'enviando'>('inicio');
   const [aviso, setAviso] = useState<{ ok: boolean; texto: string } | null>(null);
   // Resultado em tela cheia (03/11/2026): verde ✓ batido, vermelho ✗ bata de novo.
-  const [telaCheia, setTelaCheia] = useState<{ ok: boolean; titulo: string; linha: string } | null>(null);
+  // pendente (02/12/2026): batida aceita FORA da escala — tela vermelha de
+  // atenção, sem "bata de novo", pedindo pra avisar o gerente.
+  const [telaCheia, setTelaCheia] = useState<{ ok: boolean; titulo: string; linha: string; pendente?: string } | null>(null);
   const [status, setStatus] = useState('');
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -146,7 +148,7 @@ export function PontoCelularCliente({ token }: { token: string }) {
 
   useEffect(() => {
     if (!telaCheia) return;
-    const t = setTimeout(() => setTelaCheia(null), telaCheia.ok ? 4000 : 6000);
+    const t = setTimeout(() => setTelaCheia(null), telaCheia.pendente ? 15000 : telaCheia.ok ? 4000 : 6000);
     return () => clearTimeout(t);
   }, [telaCheia]);
 
@@ -227,8 +229,22 @@ export function PontoCelularCliente({ token }: { token: string }) {
       if (j.ok) {
         const rot =
           j.intervalo === 'sair' ? 'Saída pro intervalo' : j.intervalo === 'voltar' ? 'Volta do intervalo' : j.tipo === 'entrada' ? 'Entrada' : 'Saída';
-        setAviso({ ok: true, texto: `${rot} registrada às ${hora(j.quando)} — ${j.casa}.` });
-        setTelaCheia({ ok: true, titulo: 'Ponto batido com sucesso', linha: `${rot} às ${hora(j.quando)}` });
+        const pend = j.pendente as { motivo: string; horaEscala: string | null; minutos: number | null } | undefined;
+        if (pend) {
+          const min = pend.minutos ?? 0;
+          const quanto = min >= 60 ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}` : `${min} min`;
+          const porque =
+            pend.motivo === 'folga'
+              ? 'Hoje é sua FOLGA na escala.'
+              : pend.motivo === 'cedo'
+                ? `Você chegou ${quanto} ANTES da escala (${pend.horaEscala}).`
+                : `Você chegou ${quanto} DEPOIS da escala (${pend.horaEscala}).`;
+          setAviso({ ok: false, texto: `${rot} registrada às ${hora(j.quando)} — ${j.casa}, FORA DA ESCALA. ${porque} Falta a liberação do gerente: avise o gerente.` });
+          setTelaCheia({ ok: false, titulo: 'Atenção: fora da escala', linha: `${rot} registrada às ${hora(j.quando)}. ${porque}`, pendente: 'Falta a liberação do gerente. Avise o gerente AGORA.' });
+        } else {
+          setAviso({ ok: true, texto: `${rot} registrada às ${hora(j.quando)} — ${j.casa}.` });
+          setTelaCheia({ ok: true, titulo: 'Ponto batido com sucesso', linha: `${rot} às ${hora(j.quando)}` });
+        }
         carregar();
       } else {
         setAviso({ ok: false, texto: j.erro ?? 'Não deu certo. Tente de novo ou bata no tablet.' });
@@ -270,10 +286,13 @@ export function PontoCelularCliente({ token }: { token: string }) {
           onClick={() => setTelaCheia(null)}
           className={`fixed inset-0 z-50 flex flex-col items-center justify-center px-6 text-center text-white ${telaCheia.ok ? 'bg-green-700' : 'bg-red-700'}`}
         >
-          <span className="text-[min(45vw,220px)] font-black leading-none">{telaCheia.ok ? '✓' : '✗'}</span>
+          <span className="text-[min(45vw,220px)] font-black leading-none">{telaCheia.pendente ? '⚠' : telaCheia.ok ? '✓' : '✗'}</span>
           <span className="mt-2 text-4xl font-black uppercase leading-tight">{telaCheia.titulo}</span>
           <span className="mt-4 text-2xl font-bold">{telaCheia.linha}</span>
-          {!telaCheia.ok && <span className="mt-3 text-xl font-semibold opacity-90">Bata o ponto novamente.</span>}
+          {telaCheia.pendente && (
+            <span className="mt-5 rounded-xl bg-white px-4 py-3 text-2xl font-black uppercase leading-tight text-red-700">{telaCheia.pendente}</span>
+          )}
+          {!telaCheia.ok && !telaCheia.pendente && <span className="mt-3 text-xl font-semibold opacity-90">Bata o ponto novamente.</span>}
           <span className="absolute bottom-6 text-sm opacity-70">toque pra fechar</span>
         </button>
       )}

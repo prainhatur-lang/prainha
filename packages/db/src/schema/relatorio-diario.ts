@@ -50,6 +50,9 @@ export const relatorioDiarioConfig = pgTable('relatorio_diario_config', {
   destinosCasa: jsonb('destinos_casa').$type<DestinoCasaConfig[]>(),
   /** Lista de reservas do dia, todo dia às 07:00 (NULL = ninguém cadastrado). */
   destinosReservas: jsonb('destinos_reservas').$type<DestinoReservasConfig[]>(),
+  /** Gerente que libera o ponto fora da escala (02/12/2026). NULL = quem
+   *  recebe o relatório da casa (destinos_casa). */
+  destinosPonto: jsonb('destinos_ponto').$type<DestinoReservasConfig[]>(),
   atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
   atualizadoPor: uuid('atualizado_por'),
 });

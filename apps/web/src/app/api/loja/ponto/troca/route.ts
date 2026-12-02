@@ -105,6 +105,22 @@ export async function POST(request: Request) {
             .where(and(eq(schema.rhTrocaFolga.id, linha.id), isNull(schema.rhTrocaFolga.escalaAplicadaEm)));
         });
       }
+      // Ponto pela escala (02/12/2026): quem bateu num dia que não era dele
+      // por causa da troca não fica pendente pro gerente; se o colega recusar,
+      // a pendência volta e o gerente é avisado.
+      if (linha) {
+        const pares = [
+          { funcionarioId: linha.solicitanteId, dia: String(linha.diaTrabalha) },
+          { funcionarioId: linha.colegaId, dia: String(linha.diaDevolve) },
+        ];
+        try {
+          const { reabrirPendenciasDaTroca, resolverPendenciasPorTroca } = await import('@/lib/rh/ponto-escala');
+          if (linha.status === 'recusada') await reabrirPendenciasDaTroca(f, pares);
+          else await resolverPendenciasPorTroca(f, pares);
+        } catch (err) {
+          console.error('[ponto/troca] pendência da escala', t.id, err instanceof Error ? err.message : err);
+        }
+      }
       ok.push(t.id);
     } catch (err) {
       console.error('[ponto/troca]', t.id, err instanceof Error ? err.message : err);

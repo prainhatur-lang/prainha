@@ -10,6 +10,7 @@ import { db, schema } from '@concilia/db';
 import { and, desc, eq, gte, inArray, isNull, lt, lte } from 'drizzle-orm';
 import { calcularDia, faltaIntervalo, minutosDoDia, minutosNoturnos, type Batida } from './calcular-ponto';
 import type { DiaHoras } from './folha-mensal';
+import { batidasPelaEscala, pendenciasEscalaPorChave } from './ponto-escala';
 
 /** Salário mínimo 2026 (base da quebra de caixa do intermitente). */
 const SALARIO_MINIMO_2026 = 1621;
@@ -53,9 +54,11 @@ export async function horasDoMesPorCpf(cpfs: string[], ini: string, fim: string)
       lista.push({ quando: b.quando, tipo: b.tipo === 'saida' ? 'saida' : 'entrada' });
       grupos.set(k, lista);
     }
+    // Ponto fora da escala (02/12/2026): sem liberação do gerente, conta pela escala.
+    const pendEscala = await pendenciasEscalaPorChave(funcs.map((f) => f.id), ini, fim);
     for (const [k, lista] of grupos) {
       const [funcId, , dia] = k.split('|');
-      const calc = calcularDia(lista);
+      const calc = calcularDia(batidasPelaEscala(dia, lista, pendEscala.get(k)));
       if (calc.totalMin <= 0) continue;
       // Intervalo obrigatório (03/11/2026): dia > 6h sem intervalo batido fica
       // pendente — não paga até o gestor lançar o intervalo em /rh/ponto.

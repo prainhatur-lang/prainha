@@ -13,6 +13,7 @@ import { calcularDia, minutosParaFolha, type Batida } from './calcular-ponto';
 import { semanaContemDia } from '@/lib/folha/semana';
 import { diaDoPontoProprio } from './ponto-vigencia';
 import { idsIntervaloPreAssinalado } from './intervalo-pre';
+import { batidasPelaEscala, pendenciasEscalaDaCasa } from './ponto-escala';
 
 export interface ResultadoProjecao {
   diasCalculados: number;
@@ -59,6 +60,10 @@ export async function projetarPontoEmFolhaHoras(
   let linhasFolha = 0;
   // Intervalo pré-assinalado (07/11/2026): desconta 30 min em vez de pendente.
   const preIntervalo = await idsIntervaloPreAssinalado([...new Set(batidas.map((b) => b.funcionarioId))]);
+  // Ponto fora da escala (02/12/2026): enquanto o gerente não libera, a folha
+  // conta pela escala (chegou cedo = da hora da escala; folga = 0). O ponto_dia
+  // continua com o que foi batido.
+  const pendEscala = await pendenciasEscalaDaCasa(filialId, de, ate);
 
   for (const [chave, bs] of grupos) {
     const [funcionarioId, dia] = chave.split('|');
@@ -99,9 +104,11 @@ export async function projetarPontoEmFolhaHoras(
 
     // Intervalo obrigatório (03/11/2026): dia > 6h sem intervalo batido entra
     // com 0 (pendente) até o gestor lançar o intervalo; a correção reprojeta.
+    const pend = pendEscala.get(chave);
+    const calcFolha = pend ? calcularDia(batidasPelaEscala(dia, bs, pend)) : calc;
     await db
       .insert(schema.folhaHoras)
-      .values({ folhaSemanaId: folha.id, fornecedorId, dia, totalMin: minutosParaFolha(dia, calc, preIntervalo.has(funcionarioId)), origem: 'ponto_proprio' })
+      .values({ folhaSemanaId: folha.id, fornecedorId, dia, totalMin: minutosParaFolha(dia, calcFolha, preIntervalo.has(funcionarioId)), origem: 'ponto_proprio' })
       .onConflictDoUpdate({
         target: [schema.folhaHoras.folhaSemanaId, schema.folhaHoras.fornecedorId, schema.folhaHoras.dia],
         set: { totalMin: sql`excluded.total_min`, origem: sql`excluded.origem` },

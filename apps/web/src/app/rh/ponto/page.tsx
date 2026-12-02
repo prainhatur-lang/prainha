@@ -17,6 +17,10 @@ import { atestadosNoPeriodo, diasDeAtestado } from '@/lib/rh/atestado';
 import { PontoCelularPainel } from './ponto-celular-painel';
 import { RESULTADO_ROTULO, type ResultadoTentativa } from '@/lib/rh/ponto-celular';
 import { tiposDasPessoas } from '@/lib/rh/tipo-pessoa';
+import { pendenciasDasCasas } from '@/lib/rh/ponto-escala';
+import { podeUsuario } from '@/lib/permissoes-runtime';
+import { diasAtrasBr } from '@/lib/datas';
+import { PendenciasEscala } from './pendencias-escala';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +52,12 @@ export default async function PontoPage(props: { searchParams: Promise<SP> }) {
 
   const semana = sp.inicio ? semanaContemDia(new Date(sp.inicio + 'T12:00:00')) : semanaAtual();
   const dias = diasDaSemana(semana.inicio);
+
+  // Ponto fora da escala (02/12/2026): o que espera o gerente nesta casa.
+  const [pendEscala, podeDecidirEscala] = await Promise.all([
+    pendenciasDasCasas([filialSelecionada.id], diasAtrasBr(30)).catch(() => []),
+    podeUsuario(user.id, 'ponto.corrigir'),
+  ]);
 
   // Mesmo roster que a loja recebe: lotação principal aqui OU vínculo extra
   // (quem circula entre lojas bate ponto nesta casa também).
@@ -324,6 +334,25 @@ export default async function PontoPage(props: { searchParams: Promise<SP> }) {
             </div>
           </div>
         )}
+
+        <PendenciasEscala
+          podeDecidir={podeDecidirEscala}
+          lista={pendEscala.map((p) => ({
+            id: p.id,
+            nome: p.nome,
+            dia: p.dia,
+            hora: p.hora,
+            motivo: p.motivo,
+            horaEscala: p.horaEscala,
+            minutos: p.minutos,
+            status: p.status,
+            decididoNome: p.decididoNome,
+            decididoVia: p.decididoVia,
+            decididoEm: p.decididoEm,
+            notificadoEm: p.notificadoEm,
+            notificacaoErro: p.notificacaoErro,
+          }))}
+        />
 
         <PontoManager
           filialId={filialSelecionada.id}

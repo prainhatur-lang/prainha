@@ -17,6 +17,7 @@ import {
 } from '@/lib/rh/banco-horas';
 import { atestadosNoPeriodo, diasDeAtestado } from '@/lib/rh/atestado';
 import { trocasForaDaEscala } from '@/lib/rh/troca-folga';
+import { batidasPelaEscala, pendenciasEscalaPorChave } from '@/lib/rh/ponto-escala';
 import type { LinhaPessoa, TipoPessoa } from '@/app/rh/banco-horas/manager';
 
 function mesAnterior(ym: string): string {
@@ -173,9 +174,11 @@ export async function montarBancoHoras(
   const trabalhado = new Map<string, { min: number; incompleto: boolean; semIntervalo?: boolean }>();
   // Intervalo pré-assinalado (07/11/2026): desconta 30 min em vez de pendente.
   const preIntervalo = await idsIntervaloPreAssinalado(ids);
+  // Ponto fora da escala (02/12/2026): sem liberação do gerente, conta pela escala.
+  const pendEscala = await pendenciasEscalaPorChave(ids, virada, hoje);
   for (const [k, lista] of porCasaDia) {
-    const [fid, dia] = k.split('|');
-    const calc = calcularDia(lista);
+    const [fid, dia, casaId] = k.split('|');
+    const calc = calcularDia(batidasPelaEscala(dia, lista, pendEscala.get(`${fid}|${casaId}|${dia}`)));
     const chave = `${fid}|${dia}`;
     const at = trabalhado.get(chave) ?? { min: 0, incompleto: false };
     // Intervalo obrigatório (03/11/2026): dia > 6h sem intervalo fica pendente (0).

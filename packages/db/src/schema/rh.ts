@@ -285,6 +285,54 @@ export const pontoBatida = pgTable(
   }),
 );
 
+/** Ponto fora da escala (dono, 02/12/2026: "chegar antes ou depois, ele pode
+ *  chegar, bate o ponto, mas o gerente tem que receber uma informação para
+ *  poder liberar ou não"). Uma linha por pessoa/casa/dia operacional, criada
+ *  quando a PRIMEIRA entrada do dia sai da escala: antes da hora ('cedo'),
+ *  depois da hora ('atraso') ou em dia de folga ('folga'). A batida fica
+ *  gravada; o gerente da casa recebe no WhatsApp e libera ou recusa.
+ *  Enquanto pendente/recusado: cedo conta da hora da escala; folga conta 0;
+ *  atraso só avisa (conta da chegada). status: pendente | liberado |
+ *  recusado | troca (virou troca de turno no tablet). */
+export const pontoPendenciaEscala = pgTable(
+  'ponto_pendencia_escala',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    filialId: uuid('filial_id').notNull().references(() => filial.id, { onDelete: 'cascade' }),
+    funcionarioId: uuid('funcionario_id').notNull().references(() => funcionario.id, { onDelete: 'cascade' }),
+    dia: date('dia').notNull(),
+    /** batida que gerou (a 1ª entrada do dia) */
+    batidaId: uuid('batida_id'),
+    quando: timestamp('quando', { withTimezone: true }).notNull(),
+    /** cedo | atraso | folga */
+    motivo: varchar('motivo', { length: 10 }).notNull(),
+    /** hora de entrada da escala (HH:MM); NULL na folga */
+    horaEscala: varchar('hora_escala', { length: 5 }),
+    /** minutos antes (cedo) ou depois (atraso) da hora da escala */
+    minutos: integer('minutos'),
+    /** vendas_local | celular */
+    origem: varchar('origem', { length: 20 }).notNull(),
+    status: varchar('status', { length: 12 }).notNull().default('pendente'),
+    /** link público /op/ponto-liberar/<token> e botão do WhatsApp */
+    token: varchar('token', { length: 40 }).notNull(),
+    decididoNome: varchar('decidido_nome', { length: 120 }),
+    decididoPor: uuid('decidido_por'),
+    decididoTelefone: varchar('decidido_telefone', { length: 20 }),
+    decididoEm: timestamp('decidido_em', { withTimezone: true }),
+    /** whatsapp | link | painel | troca */
+    decididoVia: varchar('decidido_via', { length: 20 }),
+    observacao: text('observacao'),
+    notificadoEm: timestamp('notificado_em', { withTimezone: true }),
+    notificacaoErro: text('notificacao_erro'),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniqDia: unique('uq_ponto_pendencia_escala_dia').on(t.funcionarioId, t.filialId, t.dia),
+    uniqToken: unique('uq_ponto_pendencia_escala_token').on(t.token),
+    porCasa: index('idx_ponto_pendencia_escala_casa').on(t.filialId, t.dia),
+  }),
+);
+
 /** Ponto pelo celular (24/10/2026): TODA tentativa, aceita ou recusada —
  *  quem tentou de casa aparece pro gerente no /rh/ponto com a distância.
  *  resultado: aceita | fora_do_raio | gps_fraco | rosto | trava_semana |

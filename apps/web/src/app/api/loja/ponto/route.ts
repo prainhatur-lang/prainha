@@ -4,7 +4,7 @@
 //
 // Idempotente: (filial_id, id_local) — reenviar o mesmo lote não duplica.
 // Auth: mesma assinatura HMAC dos outros endpoints /api/loja/* (escopo 'ponto').
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
@@ -160,8 +160,34 @@ export async function GET(request: Request) {
     }
   }
 
+  // Escala de ontem/hoje/amanhã por pessoa (02/12/2026, ponto fora da escala):
+  // a loja pergunta "é troca de turno?" quando a pessoa entra num dia de folga
+  // e mostra a tela vermelha quando a entrada foge da hora. 'troca' = trabalha
+  // no dia por troca de turno (a hora não confere). Sem linha = sem escala.
+  const escalaPorPessoa = new Map<string, Record<string, 'folga' | 'trabalha' | 'troca'>>();
+  try {
+    const { escalasEfetivas } = await import('@/lib/rh/ponto-escala');
+    const { somarDias } = await import('@/lib/rh/dia-operacional');
+    const esc = await escalasEfetivas(
+      pessoas.map((p) => p.funcionarioId),
+      somarDias(diaPonto, -1),
+      somarDias(diaPonto, 1),
+    );
+    for (const [fid, dias] of esc) {
+      const o: Record<string, 'folga' | 'trabalha' | 'troca'> = {};
+      for (const [dia, d] of dias) {
+        if (d.folga == null) continue;
+        o[dia] = d.folga ? 'folga' : d.porTroca ? 'troca' : 'trabalha';
+      }
+      escalaPorPessoa.set(fid, o);
+    }
+  } catch (err) {
+    console.warn('[ponto] escala do roster falhou:', err instanceof Error ? err.message : err);
+  }
+
   return NextResponse.json({
     ok: true,
+    escala_desde: '2026-12-02',
     excluidas: excluidas.map((x) => ({
       id_local: x.idLocal == null ? null : Number(x.idLocal),
       nuvem_id: x.idLocal == null ? x.id : null,
@@ -190,6 +216,7 @@ export async function GET(request: Request) {
       // entrada flexível (19/11/2026): a hora é só a prevista — a loja não trava
       hora_entrada: p.pontoHoraFlexivel ? null : (p.pontoHoraEntrada ?? null),
       cedo_liberado_dia: p.pontoCedoLiberadoDia ?? null,
+      escala_dias: escalaPorPessoa.get(p.funcionarioId) ?? {},
     })),
   });
 }
@@ -289,12 +316,35 @@ export async function POST(request: Request) {
         },
       });
 
+    // Ponto fora da escala (02/12/2026): a batida fica gravada; a 1ª entrada
+    // do dia fora da escala vira pendência ANTES da projeção (a folha já sai
+    // contando pela escala) e o gerente é avisado depois da resposta.
+    let pendNovas: string[] = [];
+    try {
+      const { registrarPendenciasEscala } = await import('@/lib/rh/ponto-escala');
+      const novas = await registrarPendenciasEscala(
+        f,
+        validas.filter((b) => !b.anulada).map((b) => ({ funcionarioId: b.funcionario_id, dia: b.dia_operacional })),
+        'vendas_local',
+        { avisar: false },
+      );
+      pendNovas = novas.map((n) => n.id);
+    } catch (err) {
+      console.error('[loja/ponto] pendência da escala falhou:', err);
+    }
+
     const dias = validas.map((b) => b.dia_operacional);
     const diaMin = dias.reduce((m, d) => (d < m ? d : m));
     const diaMax = dias.reduce((m, d) => (d > m ? d : m));
     await projetarPontoEmFolhaHoras(f, diaMin, diaMax).catch((err) =>
       console.error('[loja/ponto] projeção em folha_horas falhou:', err),
     );
+    if (pendNovas.length) {
+      after(async () => {
+        const { avisarPendencias } = await import('@/lib/rh/ponto-escala');
+        await avisarPendencias(pendNovas);
+      });
+    }
   }
 
   const ultimo = batidas.reduce((m, b) => Math.max(m, b.id), 0);
