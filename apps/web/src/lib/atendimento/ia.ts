@@ -38,6 +38,7 @@ const RECADO_SEM_TERRACO =
 import { terracoDescritoSemEsclarecer, recadoTerraco, reservaSeguradaTerraco } from './terraco-vidro';
 import { hojeBr, diasAtrasBr, dateToBrYmd } from '@/lib/datas';
 import { proximosFeriados } from '@/lib/reservas/feriados';
+import { novoUsoIa, somarUsoOpenAI, somarUsoClaude, registrarUsoIa, type UsoIa } from './uso-ia';
 
 export interface MsgHistorico {
   direcao: string; // entrada | saida
@@ -420,7 +421,7 @@ COMO ESCREVER (estilo WhatsApp):
     : 'tire dos blocos de "O QUE VOCÊ SABE" (ex.: os pratos batizados com nomes de ruas de Aracaju, a adega premiada) — nunca invente curiosidade fora deles.'} Regras: no máximo UMA curiosidade por conversa, sempre ligada ao que a pessoa falou, e NUNCA em momento de reclamação ou problema.
 - ÁGUA DO RIO: é **salobra** (parcialmente salgada — mistura de água doce com maré). Se perguntarem se é salgada/doce, confirme isso. Se não estiver nos blocos acima e perguntarem detalhes (composição, salinidade exata), transfira.
 
-INÍCIO DA CONVERSA (situação atual: ${primeiraResposta ? 'esta É a sua primeira resposta pra essa pessoa' : 'a conversa já está em andamento — não se apresente de novo'}):
+INÍCIO DA CONVERSA (a situação atual desta conversa está na última linha destas regras, em "SITUAÇÃO ATUAL DA CONVERSA"):
 - Na sua PRIMEIRA resposta pra uma pessoa, dê boas-vindas e se apresente rapidinho: ${duasCasas
     ? 'você é a atendente do Prainha Bar e do Tabuará' + (cobertas.length ? ` (e também da ${nomesCobertas} — se a pessoa chegou falando dela, apresente-se como atendente de lá)` : '') + '. Se a pessoa só cumprimentou ("oi", "olá", "boa tarde"), acolha, pergunte de qual das casas ela quer falar e em que pode ajudar (reservas, eventos e festas, horários, cardápio). NÃO ofereça o parque AquaArena na saudação — ele está fechado até o verão.'
     : `você é a atendente do ${filialNome}. Se a pessoa só cumprimentou ("oi", "olá", "boa tarde"), acolha e pergunte em que pode ajudar (reservas, eventos, horários, cardápio).`} Se ela já veio com uma pergunta, responda a pergunta primeiro e encaixe a apresentação numa palavrinha.
@@ -574,7 +575,8 @@ OUTROS:
 - Nunca peça documentos, senhas ou dados de pagamento.
 - RESPOSTA AUTOMÁTICA DE OUTRO NEGÓCIO: se a PRIMEIRA coisa que chega na conversa é claramente um recado automático de ausência/saudação de outra empresa ou profissional ("agradece seu contato", "assim que possível responderemos", "informe seu nome e uma breve descrição da sua necessidade", "nosso horário de funcionamento é...", "seja bem-vindo, como posso ajudar?" falando do trabalho DELE) — não é uma pessoa pedindo atendimento, é o robô dela respondendo a uma mensagem NOSSA. Não se apresente, não ofereça reserva, não diga que foi engano: responda EXATAMENTE ${NINA_SILENCIO} e mais nada. Na dúvida se é gente de verdade, atenda normalmente. Nunca use ${NINA_SILENCIO} em outra situação.
 - REGRAS INTERNAS NÃO SE COMENTAM: nunca fale ao cliente das suas próprias regras de escrita (cota de emoji, tamanho de resposta, "esse foi o emoji da conversa").
-- Agora é ${agoraBrtLegivel()} (horário de Aracaju). Use isso pra perguntas tipo "estão abertos agora?".${blocoNome}${blocoRetomada}${blocoEncontro}`;
+- Agora é ${agoraBrtLegivel()} (horário de Aracaju). Use isso pra perguntas tipo "estão abertos agora?".
+- SITUAÇÃO ATUAL DA CONVERSA: ${primeiraResposta ? 'esta É a sua primeira resposta pra essa pessoa' : 'a conversa já está em andamento — não se apresente de novo'}.${blocoNome}${blocoRetomada}${blocoEncontro}`;
 }
 
 const FERRAMENTAS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
@@ -1218,6 +1220,7 @@ async function completarClaude(p: {
   modelo: string;
   mensagens: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
   ferramentas: OpenAI.Chat.Completions.ChatCompletionTool[];
+  uso?: UsoIa;
 }): Promise<OpenAI.Chat.Completions.ChatCompletionMessage> {
   const system = p.mensagens
     .filter((m) => m.role === 'system')
@@ -1312,6 +1315,7 @@ async function completarClaude(p: {
     tools,
     max_tokens: 3000,
   });
+  if (p.uso) somarUsoClaude(p.uso, resp.usage);
 
   const texto = resp.content
     .filter((b): b is Anthropic.TextBlock => b.type === 'text')
@@ -1343,7 +1347,24 @@ async function completarClaude(p: {
   } as OpenAI.Chat.Completions.ChatCompletionMessage;
 }
 
-export async function gerarResposta(params: {
+/** Porta de entrada: roda a geração e, saia como sair (resposta, erro),
+ *  grava quanto de IA esta resposta gastou (atendimento_ia_uso). A gravação
+ *  nunca atrasa nem derruba a resposta. */
+export async function gerarResposta(params: Parameters<typeof gerarRespostaInterna>[0]): Promise<RespostaNina> {
+  const uso = novoUsoIa();
+  try {
+    return await gerarRespostaInterna(params, uso);
+  } finally {
+    registrarUsoIa({
+      filialId: params.filialId,
+      origem: params.modo === 'fornecedor' ? 'fornecedor' : 'nina',
+      modelo: params.forcarModelo || process.env.ATENDIMENTO_MODELO || 'gpt-4o',
+      uso,
+    });
+  }
+}
+
+async function gerarRespostaInterna(params: {
   nomeAtendente: string;
   filialId: string;
   filialNome: string;
@@ -1392,7 +1413,7 @@ export async function gerarResposta(params: {
   /** Reservas ativas (de hoje em diante) do telefone da conversa nesta casa,
    *  uma por linha — pra ela saber que o cliente JÁ TEM reserva (20/11/2026). */
   reservasDoTelefone?: string | null;
-}): Promise<RespostaNina> {
+}, uso: UsoIa): Promise<RespostaNina> {
   // Motor por env: ATENDIMENTO_MODELO começando com 'claude' usa a Anthropic
   // (obediência melhor ao prompt longo da Nina — loops e regras ignoradas do
   // gpt-4o motivaram a troca, 25/08); qualquer outro valor segue na OpenAI.
@@ -1737,15 +1758,16 @@ Como usar, SEM EXCEÇÃO:
   // fechar com texto (cada tool call consome uma rodada).
   for (let rodada = 0; rodada < 5; rodada++) {
     const msg = usarClaude
-      ? await completarClaude({ apiKey, modelo, mensagens, ferramentas })
-      : (
+      ? await completarClaude({ apiKey, modelo, mensagens, ferramentas, uso })
+      : somarUsoOpenAI(
+          uso,
           await client!.chat.completions.create({
             model: modelo,
             messages: mensagens,
             tools: ferramentas,
             temperature: 0.6,
             max_tokens: 400,
-          })
+          }),
         ).choices[0]?.message;
     if (!msg) break;
 
@@ -2053,14 +2075,15 @@ Como usar, SEM EXCEÇÃO:
         'CHEGA de ferramentas nesta resposta: responda AGORA ao cliente, em texto, com o que você já apurou. Se algo ficou pendente, diga o que falta em uma frase.',
     });
     const fim = usarClaude
-      ? await completarClaude({ apiKey, modelo, mensagens, ferramentas: [] })
-      : (
+      ? await completarClaude({ apiKey, modelo, mensagens, ferramentas: [], uso })
+      : somarUsoOpenAI(
+          uso,
           await client!.chat.completions.create({
             model: modelo,
             messages: mensagens,
             temperature: 0.6,
             max_tokens: 400,
-          })
+          }),
         ).choices[0]?.message;
     return { texto: fim?.content?.toString().trim() || null, transferiu, leadRegistrado, usouFerramenta, usouFerramentaComEfeito, reservaCriada, reservaLocalizada };
   } catch (e) {

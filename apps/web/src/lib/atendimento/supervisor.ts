@@ -15,6 +15,7 @@ import { db } from '@concilia/db';
 import { sql } from 'drizzle-orm';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import type { MsgHistorico } from './ia';
+import { novoUsoIa, somarUsoClaude, registrarUsoIa } from './uso-ia';
 
 export interface ParecerSupervisor {
   decisao: 'responder' | 'precisa_humano';
@@ -161,6 +162,11 @@ Resumo: ${p.resumo}`;
       },
       { timeout: 20_000, maxRetries: 0 },
     );
+    {
+      const uso = novoUsoIa();
+      somarUsoClaude(uso, resp.usage);
+      registrarUsoIa({ filialId: p.filialId, origem: 'supervisor', modelo, uso });
+    }
     if (resp.stop_reason === 'refusal') return null;
     const texto = resp.content
       .filter((b): b is Anthropic.TextBlock => b.type === 'text')

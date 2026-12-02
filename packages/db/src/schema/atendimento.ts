@@ -154,3 +154,27 @@ export const eventoLead = pgTable(
     filialIdx: index('idx_evento_lead_filial').on(t.filialId, t.status),
   }),
 );
+
+/** Gasto de IA do atendimento: 1 linha por resposta gerada (soma das rodadas
+ *  no modelo). Só medição — nada lê isto pra decidir resposta. */
+export const atendimentoIaUso = pgTable(
+  'atendimento_ia_uso',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    filialId: uuid('filial_id').references(() => filial.id, { onDelete: 'cascade' }),
+    /** nina | fornecedor | supervisor */
+    origem: varchar('origem', { length: 20 }).notNull(),
+    modelo: varchar('modelo', { length: 60 }).notNull(),
+    /** Quantas chamadas ao modelo esta resposta levou (rodadas de ferramenta). */
+    chamadas: integer('chamadas').notNull().default(0),
+    /** Tokens de entrada, total (inclui os que vieram do cache). */
+    tokensEntrada: integer('tokens_entrada').notNull().default(0),
+    /** Parte da entrada cobrada com desconto (cache do provedor). */
+    tokensCache: integer('tokens_cache').notNull().default(0),
+    tokensSaida: integer('tokens_saida').notNull().default(0),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    filialIdx: index('idx_atend_ia_uso_filial').on(t.filialId, t.criadoEm),
+  }),
+);
