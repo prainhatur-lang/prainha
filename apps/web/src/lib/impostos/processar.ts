@@ -24,6 +24,7 @@ import {
   filialDoDepartamento,
   fornecedorPagadorNaCasa,
   lerArquivoImposto,
+  pixValido,
   proporRateio,
   type RegraImposto,
   type TipoImposto,
@@ -284,6 +285,12 @@ export async function lancarGuia(
   ]
     .filter(Boolean)
     .join('\n');
+  // Guia sem código de barras (FGTS Digital só tem Pix — dono 02/12/2026: "o
+  // sistema já captaria o Pix... pra gente poder pagar"): o Pix lido da guia vai
+  // na conta que paga a guia INTEIRA, e aí ela aparece em Pagar conta. Repasse e
+  // parte de guia dividida não levam: o Pix cobra o valor da guia toda.
+  const pixGuia = barras ? null : pixValido((guia.lido as Record<string, unknown> | null)?.pixCopiaECola);
+  const obsGuiaInteira = pixGuia ? `${obsBase}\nPix copia-e-cola: ${pixGuia}` : obsBase;
 
   // Fornecedor e categoria por casa (fora da transação: só lê ou cria cadastro).
   const preparo = await Promise.all(
@@ -323,7 +330,7 @@ export async function lancarGuia(
           filialId: pagadoraFilialId!,
           valor: valor.toFixed(2),
           descricao: `${descGuia} — guia inteira (as casas repassam a parte delas)`,
-          observacao: obsBase,
+          observacao: obsGuiaInteira,
         })
         .returning({ id: schema.contaPagar.id });
       contaGuiaId = c!.id;
@@ -351,7 +358,9 @@ export async function lancarGuia(
           descricao,
           observacao: repassa
             ? `${obsBase}\nPix pra ${pagadoraNome}, que paga a guia inteira de R$ ${valor.toFixed(2).replace('.', ',')}.`
-            : obsBase,
+            : partes.length === 1
+              ? obsGuiaInteira
+              : obsBase,
         })
         .returning({ id: schema.contaPagar.id });
       rateio.push({ filialId: p.filialId, percentual: p.percentual, valor: p.valor, contaPagarId: c!.id });

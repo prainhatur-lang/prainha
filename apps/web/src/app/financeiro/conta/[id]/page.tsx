@@ -24,6 +24,9 @@ import { origemInterDasBaixas } from '@/lib/comprovante-inter';
 import { borderoDaConta, pixPagoDaConta, relacaoDoBordero } from '@/lib/bordero-relacao';
 import { podePagarPix } from '@/lib/pix-pagamento';
 import { BorderoCard, type BorderoCardDados } from './bordero-card';
+import { codigoPagavelDaConta } from '@/lib/conta-codigo-pagavel';
+import QRCode from 'qrcode-svg';
+import { CopiarCodigo } from './copiar-codigo';
 
 export const dynamic = 'force-dynamic';
 
@@ -142,6 +145,20 @@ export default async function ContaPagarPage(props: { params: Promise<{ id: stri
       : conta.dataVencimento < hoje
         ? { label: 'VENCIDA', cls: 'bg-rose-100 text-rose-800' }
         : { label: 'EM ABERTO', cls: 'bg-slate-100 text-slate-700' };
+
+  // Código pra pagar (Pix copia-e-cola da guia / linha do boleto) que está na
+  // observação — dono 02/12/2026: "o sistema deveria trazer o código do Pix, o QR
+  // Code... essa conta eu não consigo pagar". Só com saldo em aberto.
+  const codigoPagavel = !quitada && saldo > 0 ? codigoPagavelDaConta(conta.descricao, conta.observacao) : null;
+  const codigoEhPix = !!codigoPagavel?.startsWith('000201');
+  const qrPixSvg =
+    codigoPagavel && codigoEhPix
+      ? new QRCode({ content: codigoPagavel, padding: 2, width: 200, height: 200, color: '#0f172a', background: '#ffffff', ecl: 'M', join: true }).svg()
+      : '';
+  const podePagarPeloSistema = codigoPagavel ? await podePagarPix(user.id) : false;
+  // Pix "com vencimento" (cobv: guia do FGTS Digital) só vale até o "Pagar até" da
+  // guia; depois o banco recusa e precisa de guia nova do contador.
+  const pixGuiaVencido = codigoEhPix && !!codigoPagavel?.includes('/cobv/') && conta.dataVencimento < hoje;
 
   // "Paga por outra casa" (20/10/2026): lançamentos desta conta no encontro de contas
   const minhasCasas = await filiaisDoUsuario(user.id);
@@ -390,6 +407,49 @@ export default async function ContaPagarPage(props: { params: Promise<{ id: stri
           </p>
           {conta.observacao && <p className="mt-2 text-slate-500">{conta.observacao}</p>}
         </div>
+
+        {codigoPagavel && (
+          <div className="mt-5 rounded-xl border border-emerald-200 bg-white p-4">
+            <h2 className="text-sm font-semibold text-slate-900">
+              {codigoEhPix ? 'Pagar com Pix' : 'Pagar o boleto'}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {codigoEhPix
+                ? 'Lido da guia. Aponte a câmera do app do banco pro QR ou copie o código (Pix copia e cola).'
+                : 'Código de barras lido da guia/boleto.'}
+            </p>
+            {pixGuiaVencido && (
+              <p className="mt-2 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+                Guia vencida em {formatDate(conta.dataVencimento)}: o Pix da guia só vale até o &quot;Pagar até&quot; e o
+                banco recusa depois. Peça ao contador a guia atualizada (com encargos).
+              </p>
+            )}
+            <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-start">
+              {qrPixSvg && (
+                <div
+                  className="shrink-0 self-center rounded-lg border border-slate-200 p-1 sm:self-start"
+                  dangerouslySetInnerHTML={{ __html: qrPixSvg }}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <code className="block select-all break-all rounded-md bg-slate-50 p-2 font-mono text-[11px] text-slate-700">
+                  {codigoPagavel}
+                </code>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <CopiarCodigo codigo={codigoPagavel} />
+                  {podePagarPeloSistema && (
+                    <Link
+                      href={`/financeiro/pagar-conta?filialId=${conta.filialId}&contaId=${conta.id}`}
+                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+                    >
+                      Pagar pelo sistema (Inter)
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-slate-900">
