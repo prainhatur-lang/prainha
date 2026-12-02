@@ -24,6 +24,14 @@
 //   DSR das semanas com falta (campo 50 "líquido de N faltas e DSR"); no mês
 //   da saída o avo do 13º só conta com 15 dias trabalhados; férias seguem a
 //   escala do art. 130 (até 5 = 30 dias, 6–14 = 24, 15–23 = 18, 24–32 = 12).
+// - Médias das variáveis (dono 02/12/2026: "as verbas rescisórias têm que
+//   calcular todas, como manda a lei"): hora extra, adicional noturno, hora
+//   noturna reduzida e os reflexos no DSR pagos com habitualidade integram o
+//   13º (Lei 4.090), as férias + 1/3 (CLT art. 142 §§5º e 6º) e o aviso prévio
+//   indenizado (art. 487 §5º) — Súmulas 60 e 347 do TST, OJ 394 da SDI-1.
+//   Conta do contador: total do período ÷ meses do período = média; média ×
+//   avos/12. 13º = ano da saída; férias = período aquisitivo; aviso = últimos
+//   12 meses. Entra em `variaveis` (um valor por mês, com o mês da saída).
 
 import { calcularInss } from './folha-mensal';
 
@@ -130,6 +138,35 @@ export interface TrctInput {
   dsrPerdidos?: number;
   /** Faltas no período aquisitivo das férias (art. 130). Sem valor = as do mês. */
   faltasFerias?: number;
+  /**
+   * Variáveis de cada mês (hora extra, noturno, hora reduzida e reflexos no DSR),
+   * com o mês da saída. Entram pela média no 13º, férias + 1/3 e aviso indenizado.
+   */
+  variaveis?: VariavelTrct[];
+}
+
+export interface VariavelTrct {
+  comp: string; // AAAA-MM
+  valor: number;
+}
+
+/** Como a média das variáveis entrou em cada verba (pra tela mostrar a conta). */
+export interface MediasTrct {
+  /** Média mensal do ano da saída (total ÷ avos) e o que ela rendeu no 13º. */
+  total13: number;
+  media13: number;
+  valor13: number;
+  /** Média mensal do período aquisitivo e o que rendeu nas férias (sem o 1/3). */
+  totalFerias: number;
+  mediaFerias: number;
+  valorFerias: number;
+  /** 1/3 sobre as médias das férias. */
+  valorTerco: number;
+  /** Média dos últimos 12 meses e o que rendeu no aviso indenizado. */
+  mediaAviso: number;
+  valorAviso: number;
+  /** Tudo que as médias somaram ao termo. */
+  total: number;
 }
 
 /** Dias de férias pelo art. 130 da CLT conforme as faltas do período. */
@@ -164,6 +201,8 @@ export interface TrctCalc {
   multaFgts: number;
   dataLimite: string;
   avisos: string[];
+  /** Médias das variáveis; null quando não há variável nenhuma. */
+  medias: MediasTrct | null;
 }
 
 const r2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
@@ -305,6 +344,8 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   let diasAviso = 0;
   let fimProjetado = afastamento;
   let avisoIndenizado = 0;
+  let mediaAviso = 0;
+  let avisoMedia = 0;
   if (tipoTemAviso(tipo)) {
     if (tipo === 'pedido_demissao') {
       diasAviso = 30;
@@ -316,6 +357,16 @@ export function calcularTrct(input: TrctInput): TrctCalc {
         const dias = tipo === 'acordo' ? Math.round(diasAviso / 2) : diasAviso;
         avisoIndenizado = r2(diaria * dias);
         P('69', tipo === 'acordo' ? 'Aviso prévio indenizado (metade, art. 484-A)' : 'Aviso prévio indenizado', `${dias} dias`, avisoIndenizado);
+        // Média das variáveis dos últimos 12 meses (art. 487 §5º).
+        const compFim = afastamento.slice(0, 7);
+        const compIni12 = somarMeses(`${compFim}-01`, -11).slice(0, 7);
+        const compDe = admissao.slice(0, 7) > compIni12 ? admissao.slice(0, 7) : compIni12;
+        const nMeses = (Number(compFim.slice(0, 4)) - Number(compDe.slice(0, 4))) * 12 + Number(compFim.slice(5, 7)) - Number(compDe.slice(5, 7)) + 1;
+        const tot = (input.variaveis ?? []).reduce((s, v) => (v.valor > 0 && v.comp >= compDe && v.comp <= compFim ? s + v.valor : s), 0);
+        mediaAviso = nMeses > 0 ? r2(tot / nMeses) : 0;
+        avisoMedia = r2((mediaAviso / 30) * dias);
+        P('69', 'Média de hora extra e noturno no aviso prévio', `${dias} dias da média de R$ ${mediaAviso.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, avisoMedia);
+        avisoIndenizado = r2(avisoIndenizado + avisoMedia);
         fimProjetado = somarDiasYmd(afastamento, diasAviso);
       }
     }
@@ -351,10 +402,24 @@ export function calcularTrct(input: TrctInput): TrctCalc {
       avisos.push(`Com ${faltas} falta(s), o mês da saída ficou com menos de 15 dias trabalhados e perdeu o avo do 13º.`);
     }
   }
-  const dec = r2((salario / 12) * a13Trab);
-  const decAviso = r2((salario / 12) * Math.max(0, a13Proj - a13Trab));
-  P('63', '13º salário proporcional', `${a13Trab}/12`, dec);
-  P('70', '13º salário (aviso prévio indenizado)', `${a13Proj - a13Trab}/12`, decAviso);
+  // Médias das variáveis: soma dos meses de `de` a `ate` (AAAA-MM, inclusive).
+  const vars = (input.variaveis ?? []).filter((v) => v.valor > 0 && /^\d{4}-\d{2}$/.test(v.comp));
+  const somaVars = (de: string, ate: string) => r2(vars.reduce((s, v) => (v.comp >= de && v.comp <= ate ? s + v.valor : s), 0));
+  const compAf = afastamento.slice(0, 7);
+  const brl = (x: number) => x.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const decSal = r2((salario / 12) * a13Trab);
+  const decAvisoSal = r2((salario / 12) * Math.max(0, a13Proj - a13Trab));
+  P('63', '13º salário proporcional', `${a13Trab}/12`, decSal);
+  P('70', '13º salário (aviso prévio indenizado)', `${a13Proj - a13Trab}/12`, decAvisoSal);
+  const total13 = a13Trab > 0 ? somaVars(`${aa}-01`, compAf) : 0;
+  const media13 = a13Trab > 0 ? r2(total13 / a13Trab) : 0;
+  const decMedia = r2((media13 / 12) * a13Trab);
+  const decAvisoMedia = r2((media13 / 12) * Math.max(0, a13Proj - a13Trab));
+  P('63', 'Média de hora extra e noturno no 13º', `${a13Trab}/12 da média de R$ ${brl(media13)}`, decMedia);
+  P('70', 'Média de hora extra e noturno no 13º (aviso)', `${a13Proj - a13Trab}/12 da média de R$ ${brl(media13)}`, decAvisoMedia);
+  const dec = r2(decSal + decMedia);
+  const decAviso = r2(decAvisoSal + decAvisoMedia);
 
   const fer = perdeProporcionais ? { avos: 0, inicioPeriodo: admissao } : avosFerias(admissao, afastamento);
   const ferProj = perdeProporcionais ? fer : avosFerias(admissao, fimProjetado);
@@ -370,7 +435,26 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   P('66', 'Férias vencidas', `${venc} período(s)`, feriasVenc);
   P('65', 'Férias proporcionais', diasFerias < 30 ? `${fer.avos}/12 de ${diasFerias} dias` : `${fer.avos}/12`, feriasProp);
   P('71', 'Férias (aviso prévio indenizado)', `${avosProjExtra}/12`, feriasAviso);
-  P('68', 'Terço constitucional de férias', '1/3', r2((feriasVenc + feriasProp + feriasAviso) / 3));
+  // Médias nas férias: período aquisitivo em curso (total ÷ avos) e, nas
+  // vencidas, a média de cada período completo (total ÷ 12).
+  const compPeriodo = fer.inicioPeriodo.slice(0, 7);
+  const totalFerias = fer.avos > 0 ? somaVars(compPeriodo, compAf) : 0;
+  const mediaFerias = fer.avos > 0 ? r2(totalFerias / fer.avos) : 0;
+  const feriasPropMedia = r2((mediaFerias / 12) * fer.avos * fatorFerias);
+  const feriasAvisoMedia = r2((mediaFerias / 12) * avosProjExtra * fatorFerias);
+  let feriasVencMedia = 0;
+  for (let k = 1; k <= venc; k++) {
+    const de = somarMeses(fer.inicioPeriodo, -12 * k).slice(0, 7);
+    const ate = somarMeses(fer.inicioPeriodo, -12 * (k - 1) - 1).slice(0, 7);
+    feriasVencMedia += r2(somaVars(de, ate) / 12);
+  }
+  feriasVencMedia = r2(feriasVencMedia);
+  P('66', 'Média de hora extra e noturno nas férias vencidas', `${venc} período(s)`, feriasVencMedia);
+  P('65', 'Média de hora extra e noturno nas férias', `${fer.avos}/12 da média de R$ ${brl(mediaFerias)}`, feriasPropMedia);
+  P('71', 'Média de hora extra e noturno nas férias (aviso)', `${avosProjExtra}/12 da média de R$ ${brl(mediaFerias)}`, feriasAvisoMedia);
+  const feriasMedias = r2(feriasVencMedia + feriasPropMedia + feriasAvisoMedia);
+  const tercoMedias = r2(feriasMedias / 3);
+  P('68', 'Terço constitucional de férias', '1/3', r2((feriasVenc + feriasProp + feriasAviso + feriasMedias) / 3));
   if (tipo === 'justa_causa' && venc === 0 && anos >= 1) avisos.push('Justa causa ainda paga férias vencidas, se houver: confira se tem período não gozado.');
   if (anos >= 1 && venc === 0 && !perdeProporcionais) avisos.push(`Tem ${anos} ano(s) de casa: confira se há férias vencidas não gozadas.`);
 
@@ -435,5 +519,20 @@ export function calcularTrct(input: TrctInput): TrctCalc {
     // Pagamento em até 10 dias do fim do contrato (art. 477 §6).
     dataLimite: somarDiasYmd(afastamento, 10),
     avisos,
+    medias:
+      vars.length > 0
+        ? {
+            total13,
+            media13,
+            valor13: r2(decMedia + decAvisoMedia),
+            totalFerias,
+            mediaFerias,
+            valorFerias: feriasMedias,
+            valorTerco: tercoMedias,
+            mediaAviso,
+            valorAviso: avisoMedia,
+            total: r2(decMedia + decAvisoMedia + feriasMedias + tercoMedias + avisoMedia),
+          }
+        : null,
   };
 }

@@ -13,13 +13,18 @@
 // - 1ª parcela (até 30/11): metade do 13º, sem desconto.
 // - 2ª parcela (até 20/12): 13º inteiro − INSS (tabela própria, separada do
 //   salário) − 1ª parcela.
-// - Base: salário do cadastro + quebra de caixa. Médias de variáveis (adicional
-//   noturno, extras) e gorjeta NÃO entram aqui ainda — ver `avisosGerais`.
+// - Base: salário do cadastro + quebra de caixa + a MÉDIA de hora extra e
+//   noturno dos meses do ano que valem avo (dono 02/12/2026: "incluir em todo
+//   o sistema todas as verbas de acordo com a lei" — Lei 4.090, Súmula 60 do
+//   TST). A 1ª parcela segue sendo metade do salário (sem a média): a média
+//   entra na 2ª, como manda a regra do acerto. Gorjeta ainda NÃO entra.
 // - IRRF não é calculado: quem passa da faixa de isenção ganha aviso.
 
 import { db, schema } from '@concilia/db';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { calcularInss, diasDeAfastamento } from '@/lib/rh/folha-mensal';
+import { hojeBr } from '@/lib/datas';
+import { variaveisDosMesesEmLote } from '@/lib/rh/medias-variaveis-dados';
 import { admissaoNaFolha, afastamentosPorCpf, inicioAposDiariaPorCpf, quebraCaixaPorCpf } from '@/lib/rh/folha-mensal-dados';
 
 const r2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
@@ -44,6 +49,19 @@ export function calcularParcelas13(base: number, avos: number): Parcelas13 {
   const primeira = r2(integral / 2);
   const inss = calcularInss(integral);
   return { integral, primeira, inss, segunda: r2(integral - inss - primeira) };
+}
+
+/**
+ * Com a média de hora extra e noturno: o 13º inteiro leva a média, a 1ª parcela
+ * continua metade do salário (o que já foi pago até 30/11) e a diferença cai na 2ª.
+ */
+export function calcularParcelas13ComMedia(base: number, media: number, avos: number): Parcelas13 {
+  const semMedia = calcularParcelas13(base, avos);
+  if (!(media > 0)) return semMedia;
+  const a = Math.max(0, Math.min(12, Math.trunc(avos)));
+  const integral = r2(semMedia.integral + r2((media * a) / 12));
+  const inss = calcularInss(integral);
+  return { integral, primeira: semMedia.primeira, inss, segunda: r2(integral - inss - semMedia.primeira) };
 }
 
 interface Troca {
@@ -100,6 +118,11 @@ export interface Linha13 extends Parcelas13 {
   salario: number;
   quebraCaixa: number;
   base: number;
+  /** Média mensal de hora extra e noturno nos meses do ano que valem avo. */
+  mediaVariaveis: number;
+  /** Total de hora extra e noturno do ano e em quantos meses foi dividido. */
+  variaveisTotal: number;
+  variaveisMeses: number;
   avos: number;
   /** Dias de serviço como CLT mensal em cada mês (0 = jan). */
   diasPorMes: number[];
@@ -235,11 +258,43 @@ export async function decimoTerceiroDaCasa(filialId: string, ano: number): Promi
       salario,
       quebraCaixa,
       base,
+      mediaVariaveis: 0,
+      variaveisTotal: 0,
+      variaveisMeses: 0,
       avos,
       diasPorMes,
       avisos,
       ...p,
     });
+  }
+  // Média de hora extra e noturno do ano: contracheque do mês ou, sem ele, as
+  // horas do ponto no salário de hoje. Só os meses que valem avo, até o mês
+  // corrente; divide pelos meses com avo já decorridos.
+  const hoje = hojeBr();
+  const ate = fim < hoje ? fim : hoje;
+  const compAte = ate.slice(0, 7);
+  try {
+    const admissaoDe = new Map(funcs.map((f) => [f.id, f.dataAdmissao]));
+    const variaveis = await variaveisDosMesesEmLote(
+      linhas.map((l) => ({ id: l.funcionarioId, cpf: l.cpf, salario: l.salario, admissao: admissaoDe.get(l.funcionarioId) ?? ini })),
+      ate,
+      { incluirMesDeAte: true, desde: `${ano}-01` },
+    );
+    for (const l of linhas) {
+      const meses = variaveis.get(l.funcionarioId) ?? [];
+      const valeAvo = (comp: string) => comp.startsWith(`${ano}-`) && (l.diasPorMes[Number(comp.slice(5)) - 1] ?? 0) >= DIAS_PRA_VALER_AVO;
+      const total = r2(meses.filter((m) => valeAvo(m.comp)).reduce((s, m) => s + m.valor, 0));
+      const decorridos = l.diasPorMes.filter((d, i) => d >= DIAS_PRA_VALER_AVO && `${ano}-${String(i + 1).padStart(2, '0')}` <= compAte).length;
+      if (!(total > 0) || decorridos === 0) continue;
+      l.variaveisTotal = total;
+      l.variaveisMeses = decorridos;
+      l.mediaVariaveis = r2(total / decorridos);
+      Object.assign(l, calcularParcelas13ComMedia(l.base, l.mediaVariaveis, l.avos));
+      if (l.integral > AVISO_IRRF_ACIMA && !l.avisos.some((x) => x.startsWith('13º acima')))
+        l.avisos.push('13º acima de R$ 5.000: pode ter imposto de renda na 2ª parcela (o sistema não calcula).');
+    }
+  } catch {
+    // sem a média, as linhas ficam como antes (só salário)
   }
   linhas.sort((a, b) => a.nome.localeCompare(b.nome));
   fora.sort((a, b) => a.nome.localeCompare(b.nome));

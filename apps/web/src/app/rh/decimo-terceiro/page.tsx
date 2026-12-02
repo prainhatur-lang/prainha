@@ -216,6 +216,11 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
                           {brl(l.salario)} + quebra de caixa {brl(l.quebraCaixa)}
                         </p>
                       )}
+                      {l.mediaVariaveis > 0 && (
+                        <p className="text-[11px] text-sky-700">
+                          + média de hora extra e noturno {brl(l.mediaVariaveis)} ({brl(l.variaveisTotal)} ÷ {l.variaveisMeses} meses) — entra na 2ª parcela
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-center">
                       <p className="tabular-nums text-slate-900">{l.avos}/12</p>
@@ -277,7 +282,7 @@ export default async function DecimoTerceiroPage(props: { searchParams: Promise<
             <li>1ª parcela = metade do 13º, sem desconto. 2ª parcela = o 13º inteiro, menos o INSS, menos a 1ª.</li>
             <li>Dias afastado pelo INSS e meses como intermitente não contam (o intermitente recebe o 13º todo mês na folha).</li>
             <li>
-              Ainda não entram: média de adicional noturno e horas extras (acerto na 2ª parcela), gorjeta e imposto de renda.
+              A média de hora extra e adicional noturno do ano já entra (na 2ª parcela): contracheque do mês ou, sem ele, as horas do ponto no salário de hoje. Ainda não entram: gorjeta e imposto de renda.
             </li>
             <li>
               <span className="font-semibold text-slate-900">Quem saiu não tem 13º aqui:</span> a rescisão da contadora já vem

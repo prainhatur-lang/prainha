@@ -137,6 +137,8 @@ export function TrctForm(props: {
     feriadosMes?: string[];
     /** CLT mensal: a hora extra do 56.1 leva reflexo no DSR (campo 59). */
     reflexoDsrExtras?: boolean;
+    /** Hora extra e noturno de cada mês anterior ao da saída (pra média do 13º, férias e aviso). null = não se aplica. */
+    variaveisMeses?: { comp: string; valor: number; fonte: 'contracheque' | 'ponto'; detalhe: string }[] | null;
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
     /** Banco de horas até a saída; null = a pessoa não tem banco. */
@@ -270,6 +272,8 @@ export function TrctForm(props: {
     setDsrPerdidos(String(base?.dsr ?? 0));
   }
   const [faltasFerias, setFaltasFerias] = useState('');
+  // Médias de hora extra e noturno no 13º, férias, 1/3 e aviso: ligadas por padrão.
+  const [mediasLigadas, setMediasLigadas] = useState(true);
   const [extras, setExtras] = useState<{ descricao: string; valor: string; tipo: 'P' | 'D'; tributavel: boolean; codigo?: string }[]>(
     inicial.noturnoPartes && inicial.noturno > 0
       ? [
@@ -321,6 +325,31 @@ export function TrctForm(props: {
     : 0;
   const salFamiliaValor = dados.salFamilia.trim() ? num(dados.salFamilia) : salFamiliaAuto;
 
+  // Médias de hora extra e noturno (dono 02/12/2026: "as verbas rescisórias têm
+  // que calcular todas, como manda a lei"). Mês da saída = o noturno e a hora
+  // extra lançados aqui na tela; meses anteriores = contracheque ou ponto.
+  const variavelMesSaida =
+    Math.round(
+      (extras.reduce(
+        (t, e) =>
+          t +
+          (e.tipo === 'P' && e.tributavel && (['55', '56.1', '59'].includes(e.codigo ?? '') || /notur|hora extra|reduzida|dsr/i.test(e.descricao))
+            ? num(e.valor) || 0
+            : 0),
+        0,
+      ) +
+        valor561Banco +
+        reflexoDsr561) *
+        100,
+    ) / 100;
+  const variaveis = useMemo(() => {
+    if (!inicial.variaveisMeses || !mediasLigadas || !afastamento) return undefined;
+    const compSaida = afastamento.slice(0, 7);
+    const lista = inicial.variaveisMeses.filter((v) => v.comp < compSaida).map((v) => ({ comp: v.comp, valor: v.valor }));
+    if (variavelMesSaida > 0) lista.push({ comp: compSaida, valor: variavelMesSaida });
+    return lista;
+  }, [inicial.variaveisMeses, mediasLigadas, afastamento, variavelMesSaida]);
+
   const calc = useMemo(() => {
     if (!admissao || !afastamento || !(num(salario) > 0) || afastamento < admissao) return null;
     const ex: ExtraTrct[] = extras
@@ -362,8 +391,9 @@ export function TrctForm(props: {
       faltas: Number(faltas) || 0,
       dsrPerdidos: Number(dsrPerdidos) || 0,
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
+      variaveis,
     });
-  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
+  }, [variaveis, salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -704,6 +734,56 @@ export function TrctForm(props: {
           </div>
         )}
 
+        {inicial.variaveisMeses && (
+          <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={mediasLigadas} onChange={(e) => setMediasLigadas(e.target.checked)} />
+              Incluir as médias de hora extra e noturno no 13º, nas férias + 1/3 e no aviso
+            </label>
+            <p className="mt-1 text-xs text-sky-900">
+              A lei manda: o que a pessoa recebeu de hora extra e noturno entra, pela média dos meses, no 13º, nas férias e
+              no aviso indenizado. Mês com contracheque usa o valor pago; mês sem contracheque usa as horas do ponto no
+              salário de hoje.
+            </p>
+            {mediasLigadas && (
+              <>
+                <table className="mt-2 w-full text-xs">
+                  <tbody>
+                    {inicial.variaveisMeses
+                      .filter((v) => !afastamento || v.comp < afastamento.slice(0, 7))
+                      .map((v) => (
+                        <tr key={v.comp} className="border-t border-sky-200">
+                          <td className="py-0.5 pr-2 font-mono">{v.comp.slice(5)}/{v.comp.slice(0, 4)}</td>
+                          <td className="py-0.5 pr-2">{v.fonte === 'contracheque' ? 'contracheque' : 'ponto'} — {v.detalhe}</td>
+                          <td className="py-0.5 text-right font-mono">{v.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
+                        </tr>
+                      ))}
+                    {variavelMesSaida > 0 && afastamento && (
+                      <tr className="border-t border-sky-200">
+                        <td className="py-0.5 pr-2 font-mono">{afastamento.slice(5, 7)}/{afastamento.slice(0, 4)}</td>
+                        <td className="py-0.5 pr-2">mês da saída — noturno e hora extra lançados neste termo</td>
+                        <td className="py-0.5 text-right font-mono">{variavelMesSaida.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+                {calc?.medias ? (
+                  <ul className="mt-2 space-y-0.5 text-xs">
+                    <li>13º: total do ano {calc.medias.total13.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} → média {calc.medias.media13.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} por mês → entra <b>{calc.medias.valor13.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</b></li>
+                    <li>Férias: total do período {calc.medias.totalFerias.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} → média {calc.medias.mediaFerias.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} → entra <b>{calc.medias.valorFerias.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</b> + 1/3 de <b>{calc.medias.valorTerco.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</b></li>
+                    {calc.medias.valorAviso > 0 && (
+                      <li>Aviso indenizado: média dos últimos 12 meses {calc.medias.mediaAviso.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} → entra <b>{calc.medias.valorAviso.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</b></li>
+                    )}
+                    <li className="font-medium">Total das médias neste termo: {calc.medias.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</li>
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-xs">Nenhuma hora extra ou noturno no período: as médias ficam em zero.</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         <div>
           <p className={rotulo}>Outros proventos e descontos (vale, adiantamento, noturno…)</p>
           <div className="mt-1 space-y-2">
@@ -871,7 +951,7 @@ export function TrctForm(props: {
             {envio.fase === 'enviando' ? 'Enviando…' : '✍️ Enviar pra assinar (WhatsApp)'}
           </button>
           <span className="text-xs text-slate-500">
-            Confira com o contador antes de pagar. Médias de horas extras e comissões não entram sozinhas: lance em “outros proventos”.
+            Confira com o contador antes de pagar. As médias de hora extra e noturno já entram sozinhas (CLT mensal); comissão e gorjeta não: lance em “outros proventos”.
           </span>
         </div>
         {envio.fase === 'ok' && (

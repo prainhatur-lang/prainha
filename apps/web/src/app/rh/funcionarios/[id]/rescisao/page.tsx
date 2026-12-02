@@ -17,6 +17,7 @@ import { proximosFeriados } from '@/lib/reservas/feriados';
 import { faltasDoPonto, type FaltasDoPonto } from '@/lib/rh/trct-faltas';
 import { bancoDoTrct } from '@/lib/rh/trct-banco';
 import type { BancoTrct } from '@/lib/rh/trct-banco-conta';
+import { variaveisDosMeses, type VariavelMes } from '@/lib/rh/medias-variaveis-dados';
 import { TrctForm } from './trct-form';
 
 export const dynamic = 'force-dynamic';
@@ -70,6 +71,22 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
     } catch {
       noturno = 0;
       noturnoPartes = null;
+    }
+  }
+
+  // Médias de hora extra e noturno (dono 02/12/2026): o que a pessoa recebeu de
+  // variável nos meses ANTERIORES ao da saída entra, pela média, no 13º, nas
+  // férias + 1/3 e no aviso indenizado. O mês da saída a tela soma sozinha.
+  // null = não é CLT mensal (intermitente recebe 13º e férias a cada pagamento).
+  let variaveisMeses: VariavelMes[] | null = null;
+  if (f.cpf && f.regimeSalarial === 'clt_mensal' && Number(f.salarioBase) > 0) {
+    try {
+      variaveisMeses = await variaveisDosMeses(
+        { id: f.id, cpf: f.cpf, salario: Number(f.salarioBase), admissao: f.dataAdmissao },
+        afastamento,
+      );
+    } catch {
+      variaveisMeses = [];
     }
   }
 
@@ -186,6 +203,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             noturnoPartes,
             feriadosMes,
             reflexoDsrExtras: f.regimeSalarial === 'clt_mensal',
+            variaveisMeses,
             salFamilia,
             faltasPonto,
             bancoHoras,

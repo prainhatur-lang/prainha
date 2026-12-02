@@ -112,6 +112,17 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   27/11/2026: 6 ÷ 21, não 7 ÷ 23 do mês cheio). `diasDsr`/`fatorDsr` em
   `lib/rh/folha-mensal.ts` — nunca fração fixa. A hora extra do banco (56.1) leva o
   reflexo no termo. O intermitente segue com o DSR de 1/6 (rubrica 9438), como o contador.
+- **Média de hora extra e noturno entra no 13º, nas férias + 1/3 e no aviso:** o que
+  é pago com habitualidade (hora extra, adicional noturno, hora reduzida e os reflexos
+  no DSR) integra essas verbas (Lei 4.090, CLT art. 142 §§5º/6º e art. 487 §5º;
+  Súmulas 60 e 347 — dono 02/12/2026: "as verbas rescisórias têm que calcular todas,
+  como manda a lei"). Valor de cada mês: o contracheque; sem ele, as horas noturnas do
+  ponto no salário de HOJE — só mês em que a pessoa era CLT mensal. Vem de
+  `lib/rh/medias-variaveis-dados.ts` (`variaveisDosMeses`/`variaveisDosMesesEmLote`,
+  sempre em lote pra lista de pessoas); o TRCT recebe em `variaveis` e mostra em
+  `medias`; no 13º a média cai na 2ª parcela (a 1ª segue metade do salário). Conta
+  nova de 13º, férias ou rescisão usa essa lib, nunca só o salário-base. Ainda fora
+  (decisão do dono): gorjeta, noturno do intermitente e IR do 13º.
 - **Banco de horas: limite de 6 meses, alerta aos 4:** hora de banco não pode passar
   de **6 meses** sem ser compensada; com **4 meses** já entra em alerta (dono
   19/11/2026). Saldo positivo em alerta tem que virar folga antes de vencer; passou
