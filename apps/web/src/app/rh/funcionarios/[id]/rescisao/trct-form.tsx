@@ -15,7 +15,7 @@ import {
   type TipoRescisao,
 } from '@/lib/rh/trct';
 import type { FaltasDoPonto } from '@/lib/rh/trct-faltas';
-import { TETO_SALARIO_FAMILIA } from '@/lib/rh/folha-mensal';
+import { TETO_SALARIO_FAMILIA, diasDsr } from '@/lib/rh/folha-mensal';
 import { abaterFaltasNoBanco, valorHoraExtra50, type BancoTrct } from '@/lib/rh/trct-banco-conta';
 import { fmtHoras, fmtSaldo } from '@/lib/rh/banco-horas';
 
@@ -133,6 +133,10 @@ export function TrctForm(props: {
     noturno: number;
     /** O mesmo noturno aberto em adicional (25), hora reduzida (219) e reflexos no DSR (250+854). */
     noturnoPartes?: { adicional: number; reduzida: number; dsr: number } | null;
+    /** Feriados do mês da saída (pro reflexo das horas extras no DSR). */
+    feriadosMes?: string[];
+    /** CLT mensal: a hora extra do 56.1 leva reflexo no DSR (campo 59). */
+    reflexoDsrExtras?: boolean;
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
     /** Banco de horas até a saída; null = a pessoa não tem banco. */
@@ -294,13 +298,23 @@ export function TrctForm(props: {
   const valor561Auto = bancoLigado && abatimento ? valorHoraExtra50(num(salario) || 0, abatimento.extraMin) : 0;
   const valor561Banco = bancoLigado ? (valor561.trim() ? num(valor561) || 0 : valor561Auto) : 0;
   const horas561 = bancoLigado && abatimento && abatimento.extraMin > 0 ? fmtHoras(abatimento.extraMin) : '';
+  // Reflexo da hora extra no DSR (dono 02/12/2026): valor das horas ÷ dias úteis ×
+  // dias não úteis (domingos e feriados), contados só até o dia da saída.
+  const dsrSaida = useMemo(
+    () => (inicial.reflexoDsrExtras && afastamento ? diasDsr(afastamento.slice(0, 7), inicial.feriadosMes ?? [], afastamento) : null),
+    [inicial.reflexoDsrExtras, inicial.feriadosMes, afastamento],
+  );
+  const reflexoDsr561 =
+    dsrSaida && dsrSaida.uteis > 0 && valor561Banco > 0
+      ? Math.round(((valor561Banco * dsrSaida.descanso) / dsrSaida.uteis) * 100) / 100
+      : 0;
   const outro561 = extras.some((e) => e.tipo === 'P' && e.codigo === '56.1' && num(e.valor) > 0);
   // Teto do salário-família (norma trabalhista, dono 19/11/2026): remuneração
   // mensal acima de TETO_SALARIO_FAMILIA não recebe. Aqui a remuneração é o
   // salário do mês cheio + os proventos tributáveis lançados (noturno etc.).
   // Só zera o valor AUTOMÁTICO; o que for digitado no campo 62 continua valendo.
   const remuneracaoSalFamilia =
-    num(salario) + extras.reduce((t, e) => t + (e.tipo === 'P' && e.tributavel ? num(e.valor) || 0 : 0), 0) + valor561Banco;
+    num(salario) + extras.reduce((t, e) => t + (e.tipo === 'P' && e.tributavel ? num(e.valor) || 0 : 0), 0) + valor561Banco + reflexoDsr561;
   const salFamiliaPassaTeto = remuneracaoSalFamilia > TETO_SALARIO_FAMILIA;
   const salFamiliaAuto = inicial.salFamilia && !salFamiliaPassaTeto
     ? Math.round(inicial.salFamilia.cotas * inicial.salFamilia.valorCota * (diasMesSaida / 30) * 100) / 100
@@ -319,6 +333,15 @@ export function TrctForm(props: {
         tipo: 'P',
         tributavel: true,
         codigo: '56.1',
+      });
+    }
+    if (reflexoDsr561 > 0 && dsrSaida) {
+      ex.push({
+        descricao: `Reflexo das horas extras no DSR (${dsrSaida.descanso} dias não úteis ÷ ${dsrSaida.uteis} úteis)`,
+        valor: reflexoDsr561,
+        tipo: 'P',
+        tributavel: true,
+        codigo: '59',
       });
     }
     return calcularTrct({
@@ -340,7 +363,7 @@ export function TrctForm(props: {
       dsrPerdidos: Number(dsrPerdidos) || 0,
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
     });
-  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561]);
+  }, [salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -603,6 +626,12 @@ export function TrctForm(props: {
                 </span>
               </span>
             </label>
+            {reflexoDsr561 > 0 && dsrSaida && (
+              <p className="mt-2 text-xs text-slate-600">
+                Reflexo das horas extras no DSR (campo 59): R$ {fmtValor(valor561Banco)} ÷ {dsrSaida.uteis} dias úteis × {dsrSaida.descanso} não úteis ={' '}
+                <b>R$ {fmtValor(reflexoDsr561)}</b>, contando até o dia da saída.
+              </p>
+            )}
             {bancoLigado && (
               <div className="mt-2 grid gap-4 sm:grid-cols-3">
                 <label className={rotulo}>

@@ -94,17 +94,29 @@ function ultimoDia(comp: string): number {
   return new Date(Date.UTC(a, m, 0)).getUTCDate();
 }
 
-/** Domingos + feriados ÷ dias úteis do mês (fator do reflexo no DSR). */
-export function fatorDsr(comp: string, feriados: string[]): number {
+/** Dias de descanso (domingos + feriados) e dias úteis do mês, contados até `ate`
+ *  quando a pessoa sai no meio do mês. Norma do dono (02/12/2026, pela memória de
+ *  cálculo do contador na rescisão do Cauã Pablo, saída 27/11/2026: 6 ÷ 21): o
+ *  reflexo no DSR = valor das horas ÷ dias úteis × dias não úteis, e na rescisão
+ *  só entram os dias até a saída. */
+export function diasDsr(comp: string, feriados: string[], ate?: string | null): { descanso: number; uteis: number } {
   const [a, m] = comp.split('-').map(Number);
-  const n = ultimoDia(comp);
+  const ult = ultimoDia(comp);
+  const n = ate && ate.startsWith(comp) ? Math.min(ult, Number(ate.slice(8, 10)) || ult) : ult;
   const fer = new Set(feriados.filter((f) => f.startsWith(comp)));
   let descanso = 0;
   for (let d = 1; d <= n; d++) {
     const ymd = `${comp}-${String(d).padStart(2, '0')}`;
     if (new Date(Date.UTC(a, m - 1, d)).getUTCDay() === 0 || fer.has(ymd)) descanso++;
   }
-  return descanso / (n - descanso);
+  return { descanso, uteis: n - descanso };
+}
+
+/** Domingos + feriados ÷ dias úteis (fator do reflexo no DSR). Com `ate`, conta
+ *  só até o dia da saída. */
+export function fatorDsr(comp: string, feriados: string[], ate?: string | null): number {
+  const { descanso, uteis } = diasDsr(comp, feriados, ate);
+  return uteis > 0 ? descanso / uteis : 0;
 }
 
 const somaDias = (ymd: string, k: number) => {
@@ -241,7 +253,7 @@ export function calcularFolhaMensal(input: {
       const adic = r2(r2(hn) * hora * 0.2);
       const ficta = hn * (60 / 52.5 - 1);
       const vFicta = r2(ficta * r2(hora * 1.2 * 1.5));
-      const fator = fatorDsr(comp, input.feriados);
+      const fator = fatorDsr(comp, input.feriados, fim < fimMes ? fim : null);
       P('25', 'ADICIONAL NOTURNO (INFOR)', horasNoturnas, adic);
       P('219', 'HORA NOTURNA REDUZIDA', r2(ficta), vFicta);
       P('250', 'REFLEXO EXTRAS DSR', 0, vFicta * fator);

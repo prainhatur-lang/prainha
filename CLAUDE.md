@@ -105,6 +105,13 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   `fictos` (reduzida); o que se paga é a reduzida. Na folha mensal: rubrica 25
   (20% sobre a hora de relógio) + 219 (a diferença da hora reduzida). Nunca
   calcular noturno dividindo minuto de relógio por 60 e parando aí.
+- **Reflexo no DSR = valor das horas ÷ dias úteis × dias não úteis:** hora extra e
+  noturno do CLT mensal levam reflexo no descanso (rubricas 250 e 854; campo 59 do
+  TRCT): valor das horas calculadas ÷ dias úteis × domingos e feriados (dono
+  02/12/2026). Na rescisão só contam os dias **até a saída** (Cauã Pablo, saída
+  27/11/2026: 6 ÷ 21, não 7 ÷ 23 do mês cheio). `diasDsr`/`fatorDsr` em
+  `lib/rh/folha-mensal.ts` — nunca fração fixa. A hora extra do banco (56.1) leva o
+  reflexo no termo. O intermitente segue com o DSR de 1/6 (rubrica 9438), como o contador.
 - **Banco de horas: limite de 6 meses, alerta aos 4:** hora de banco não pode passar
   de **6 meses** sem ser compensada; com **4 meses** já entra em alerta (dono
   19/11/2026). Saldo positivo em alerta tem que virar folga antes de vencer; passou

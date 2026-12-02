@@ -42,6 +42,8 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
   // Adicional noturno do mês da saída, pelo ponto (mesma conta da folha calculada).
   let noturno = 0;
   let noturnoPartes: { adicional: number; reduzida: number; dsr: number } | null = null;
+  // Feriados do mês da saída: a tela usa pra calcular o reflexo das horas extras no DSR.
+  let feriadosMes: string[] = [];
   if (f.cpf && f.regimeSalarial === 'clt_mensal' && Number(f.salarioBase) > 0) {
     const comp = afastamento.slice(0, 7);
     const ini = `${comp}-01`;
@@ -50,6 +52,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
         horasDoMesPorCpf([f.cpf], ini, afastamento),
         proximosFeriados(ini, 31).then((l) => l.map((x) => x.data)),
       ]);
+      feriadosMes = feriados.filter((x) => x.startsWith(comp));
       const calc = calcularFolhaMensal({
         regime: 'clt_mensal',
         salario: Number(f.salarioBase),
@@ -181,6 +184,8 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             afastamento,
             noturno: Math.round(noturno * 100) / 100,
             noturnoPartes,
+            feriadosMes,
+            reflexoDsrExtras: f.regimeSalarial === 'clt_mensal',
             salFamilia,
             faltasPonto,
             bancoHoras,
