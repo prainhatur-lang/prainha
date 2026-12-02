@@ -14,6 +14,11 @@
 //            pela frente, entra pela sugestão (folga fixa + domingo da CCT) nos
 //            meses em que a casa já tem escala salva. Intermitente e diarista
 //            não: trabalham por chamada, a escala deles é do gerente.
+//            Sem folga fixa (sem jornada fixa nem ponto pra saber o dia) a
+//            sugestão sai sem folga na semana — essa NÃO se salva (dono
+//            02/12/2026: o Jefferson ganhou 30 dias seguidos de trabalho). A
+//            pessoa fica em `semFolga` e em Pendências da escala ("sem escala
+//            salva") até o gerente marcar a folga na grade.
 //
 // Idempotente; pode ser chamada quantas vezes for (rota do desligamento, tela
 // da escala, resumo diário).
@@ -30,6 +35,9 @@ export interface EscalaRefeita {
   voltas: Array<{ funcionarioId: string; nome: string; dias: number }>;
   /** Quem entrou e ganhou escala pela sugestão. */
   entradas: Array<{ funcionarioId: string; nome: string; cargo: string | null; admissao: string; de: string; ate: string; dias: number }>;
+  /** Quem entrou mas ficou sem escala: sem folga fixa, a sugestão não teria folga
+   *  na semana. Não é mudança — é aviso pro gerente marcar a folga na grade. */
+  semFolga: Array<{ funcionarioId: string; nome: string; cargo: string | null; admissao: string }>;
 }
 
 export function escalaMudou(r: EscalaRefeita | null | undefined): boolean {
@@ -41,7 +49,7 @@ async function q<T>(query: SQL): Promise<T[]> {
 }
 
 export async function refazerEscalaDaCasa(filialId: string, hoje: string, usuarioId: string | null): Promise<EscalaRefeita> {
-  const out: EscalaRefeita = { saidas: [], voltas: [], entradas: [] };
+  const out: EscalaRefeita = { saidas: [], voltas: [], entradas: [], semFolga: [] };
   const quem = usuarioId ? sql`${usuarioId}::uuid` : sql`NULL`;
 
   // --- Saída: depois do desligamento ninguém é esperado -------------------
@@ -117,11 +125,17 @@ export async function refazerEscalaDaCasa(filialId: string, hoje: string, usuari
     `);
     const valores: (typeof schema.rhEscalaDia.$inferInsert)[] = [];
     const resumo = new Map<string, EscalaRefeita['entradas'][number]>();
+    const semFolga = new Map<string, EscalaRefeita['semFolga'][number]>();
     for (const { mes } of meses) {
       const escala = await montarEscalaMes(filialId, mes, hoje);
       for (const n of novos) {
         const pessoa = escala.pessoas.find((p) => p.funcionarioId === n.id);
         if (!pessoa) continue;
+        // Sem folga fixa a sugestão não tem folga na semana: não salva, avisa.
+        if (pessoa.folgaFixa == null) {
+          semFolga.set(n.id, { funcionarioId: n.id, nome: n.nome, cargo: n.cargo, admissao: n.da });
+          continue;
+        }
         const inicio = n.da > hoje ? n.da : hoje;
         for (const [dia, folga] of Object.entries(pessoa.sugestao)) {
           if (dia < inicio) continue;
@@ -138,6 +152,7 @@ export async function refazerEscalaDaCasa(filialId: string, hoje: string, usuari
       await db.insert(schema.rhEscalaDia).values(valores).onConflictDoNothing();
       out.entradas.push(...resumo.values());
     }
+    for (const s of semFolga.values()) if (!resumo.has(s.funcionarioId)) out.semFolga.push(s);
   }
 
   return out;

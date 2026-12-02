@@ -170,6 +170,21 @@ export default async function EscalaMensalPage(props: { searchParams: Promise<SP
           </div>
         )}
 
+        {refeita && refeita.semFolga.length > 0 && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <p className="font-semibold">Entrou sem folga fixa — escala não gerada</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {refeita.semFolga.map((s) => (
+                <li key={s.funcionarioId}>
+                  {s.nome}
+                  {s.cargo ? ` (${s.cargo})` : ''} entrou em {s.admissao.slice(8, 10)}/{s.admissao.slice(5, 7)}: sem jornada fixa
+                  nem ponto pra saber o dia da folga, a sugestão sairia sem folga na semana. Marque a folga na grade e salve.
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {pendencias && <PendenciasEscalaAviso filialId={filial.id} pendencias={pendencias} podeEditar={podeEditar} />}
 
         <EscalaGrade

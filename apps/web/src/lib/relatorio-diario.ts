@@ -2080,7 +2080,12 @@ function linhasEscala(c: RelatorioCasa): string[] {
   }
   const MAX = 10;
   for (const e of p.entradas.slice(0, MAX)) {
-    const falta = [!e.motivo && 'por quê', !e.horaEntrada && 'horário', e.mesSemEscala && 'escala'].filter(Boolean);
+    const semFolgaFixa = r?.semFolga?.some((s) => s.funcionarioId === e.funcionarioId);
+    const falta = [
+      !e.motivo && 'por quê',
+      !e.horaEntrada && 'horário',
+      e.mesSemEscala && (semFolgaFixa ? 'escala (sem folga fixa: marcar a folga na grade)' : 'escala'),
+    ].filter(Boolean);
     L.push(`• 🆕 ${nome1(e.nome)}${e.cargo ? ` (${e.cargo})` : ''} entrou ${ddmm(e.admissao)} — falta: ${falta.join(', ')}`);
   }
   if (p.entradas.length > MAX) L.push(`• e mais ${p.entradas.length - MAX} pessoas novas`);
