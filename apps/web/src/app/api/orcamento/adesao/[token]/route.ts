@@ -65,7 +65,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
   if (!o) return erro('evento não encontrado', 404);
 
   const b = (await req.json().catch(() => null)) as
-    | { cpf?: string; telefone?: string; nome?: string; site?: string }
+    | { cpf?: string; telefone?: string; nome?: string; site?: string; aceite?: boolean }
     | null;
   if (!b) return erro('dados inválidos');
   if (typeof b.site === 'string' && b.site.trim()) return erro('não foi possível concluir');
@@ -88,6 +88,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
 
   if (insc?.status === 'pago') {
     return NextResponse.json({ status: 'pago', primeiroNome: primeiroNome(insc.nome), inscricao: insc.token });
+  }
+
+  // Aceite do cardápio e das condições vem antes do Pix (dono, 03/12/2026).
+  // Quem já pagou segue passando direto, como acima.
+  if (b.aceite !== true && !insc?.aceiteEm) {
+    return erro('Marque que leu e aceita o cardápio e as condições do evento.');
   }
 
   if (!insc || insc.status !== 'inscrito') {
@@ -168,6 +174,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
         token: novoTokenAdesao(),
         nomeFonte,
         ip,
+        aceiteEm: sql`now()`,
       })
       .onConflictDoNothing();
     [insc] = await db
@@ -186,6 +193,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
     if (insc.status !== 'inscrito') {
       insc = { ...insc, status: 'inscrito', pagamentoId: null, pagamentoQrcode: null };
     }
+  }
+
+  if (!insc.aceiteEm) {
+    // Inscrito de antes do aceite existir (ou corrida no insert): registra agora.
+    await db
+      .update(schema.orcamentoInscricao)
+      .set({ aceiteEm: sql`now()` })
+      .where(eq(schema.orcamentoInscricao.id, insc.id));
   }
 
   const nomeCurto = primeiroNome(insc.nome);

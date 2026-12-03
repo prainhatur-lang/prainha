@@ -31,6 +31,7 @@ export function InscricaoClient({ token, valor }: { token: string; valor: number
   const [telefone, setTelefone] = useState('');
   const [nome, setNome] = useState('');
   const [site, setSite] = useState('');
+  const [aceite, setAceite] = useState(false);
   const [precisaNome, setPrecisaNome] = useState(false);
   const [processando, setProcessando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -58,12 +59,16 @@ export function InscricaoClient({ token, valor }: { token: string; valor: number
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     setErro(null);
+    if (!aceite) {
+      setErro('Marque que leu e aceita o cardápio e as condições do evento.');
+      return;
+    }
     setProcessando(true);
     try {
       const r = await fetch(`/api/orcamento/adesao/${token}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cpf, telefone, nome: nome.trim() || undefined, site }),
+        body: JSON.stringify({ cpf, telefone, nome: nome.trim() || undefined, site, aceite }),
       });
       const d = await r.json().catch(() => null);
       if (d?.precisaNome) {
@@ -209,14 +214,24 @@ export function InscricaoClient({ token, valor }: { token: string; valor: number
         className="hidden"
       />
 
+      <label className="mt-4 flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+        <input
+          type="checkbox"
+          checked={aceite}
+          onChange={(e) => setAceite(e.target.checked)}
+          className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-600"
+        />
+        <span>Li e aceito o cardápio, o que está incluso e as condições do evento descritos acima.</span>
+      </label>
+
       {erro && <p className="mt-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">{erro}</p>}
 
       <button
         type="submit"
-        disabled={processando}
+        disabled={processando || !aceite}
         className="mt-4 w-full rounded-md bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
       >
-        {processando ? 'Um instante…' : `Continuar e pagar ${brl(valor)} via Pix`}
+        {processando ? 'Um instante…' : `Aceitar e pagar ${brl(valor)} via Pix`}
       </button>
     </form>
   );

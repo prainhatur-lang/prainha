@@ -175,6 +175,8 @@ export const orcamentoInscricao = pgTable(
     /** De onde veio o nome: cadastro | spc | digitado */
     nomeFonte: varchar('nome_fonte', { length: 12 }),
     ip: varchar('ip', { length: 64 }),
+    /** Quando a pessoa marcou "li e aceito" o cardápio e as condições do evento. */
+    aceiteEm: timestamp('aceite_em', { withTimezone: true }),
     criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
     atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
   },
