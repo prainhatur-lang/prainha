@@ -284,6 +284,7 @@
     "migrate:ponto-celular": "tsx scripts/migrate-ponto-celular.ts",
     "migrate:ponto-pendencia-escala": "tsx scripts/migrate-ponto-pendencia-escala.ts",
     "migrate:orcamento-adesao": "tsx scripts/migrate-orcamento-adesao.ts",
+    "migrate:orcamento-recebimento": "tsx scripts/migrate-orcamento-recebimento.ts",
     "migrate:atendimento-ia-uso": "tsx scripts/migrate-atendimento-ia-uso.ts",
     "migrate:ponto-cerca": "tsx scripts/migrate-ponto-cerca.ts",
     "migrate:ponto-selfie": "tsx scripts/migrate-ponto-selfie.ts",

@@ -1,7 +1,7 @@
 // Helpers server-side do módulo de orçamentos.
 
 import { db, schema } from '@concilia/db';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { calcularTotais, type LocalOpt } from '@/lib/orcamentos';
 
 /**
@@ -133,6 +133,17 @@ export interface RecebimentosOrcamento {
   entradaPagaEm: string | null;
   /** Links de cartão pagos, do mais antigo pro mais novo. */
   cartoes: Array<{ numero: number; valor: number; pagoEm: string | null; bandeira: string | null; cartaoFinal: string | null }>;
+  /** Lançados à mão (dinheiro em espécie, Pix/transferência fora do link),
+   *  do mais antigo pro mais novo. Excluídos não entram. */
+  manuais: Array<{
+    id: string;
+    forma: string;
+    valor: number;
+    recebidoEm: string;
+    comQuem: string | null;
+    observacao: string | null;
+    criadoPor: string | null;
+  }>;
   recebido: number;
   /** total − recebido (nunca negativo). Null quando o total é a combinar. */
   saldo: number | null;
@@ -173,13 +184,36 @@ export async function recebimentosDoOrcamento(
     bandeira: l.bandeira,
     cartaoFinal: l.cartaoFinal,
   }));
+  // Lançados à mão na tela do orçamento (dono 03/12/2026: cliente pagou em dinheiro).
+  const lancados = await db
+    .select()
+    .from(schema.orcamentoRecebimento)
+    .where(
+      and(
+        eq(schema.orcamentoRecebimento.orcamentoId, o.id),
+        isNull(schema.orcamentoRecebimento.excluidoEm),
+      ),
+    )
+    .orderBy(schema.orcamentoRecebimento.recebidoEm, schema.orcamentoRecebimento.criadoEm);
+  const manuais = lancados.map((m) => ({
+    id: m.id,
+    forma: m.forma,
+    valor: Number(m.valor),
+    recebidoEm: String(m.recebidoEm).slice(0, 10),
+    comQuem: m.comQuem,
+    observacao: m.observacao,
+    criadoPor: m.criadoPor,
+  }));
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  const recebido = r2(entradaPaga + cartoes.reduce((s, c) => s + c.valor, 0));
+  const recebido = r2(
+    entradaPaga + cartoes.reduce((s, c) => s + c.valor, 0) + manuais.reduce((s, m) => s + m.valor, 0),
+  );
   return {
     total: total == null ? null : r2(total),
     entradaPaga,
     entradaPagaEm: entradaPaga > 0 && o.pagoEm ? o.pagoEm.toISOString() : null,
     cartoes,
+    manuais,
     recebido,
     saldo: total == null ? null : Math.max(r2(total - recebido), 0),
   };

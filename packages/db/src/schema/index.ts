@@ -83,3 +83,4 @@ export * from './venda-pergunta';
 export * from './agua';
 export * from './mercadolivre';
 export * from './folha-arquivo-lote';
+export * from './orcamento-recebimento';
