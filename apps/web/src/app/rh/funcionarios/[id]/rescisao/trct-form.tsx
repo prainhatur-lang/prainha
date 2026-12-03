@@ -141,6 +141,8 @@ export function TrctForm(props: {
     variaveisMeses?: { comp: string; valor: number; fonte: 'contracheque' | 'ponto'; detalhe: string }[] | null;
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
+    /** 13º do ano da saída em contas a pagar: o pago abate no termo; o aberto vira aviso. */
+    decimo?: { pago: number; aberto: number } | null;
     /** Banco de horas até a saída; null = a pessoa não tem banco. */
     bancoHoras?: BancoTrct | null;
     /** Carta de pedido de demissão subida na ficha. */
@@ -212,7 +214,7 @@ export function TrctForm(props: {
   // Com a carta de pedido na ficha já vem marcado (é como o contador faz); dá pra desmarcar.
   const [art480, setArt480] = useState(!!inicial.cartaPedido && !intermitente);
   const [feriasVenc, setFeriasVenc] = useState('0');
-  const [adiant13, setAdiant13] = useState('');
+  const [adiant13, setAdiant13] = useState(inicial.decimo && inicial.decimo.pago > 0 ? inicial.decimo.pago.toFixed(2).replace('.', ',') : '');
   const [dependentes, setDependentes] = useState('0');
   const [saldoFgts, setSaldoFgts] = useState('');
   // Faltas: já vêm do ponto (dias sem batida fora da folga e sem atestado).
@@ -594,6 +596,17 @@ export function TrctForm(props: {
           <label className={rotulo}>
             13º já adiantado (R$)
             <input className={input} value={adiant13} onChange={(e) => setAdiant13(e.target.value)} inputMode="decimal" placeholder="0,00" />
+            {inicial.decimo && inicial.decimo.pago > 0 && (
+              <span className="mt-1 block text-[11px] font-normal text-emerald-800">
+                Veio do sistema: {inicial.decimo.pago.toFixed(2).replace('.', ',')} de 13º já pago este ano. Sai como desconto no termo.
+              </span>
+            )}
+            {inicial.decimo && inicial.decimo.aberto > 0 && (
+              <span className="mt-1 block text-[11px] font-medium text-red-700">
+                Tem 13º de {inicial.decimo.aberto.toFixed(2).replace('.', ',')} lançado e ainda NÃO pago. Quem saiu recebe o 13º aqui na
+                rescisão: excluir essa conta em 13º → Pagamentos e não pagar separado.
+              </span>
+            )}
           </label>
           <label className={rotulo}>
             Saldo do FGTS pra multa (R$)

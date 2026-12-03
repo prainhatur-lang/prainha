@@ -8,7 +8,7 @@ import { createClient } from '@/lib/supabase/server';
 import { exigirPerm } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { db, schema } from '@concilia/db';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, ilike, isNull } from 'drizzle-orm';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
 import { calcularFolhaMensal } from '@/lib/rh/folha-mensal';
@@ -114,6 +114,24 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
     }
   }
 
+  // 13º do ano da saída já lançado em contas a pagar (dono 03/12/2026: "se foi pago na rescisão não deveria
+  // abater?"). O que já foi PAGO vem preenchido em "13º já adiantado" (campo 102 do termo); o que está em
+  // aberto vira aviso: quem saiu recebe o 13º dentro da rescisão, a conta separada tem que ser excluída.
+  let decimo: { pago: number; aberto: number } | null = null;
+  if (cpfLimpo.length === 11) {
+    try {
+      const cp = schema.contaPagar;
+      const contas = await db
+        .select({ valor: cp.valor, pago: cp.dataPagamento })
+        .from(cp)
+        .where(and(ilike(cp.codigoReferencia, `d13%:${afastamento.slice(0, 4)}:%:${cpfLimpo}`), isNull(cp.dataDelete)));
+      const tot = (ls: typeof contas) => Math.round(ls.reduce((t, c) => t + Number(c.valor), 0) * 100) / 100;
+      decimo = { pago: tot(contas.filter((c) => c.pago)), aberto: tot(contas.filter((c) => !c.pago)) };
+    } catch {
+      decimo = null;
+    }
+  }
+
   // Banco de horas até a saída (dono 30/11/2026): falta com saldo sai do banco e
   // o que sobra entra no 56.1. Quem não tem banco = null, tela igual.
   let bancoHoras: BancoTrct | null = null;
@@ -207,6 +225,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             salFamilia,
             faltasPonto,
             bancoHoras,
+            decimo,
             cartaPedido: carta ? { nome: carta.nome ?? 'arquivo' } : null,
           }}
         />
