@@ -52,9 +52,9 @@ const litros = (pct: number | null, cap: number) =>
 
 /** Título e número grandes, letra condensada (fonte do próprio aparelho). */
 const COND = "font-['Barlow_Condensed','Roboto_Condensed','Arial_Narrow',system-ui,sans-serif] font-semibold leading-tight";
-const CARD = 'min-w-0 rounded-[10px] border border-[#d3dcdf] bg-white p-4';
-const H2 = `${COND} mb-3 text-[22px] text-[#14262b]`;
-const TAG = 'inline-block rounded-[5px] px-2 py-0.5 text-[13px] font-semibold';
+const CARD = 'min-w-0 rounded-[14px] border border-[#dde5e8] bg-white p-4 sm:p-[18px] shadow-[0_1px_2px_rgba(20,38,43,.05),0_8px_22px_rgba(20,38,43,.06)]';
+const H2 = `${COND} mb-3 border-l-4 border-[#3aa3c2] pl-2 text-[22px] text-[#14262b]`;
+const TAG = 'inline-block rounded-full px-2.5 py-0.5 text-[13px] font-semibold';
 const AGUA_TAG = 'bg-[#d7edf3] text-[#0d6f8a]';
 
 const TOM = {
@@ -205,8 +205,8 @@ function CartaoFiltros({
             {RELES.map((padrao, i) => e.nomes?.[i] || padrao).map((nome, i) => (
               <div
                 key={i}
-                className={`flex items-center justify-between gap-2 rounded-lg border border-l-[5px] border-[#d3dcdf] px-2.5 py-2 text-sm ${
-                  e.reles[i] ? 'border-l-[#3aa3c2] bg-[#d7edf3] text-[#0d6f8a]' : 'text-[#5b6f75]'
+                className={`flex items-center justify-between gap-2 rounded-[10px] border border-l-[6px] border-[#d3dcdf] px-2.5 py-2 text-sm ${
+                  e.reles[i] ? 'border-l-[#3aa3c2] bg-[#d7edf3] text-[#0d6f8a] shadow-[0_3px_10px_rgba(13,111,138,.12)]' : 'text-[#5b6f75]'
                 }`}
               >
                 <span className="min-w-0 truncate">{nome}</span>
@@ -258,7 +258,7 @@ function CartaoFiltros({
                   disabled={enviando !== null || travado}
                   onClick={() => pedir(tipo)}
                   title={travado ? 'As válvulas dos filtros ainda não foram instaladas' : undefined}
-                  className={`rounded-lg border px-3 py-2.5 text-sm font-semibold ${
+                  className={`rounded-[10px] border px-3 py-2.5 text-sm font-semibold transition focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#3aa3c2]/45 ${
                     enviando !== null || travado
                       ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400'
                       : 'border-[#0d6f8a] bg-white text-[#0d6f8a] hover:bg-[#eef2f3]'
@@ -401,7 +401,7 @@ function ControleValvulas({
   return (
     <div className={CARD}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className={`${COND} text-[22px] text-[#14262b]`}>Válvulas do barrilete</h2>
+        <h2 className={`${COND} border-l-4 border-[#3aa3c2] pl-2 text-[22px] text-[#14262b]`}>Válvulas do barrilete</h2>
         <span className={`${TAG} ${TOM[situacao[0]].tag}`}>{situacao[1]}</span>
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -413,8 +413,8 @@ function ControleValvulas({
           return (
             <div
               key={n}
-              className={`flex min-w-0 flex-col rounded-[10px] border-2 p-3 sm:p-4 ${
-                v ? 'border-[#3aa3c2] bg-[#d7edf3]' : 'border-[#d3dcdf] bg-white'
+              className={`flex min-w-0 flex-col rounded-[14px] border-2 p-3 sm:p-4 ${
+                v ? 'border-[#3aa3c2] bg-[linear-gradient(180deg,#e4f4f8,#cfe9f1)] shadow-[0_6px_16px_rgba(13,111,138,.16)]' : 'border-[#d3dcdf] bg-white'
               }`}
             >
               <div className={`${COND} text-lg sm:text-xl`}>{n === 1 ? 'V1 · Térrea' : 'V2 · Irrigação'}</div>
@@ -434,10 +434,10 @@ function ControleValvulas({
                   type="button"
                   disabled={trava}
                   onClick={() => pedir(n)}
-                  className={`mt-auto w-full rounded-lg border px-3 py-2.5 text-sm font-semibold ${
+                  className={`mt-auto w-full rounded-[10px] border px-3 py-3 text-sm font-semibold transition focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#3aa3c2]/45 ${
                     trava
                       ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-500'
-                      : 'border-[#0d6f8a] bg-[#0d6f8a] text-white hover:bg-[#0b5d74]'
+                      : 'border-[#0d6f8a] bg-[#0d6f8a] text-white shadow-[0_2px_6px_rgba(13,111,138,.22)] hover:bg-[#0b5d74] active:translate-y-px'
                   }`}
                 >
                   {jaEsta ? 'Em uso' : PEDIDOS[n === 1 ? 'abrir_v1' : 'abrir_v2']}
@@ -639,7 +639,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
     <section className="mx-auto grid max-w-[1180px] grid-cols-[minmax(0,1fr)] gap-4 px-4 py-5 text-[#14262b]">
       <div className="flex flex-wrap items-end justify-between gap-3">
        <div>
-        <h1 className={`${COND} text-[29px] sm:text-[34px]`}>Água do Prainha Bar</h1>
+        <h1 className={`${COND} text-[29px] text-[#0b4f63] sm:text-[34px]`}>Água do Prainha Bar</h1>
         <p className="text-sm text-[#5b6f75]">
           Poços, caixas e bombas
           {agora ? ` · ${new Date(agora).toLocaleTimeString('pt-BR', { timeZone: FUSO, hour: '2-digit', minute: '2-digit' })}` : ''}
@@ -717,8 +717,8 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
               <div key={c.nome} className="min-w-0">
                 <div className={`${COND} text-[17px] sm:text-xl`}>{c.nome}</div>
                 <div className="mt-0.5 min-h-[34px] text-xs text-[#5b6f75]">{c.nota}</div>
-                <div className={`relative mt-1.5 overflow-hidden rounded-b-lg border-2 border-t-0 border-[#14262b] bg-[#d7edf3] ${leitura ? 'h-[140px] sm:h-[170px]' : 'h-[84px]'}`}>
-                  <div className="absolute inset-x-0 bottom-0 bg-[#3aa3c2]" style={{ height: `${altura}%` }} />
+                <div className={`relative mt-1.5 overflow-hidden rounded-b-2xl border-[3px] border-t-0 border-[#27434b] bg-[#e6f3f7] bg-[repeating-linear-gradient(to_top,transparent_0,transparent_calc(25%-1px),rgba(20,38,43,.13)_calc(25%-1px),rgba(20,38,43,.13)_25%)] shadow-[inset_0_-10px_18px_rgba(13,111,138,.08),0_6px_14px_rgba(20,38,43,.08)] ${leitura ? 'h-[140px] sm:h-[170px]' : 'h-[84px]'}`}>
+                  <div className="absolute inset-x-0 bottom-0 bg-[linear-gradient(180deg,#62c3de_0,#3aa3c2_45%,#1f7f9d_100%)] shadow-[inset_0_3px_0_rgba(255,255,255,.55)]" style={{ height: `${altura}%` }} />
                   {minimos[c.chave] != null && (
                     <div
                       title={`mínimo ${minimos[c.chave]}%`}
@@ -726,7 +726,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                       style={{ bottom: `${minimos[c.chave]}%` }}
                     />
                   )}
-                  <div className={`${COND} absolute inset-x-0 top-2.5 text-center text-2xl sm:text-3xl`}>
+                  <div className={`${COND} absolute inset-x-0 top-2.5 text-center text-[26px] font-bold tabular-nums [text-shadow:0_0_6px_rgba(255,255,255,.95),0_0_14px_rgba(255,255,255,.8)] sm:text-[34px]`}>
                     {pct == null ? '—' : `${Math.round(pct)}%`}
                   </div>
                 </div>
@@ -770,7 +770,7 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                   ? (['fraco', 'Sem leitura'] as [Tom, string])
                   : estadoBomba(b, amp, correnteZero);
             return (
-              <div key={b.id} className={`flex min-w-0 flex-col rounded-lg border border-l-[5px] border-[#d3dcdf] p-3 ${TOM[tom].faixa}`}>
+              <div key={b.id} className={`flex min-w-0 flex-col rounded-xl border border-l-[6px] border-[#d3dcdf] bg-[#fbfcfc] p-3 ${TOM[tom].faixa}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <b className={`${COND} text-xl`}>{b.nome}</b>
                   <span className={`${TAG} ${TOM[tom].tag}`}>{rotulo}</span>
