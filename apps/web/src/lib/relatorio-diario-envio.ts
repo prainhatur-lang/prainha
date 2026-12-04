@@ -403,11 +403,23 @@ async function destinatarioPorTelefone(from: string): Promise<{ organizacaoId: s
 // Registro
 // ---------------------------------------------------------------------------
 
+/**
+ * O relatório de um dia só existe depois que o dia fecha (05:00 do dia seguinte).
+ * Registro gravado ANTES disso com o mesmo dia não é o relatório: de 02 a
+ * 04/12/2026 o aviso de "ponto fora da escala" gravou aqui como 'modelo' com o
+ * dia do ponto, e o cron das 07:00 achou que o Lula, o Cauã, a Márcia e a
+ * Lidiane já tinham recebido o faturamento daquele dia. Toda checagem de
+ * "já foi" do relatório diário leva esta condição.
+ */
+export function registroDepoisDoDiaFechar() {
+  return sql`${schema.relatorioDiarioEnvio.criadoEm} >= ((${schema.relatorioDiarioEnvio.dia} + 1)::timestamp + interval '5 hours') AT TIME ZONE 'America/Sao_Paulo'`;
+}
+
 export async function registrar(linha: {
   organizacaoId: string;
   dia: string;
   telefone: string;
-  canal: 'modelo' | 'texto' | 'toque' | 'mensal' | 'reservas';
+  canal: 'modelo' | 'texto' | 'toque' | 'mensal' | 'reservas' | 'ponto';
   origem: OrigemEnvio;
   ok: boolean;
   erro?: string | null;
@@ -685,6 +697,7 @@ export async function enviarRelatorioDiario(opts: {
           eq(schema.relatorioDiarioEnvio.origem, 'cron'),
           eq(schema.relatorioDiarioEnvio.ok, true),
           inArray(schema.relatorioDiarioEnvio.canal, ['texto', 'modelo']),
+          registroDepoisDoDiaFechar(),
         ),
       );
     jaRecebeu = new Set(feitos.map((f) => f.telefone));

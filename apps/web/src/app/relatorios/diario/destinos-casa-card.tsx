@@ -202,6 +202,14 @@ export function DestinosCasaCard({ organizacaoId, destinos, filiais, ontem }: Pr
                   />
                   Dia 01 (mês anterior)
                 </label>
+                <label className="flex items-center gap-1.5" title="Desmarcado: a pessoa recebe só o faturamento">
+                  <input
+                    type="checkbox"
+                    checked={l.ponto !== false}
+                    onChange={(e) => muda(l.chave, (x) => ({ ...x, ponto: e.target.checked }))}
+                  />
+                  Aviso de ponto fora da escala (gerente libera)
+                </label>
               </fieldset>
             </div>
           </div>

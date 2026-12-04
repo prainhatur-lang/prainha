@@ -11,7 +11,7 @@ import { db, schema } from '@concilia/db';
 import type { DestinoCasaConfig } from '@concilia/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { faturamentoDoDia, faturamentoSemServico, montarRelatorioFiliais, reais, rotuloDia, somaDias, ultimoDiaFechado, type RelatorioCasa } from './relatorio-diario';
-import { enviarModelo, registrar, type OrigemEnvio } from './relatorio-diario-envio';
+import { enviarModelo, registrar, registroDepoisDoDiaFechar, type OrigemEnvio } from './relatorio-diario-envio';
 
 export interface DestinoCasa {
   nome: string;
@@ -157,6 +157,8 @@ export async function enviarRelatoriosPorCasa(origem: OrigemEnvio = 'cron'): Pro
             eq(schema.relatorioDiarioEnvio.telefone, d.telefone),
             eq(schema.relatorioDiarioEnvio.ok, true),
             inArray(schema.relatorioDiarioEnvio.canal, ['texto', 'modelo']),
+            // aviso de ponto gravado no próprio dia não conta como relatório enviado
+            registroDepoisDoDiaFechar(),
           ),
         );
       const jaFoi = new Set(feitos.map((f) => String(f.dia)));
@@ -321,13 +323,15 @@ export function linhaMesSemServico(filial: { id: string; nome: string }, primeir
 
 /**
  * Dia 01 (a partir do 1º dia operacional do mês já fechado): manda o mês
- * anterior pra cada destino que ainda não recebeu. Fora do dia 01 não faz
- * nada, a não ser com `forcar`, que manda o último mês fechado.
+ * anterior pra cada destino que ainda não recebeu. Até o dia 05 o cron tenta de
+ * novo quem ficou sem (o registro ok do mês trava a repetição) — em 01/12/2026
+ * o cron do relatório não rodou e novembro não foi pra ninguém por casa. Depois
+ * do dia 05 não faz nada, a não ser com `forcar`, que manda o último mês fechado.
  */
 export async function enviarMesPorCasa(origem: OrigemEnvio = 'cron', forcar = false): Promise<ResultadoCasa[]> {
   const ontem = ultimoDiaFechado();
   const hoje = somaDias(ontem, 1);
-  if (!forcar && hoje.slice(8, 10) !== '01') return [];
+  if (!forcar && hoje.slice(8, 10) > '05') return [];
   const mes = mesAnterior(hoje);
   const saida: ResultadoCasa[] = [];
   for (const organizacaoId of await organizacoesComDestino()) {

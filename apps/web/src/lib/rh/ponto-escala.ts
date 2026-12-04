@@ -627,7 +627,8 @@ export async function gerentesDoPonto(
     .limit(1);
   const base = cfg?.destinos
     ? cfg.destinos.filter((d) => d.ativo && d.filialIds.includes(filialId))
-    : (await destinosDaOrganizacao(organizacaoId)).filter((d) => d.filialIds.includes(filialId));
+    : // quem está marcado como "só faturamento" (ponto: false) não recebe o aviso
+      (await destinosDaOrganizacao(organizacaoId)).filter((d) => d.filialIds.includes(filialId) && d.ponto !== false);
   const vistos = new Set<string>();
   const out: Array<{ nome: string; telefone: string }> = [];
   for (const d of base) {
@@ -670,7 +671,9 @@ export async function notificarPendencia(id: string): Promise<void> {
       organizacaoId: p.organizacaoId,
       dia: p.dia,
       telefone: g.telefone,
-      canal,
+      // 'ponto', não 'modelo'/'texto': esses dois são o relatório do dia, e o
+      // cron das 07:00 pulava o faturamento de quem tinha recebido aviso de ponto
+      canal: 'ponto',
       origem: 'cron',
       ok: !!r.waMessageId,
       erro: r.erro ?? null,

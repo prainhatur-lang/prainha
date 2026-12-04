@@ -65,6 +65,8 @@ export async function POST(req: Request) {
       diario: b(bruto?.diario),
       mensal: b(bruto?.mensal),
       desde,
+      // ausente = recebe o aviso de ponto (como era); só false desliga
+      ponto: bruto?.ponto !== false,
     });
   }
   await salvarDestinosCasa(org.id, destinos, guard.user.id);

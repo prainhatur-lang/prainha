@@ -60,6 +60,8 @@ const CANAL: Record<string, string> = {
   texto: 'relatório completo',
   toque: 'pediu o relatório',
   mensal: 'resultado do mês',
+  reservas: 'reservas do dia',
+  ponto: 'aviso de ponto fora da escala',
 };
 const ORIGEM: Record<string, string> = {
   cron: 'automático das 07:00',

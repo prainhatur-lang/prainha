@@ -23,6 +23,12 @@ export interface DestinoCasaConfig {
   mensal: boolean;
   /** primeiro dia que a pessoa recebe (YYYY-MM-DD) */
   desde: string;
+  /**
+   * Recebe também o aviso de ponto fora da escala pra liberar (gerente).
+   * Ausente = true (como era). false = só o faturamento — o Lula (Mar) é só
+   * faturamento diário e mensal, não libera ponto (dono, 04/12/2026).
+   */
+  ponto?: boolean;
 }
 
 /** Quem recebe às 07:00 a lista de reservas de hoje (20/10/2026). */
