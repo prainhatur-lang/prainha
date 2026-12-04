@@ -9,7 +9,7 @@
 import { db, schema } from '@concilia/db';
 import { and, desc, eq, gte, inArray, isNull, lt, lte } from 'drizzle-orm';
 import { calcularDia, faltaIntervalo, minutosDoDia, minutosNoturnos, type Batida } from './calcular-ponto';
-import type { DiaHoras } from './folha-mensal';
+import { TETO_SALARIO_FAMILIA, type DiaHoras } from './folha-mensal';
 import { batidasPelaEscala, pendenciasEscalaPorChave } from './ponto-escala';
 
 /** Salário mínimo 2026 (base da quebra de caixa do intermitente). */
@@ -133,9 +133,22 @@ export async function salarioFamiliaPorCpf(cpfs: string[], comp: string): Promis
   for (const l of linhas) {
     const cpf = String(l.cpf ?? '').replace(/\D/g, '');
     if (!alvo.has(cpf) || vistos.has(cpf)) continue;
-    vistos.add(cpf);
-    const r = ((l.rubricas as { codigo: string; referencia: number; valor: number }[] | null) ?? []).find((x) => x.codigo === '995');
-    if (r && r.referencia > 0 && r.valor > 0) saida.set(cpf, { cotas: r.referencia, valorCota: Math.round((r.valor / r.referencia) * 100) / 100 });
+    const rubricas = (l.rubricas as { codigo: string; tipo?: string; referencia: number; valor: number }[] | null) ?? [];
+    const r = rubricas.find((x) => x.codigo === '995');
+    if (r && r.referencia > 0 && r.valor > 0) {
+      vistos.add(cpf);
+      saida.set(cpf, { cotas: r.referencia, valorCota: Math.round((r.valor / r.referencia) * 100) / 100 });
+      continue;
+    }
+    // Folha sem a rubrica 995: se foi porque a remuneração daquele mês passou do
+    // teto, a pessoa continua tendo as cotas e vale a folha anterior (dono
+    // 04/12/2026, caso Adenilson Leandro, Tabuará: out/2026 acima do teto, sem
+    // 995, e novembro saiu sem salário-família). Abaixo do teto e sem 995, o
+    // contador parou de pagar: segue sem cota, como antes.
+    const remuneracao = rubricas
+      .filter((x) => x.tipo === 'P' && x.codigo !== '995' && x.codigo !== '9441')
+      .reduce((t, x) => t + (Number(x.valor) || 0), 0);
+    if (remuneracao <= TETO_SALARIO_FAMILIA) vistos.add(cpf);
   }
   return saida;
 }
