@@ -161,7 +161,12 @@ export async function proxy(request: NextRequest) {
     // Guias de imposto pelo link do contador (INSS, FGTS, DARF…): a rota vale
     // pelo token assinado do link (?t=), sem login — o contador logado no RH
     // com o usuário de consulta tomava 403 ao subir a guia (dono 19/11/2026).
-    !path.startsWith('/api/contador/impostos/')
+    !path.startsWith('/api/contador/impostos/') &&
+    // Salário e função pela ficha (dono 04/12/2026: o RH do contador acessa o
+    // funcionário, confere a documentação e altera salário e função). Só o
+    // PATCH do cadastro passa; a rota aceita desse login apenas esses campos
+    // e exige a permissão funcionario.salario_funcao.
+    !(request.method === 'PATCH' && /^\/api\/rh\/funcionario\/[0-9a-f-]{36}$/i.test(path))
   ) {
     return NextResponse.json(
       { error: 'Usuário só de consulta: não pode alterar informações.' },

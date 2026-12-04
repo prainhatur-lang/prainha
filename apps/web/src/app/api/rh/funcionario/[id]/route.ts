@@ -69,6 +69,36 @@ async function carregar(id: string, userId: string) {
   return { status: 200 as const, fn };
 }
 
+/** Campos que o login só de consulta (RH do contador) pode alterar. */
+const CAMPOS_SALARIO_FUNCAO = ['salarioBase', 'cargo', 'cargoRegistro', 'cbo'] as const;
+
+/** Deixa em `d` só salário e função. Devolve a mensagem de recusa quando o
+ *  pedido tenta mudar outra coisa; campo igual ao gravado só é descartado. */
+function restringirASalarioEFuncao(
+  d: z.infer<typeof Body>,
+  fn: typeof schema.funcionario.$inferSelect,
+): string | null {
+  const msg = 'Seu acesso altera só salário e função (cargo, cargo na carteira e CBO). Os outros dados do cadastro são só consulta.';
+  if (d.ativo === false || d.dataDesligamento !== undefined || d.religar || d.filiaisExtras !== undefined) return msg;
+  const igual = (a: unknown, b: unknown) => String(a ?? '').trim() === String(b ?? '').trim();
+  const atual = fn as unknown as Record<string, unknown>;
+  const pedido = d as Record<string, unknown>;
+  for (const k of Object.keys(pedido)) {
+    if ((CAMPOS_SALARIO_FUNCAO as readonly string[]).includes(k)) continue;
+    // Marcas que o formulário sempre manda e não são dado da pessoa.
+    if (k === 'precisaRevisao' || k === 'revincularExtras' || k === 'ativo') { delete pedido[k]; continue; }
+    if (pedido[k] !== undefined && !igual(pedido[k], atual[k])) return msg;
+    delete pedido[k];
+  }
+  // Salário igual em valor (1670 × 1670.00) não conta como mudança.
+  if (d.salarioBase != null && fn.salarioBase != null && Number(d.salarioBase) === Number(fn.salarioBase)) {
+    delete d.salarioBase;
+  }
+  // Sem regime não há salário: o formulário manda null e não é pra apagar nada.
+  if (d.salarioBase === null && !fn.regimeSalarial) delete d.salarioBase;
+  return null;
+}
+
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -86,8 +116,23 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const d = parsed.data;
 
   const ehDesligamento = d.ativo === false || d.dataDesligamento !== undefined || d.religar === true;
-  const semPerm = await negarSemPerm(user.id, ehDesligamento ? 'funcionario.desligar' : 'funcionario.update');
-  if (semPerm) return semPerm;
+  // Login só de consulta (RH do contador): altera SÓ salário e função (dono
+  // 04/12/2026). O formulário manda o cadastro inteiro: o que veio igual ao
+  // gravado é ignorado; qualquer outro campo diferente é recusado.
+  const soConsulta = user.app_metadata?.somente_leitura === true;
+  if (soConsulta) {
+    const semPermConsulta = await negarSemPerm(user.id, 'funcionario.salario_funcao');
+    if (semPermConsulta) return semPermConsulta;
+    const recusa = restringirASalarioEFuncao(d, check.fn);
+    if (recusa) return NextResponse.json({ error: recusa }, { status: 403 });
+    console.log(
+      `[funcionario] salário/função alterado pelo login de consulta ${user.email} em ${check.fn.nome} (${id}):`,
+      JSON.stringify(d),
+    );
+  } else {
+    const semPerm = await negarSemPerm(user.id, ehDesligamento ? 'funcionario.desligar' : 'funcionario.update');
+    if (semPerm) return semPerm;
+  }
 
   const set: Record<string, unknown> = { atualizadoEm: new Date() };
   if (d.nome !== undefined) set.nome = d.nome.trim();
