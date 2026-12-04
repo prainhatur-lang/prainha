@@ -373,3 +373,35 @@ export async function enviarMesPorCasa(origem: OrigemEnvio = 'cron', forcar = fa
   }
   return saida;
 }
+
+/**
+ * Manda o resultado do último mês fechado pra UM destino por casa, mesmo que já
+ * tenha ido (04/12/2026: novembro não saiu no dia 01 e o dono pediu "manda
+ * agora o que faltou pro Lula" — o envio do mês não tinha filtro por pessoa).
+ */
+export async function reenviarMesCasa(
+  organizacaoId: string,
+  telefone: string,
+  origem: OrigemEnvio = 'manual',
+): Promise<ResultadoCasa[]> {
+  const d = (await destinosDaOrganizacao(organizacaoId)).find((x) => x.telefone === telefone);
+  if (!d) throw new Error('destino não encontrado');
+  const filiais = await filiaisDe(organizacaoId, d.filialIds);
+  if (!filiais.length) throw new Error('destino sem casa');
+  const mes = mesAnterior(somaDias(ultimoDiaFechado(), 1));
+  const linhas: string[] = [];
+  for (const f of filiais) linhas.push(await linhaMes(f, mes, d.comServico, d.itens));
+  const m = await enviarModelo(d.telefone, mes, linhas.join(' | '), rotuloMes(mes));
+  await registrar({
+    organizacaoId,
+    dia: mes,
+    telefone: d.telefone,
+    canal: 'mensal',
+    origem,
+    ok: !!m.waMessageId,
+    erro: m.erro ?? null,
+    waMessageId: m.waMessageId,
+    phoneNumberId: m.phoneNumberId || null,
+  });
+  return [{ nome: d.nome, telefone: d.telefone, dia: mes, ok: !!m.waMessageId, erro: m.erro }];
+}
