@@ -294,7 +294,14 @@ export function calcularFolhaMensal(input: {
     if (dias.length === 0) avisos.push('Sem ponto no mês: intermitente sem horas não recebe.');
   }
 
-  if (ini <= fim && input.salarioFamilia && input.salarioFamilia.cotas > 0) {
+  // Intermitente sem nenhuma hora no mês não tem remuneração, então não tem
+  // salário-família (dono 04/12/2026, caso Geovana Querino, Bar, 11/2026: zero
+  // horas e a folha mostrava R$ 67,54 a pagar, só a cota). CLT mensal segue igual.
+  const intermitenteSemHoras = regime !== 'clt_mensal' && min <= 0;
+  if (ini <= fim && intermitenteSemHoras && input.salarioFamilia && input.salarioFamilia.cotas > 0) {
+    avisos.push('Sem salário-família: intermitente sem horas no mês não recebe a cota.');
+  }
+  if (ini <= fim && !intermitenteSemHoras && input.salarioFamilia && input.salarioFamilia.cotas > 0) {
     const sf = input.salarioFamilia;
     // Teto do salário-família (contador 10/11/2026, caso Maria Daniele): só tem
     // direito quem ganha no mês até o teto. A remuneração é a soma dos proventos
