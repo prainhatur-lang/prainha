@@ -29,7 +29,7 @@ import { somarDias } from '@/lib/rh/dia-operacional';
 import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 import { FATOR_CLT, FATOR_INTERMITENTE } from '@/lib/rh/horas-regime';
-import { custoRealDaCasa, custoCasa, PAGO_ZERO, type Pago, type PagoSemPonto } from '@/lib/rh/custo-real-equipe';
+import { custoRealDaCasa, custoCasa, PAGO_ZERO, type LancamentoPessoal, type Pago, type PagoSemPonto, type Vinculo } from '@/lib/rh/custo-real-equipe';
 
 async function q<T>(query: SQL): Promise<T[]> {
   // Rede de segurança (22/11/2026): consulta presa vira erro em 60 s em vez de
@@ -196,8 +196,33 @@ export interface GrupoCustoReal {
   pago: Pago;
 }
 
+/** Um tipo de vínculo dentro do custo total com pessoal (04/12/2026). */
+export interface CustoVinculo extends GrupoCustoReal {
+  /** Dos `pessoas`, quantos receberam sem bater ponto nesta casa. */
+  semPonto: number;
+  /** Quem bateu ponto e não tem nenhum lançamento: entra pela estimativa do cadastro (horas × hora). */
+  estimado: number;
+  estimadoPessoas: number;
+  /** Lançado (sem os 10%) + estimado. */
+  custo: number;
+}
+
+export const VINCULOS: Vinculo[] = ['clt', 'intermitente', 'diarista', 'outros'];
+
 /** Custo pelo que foi lançado de verdade, separado por registrado × não registrado. */
 export interface CustoRealResumo {
+  /**
+   * Custo total com pessoal, aberto por vínculo (dono, 04/12/2026: "a análise só
+   * conta quem tem carteira assinada; quero diarista, intermitente e todo tipo de
+   * custo com salários"). Soma de `porVinculo[*].custo` + benefícios = `custoTotal`.
+   */
+  porVinculo: Record<Vinculo, CustoVinculo>;
+  /** Plano de saúde, exames, uniforme lançados no período (entram no total). */
+  beneficios: number;
+  custoTotal: number;
+  custoTotalPctVenda: number;
+  /** Guias, 13º, rescisão e pró-labore lançados no período — informam, não somam. */
+  lancamentos: LancamentoPessoal[];
   registrados: GrupoCustoReal;
   naoRegistrados: GrupoCustoReal;
   /** Recebeu da casa no período e não bateu ponto nela. */
@@ -1007,9 +1032,25 @@ async function montarCustoReal(filialId: string, mes: string, resumo: ResumoMes,
   const registrados = grupo(), naoRegistrados = grupo();
   const pontoSemPagamento: CustoRealResumo['pontoSemPagamento'] = [];
   const tipos = Object.keys(PAGO_ZERO) as (keyof Pago)[];
+  const vinc = (): CustoVinculo => ({ ...grupo(), semPonto: 0, estimado: 0, estimadoPessoas: 0, custo: 0 });
+  const porVinculo: Record<Vinculo, CustoVinculo> = { clt: vinc(), intermitente: vinc(), diarista: vinc(), outros: vinc() };
   for (const p of pessoas) {
     p.registrado = c.registrado.get(p.id) ?? false;
     p.pago = c.porPessoa.get(p.id) ?? null;
+    // Vínculo: registrado segue o regime do mês; sem registro é diarista (regime
+    // diarista, ainda no período de diária, ou só recebeu diária); o resto, outros.
+    const soDiaria = !!p.pago && p.pago.diaria >= 1 && p.pago.salario < 1;
+    const vk: Vinculo = p.registrado
+      ? p.regime === 'clt' || p.regime === 'intermitente' ? p.regime : 'outros'
+      : p.regime !== 'sem_regime' || soDiaria ? 'diarista' : 'outros';
+    const gv = porVinculo[vk];
+    gv.pessoas++;
+    gv.horas += p.hCasa;
+    if (p.pago) for (const t of tipos) gv.pago[t] += p.pago[t];
+    else if (p.hCasa >= 4 && p.custo > 0) {
+      gv.estimado += p.custo;
+      gv.estimadoPessoas++;
+    }
     const g = p.registrado ? registrados : naoRegistrados;
     g.pessoas++;
     g.horas += p.hCasa;
@@ -1019,7 +1060,17 @@ async function montarCustoReal(filialId: string, mes: string, resumo: ResumoMes,
   const custo = custoCasa(registrados.pago) + custoCasa(naoRegistrados.pago) + c.semPonto.reduce((x, s) => x + custoCasa(s.pago), 0);
   const dezPct = registrados.pago.dezPct + naoRegistrados.pago.dezPct + c.semPonto.reduce((x, s) => x + s.pago.dezPct, 0);
   pontoSemPagamento.sort((a, b) => b.horas - a.horas);
-  return { registrados, naoRegistrados, semPonto: c.semPonto, pontoSemPagamento, custo, custoPctVenda: resumo.venda > 0 ? custo / resumo.venda : 0, dezPct };
+  for (const s of c.semPonto) {
+    if (custoCasa(s.pago) < 1) continue; // só 10%: não é custo da casa
+    const gv = porVinculo[s.vinculo ?? 'outros'];
+    gv.pessoas++;
+    gv.semPonto++;
+    for (const t of tipos) gv.pago[t] += s.pago[t];
+  }
+  for (const k of VINCULOS) porVinculo[k].custo = custoCasa(porVinculo[k].pago) + porVinculo[k].estimado;
+  const beneficios = c.lancamentos.filter((l) => l.soma).reduce((x, l) => x + l.valor, 0);
+  const custoTotal = VINCULOS.reduce((x, k) => x + porVinculo[k].custo, 0) + beneficios;
+  return { porVinculo, beneficios, custoTotal, custoTotalPctVenda: resumo.venda > 0 ? custoTotal / resumo.venda : 0, lancamentos: c.lancamentos, registrados, naoRegistrados, semPonto: c.semPonto, pontoSemPagamento, custo, custoPctVenda: resumo.venda > 0 ? custo / resumo.venda : 0, dezPct };
 }
 
 const arred = (p: Pago) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, Math.round(v as number)]));
@@ -1051,6 +1102,20 @@ export function resumoParaIa(e: EstudoEquipe) {
               obs: 'O que a casa lançou de verdade no período. Os 10% são pagos pelo cliente e ficam fora do custo. Encargos = estimativa sobre o salário.',
               custoCasa: Math.round(e.custoReal.custo),
               custoPctVenda: Math.round(e.custoReal.custoPctVenda * 1000) / 10,
+              custoTotalComPessoal: {
+                obs: 'Tudo que a casa gasta com gente: CLT, intermitente, diarista e outros (por fora, gerente quinzenal), mais benefícios. Quem bateu ponto e não tem lançamento entra pela estimativa do cadastro. soCarteiraAssinadaCLT é o recorte antigo.',
+                total: Math.round(e.custoReal.custoTotal),
+                pctVenda: Math.round(e.custoReal.custoTotalPctVenda * 1000) / 10,
+                soCarteiraAssinadaCLT: Math.round(e.custoReal.porVinculo.clt.custo),
+                beneficios: Math.round(e.custoReal.beneficios),
+                porVinculo: Object.fromEntries(
+                  VINCULOS.map((k) => {
+                    const g = e.custoReal!.porVinculo[k];
+                    return [k, { pessoas: g.pessoas, horas: Math.round(g.horas), custo: Math.round(g.custo), estimadoPeloPonto: Math.round(g.estimado), ...arred(g.pago) }];
+                  }),
+                ),
+                lancadoNoPeriodoQueNaoSoma: e.custoReal.lancamentos.filter((l) => !l.soma).map((l) => ({ grupo: l.grupo, valor: Math.round(l.valor) })),
+              },
               dezPorCentoRepassado: Math.round(e.custoReal.dezPct),
               registrados: { pessoas: e.custoReal.registrados.pessoas, horas: Math.round(e.custoReal.registrados.horas), ...arred(e.custoReal.registrados.pago) },
               naoRegistrados: { pessoas: e.custoReal.naoRegistrados.pessoas, horas: Math.round(e.custoReal.naoRegistrados.horas), ...arred(e.custoReal.naoRegistrados.pago) },

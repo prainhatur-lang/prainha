@@ -59,10 +59,28 @@ export interface PessoaHorasCasa {
   hTotal: number;
 }
 
+/** Tipo de vínculo, pra abrir o custo total (04/12/2026). */
+export type Vinculo = 'clt' | 'intermitente' | 'diarista' | 'outros';
+
 export interface PagoSemPonto {
   nome: string;
   registrado: boolean;
   pago: Pago;
+  /** CLT/intermitente quando veio da folha do mês; diarista pelo papel ou por só ter diária; o resto é "outros". */
+  vinculo?: Vinculo;
+}
+
+/**
+ * Lançamento de pessoal do período que não é de uma pessoa só (04/12/2026).
+ * `soma` = entra no custo total. Guia de FGTS/INSS, 13º e rescisão NÃO somam:
+ * a conta por pessoa já tem o salário bruto e a estimativa de encargos (FGTS +
+ * provisão de 13º e férias), e a rescisão repete o saldo de salário da folha.
+ */
+export interface LancamentoPessoal {
+  grupo: 'beneficios' | 'rescisao' | 'decimo' | 'fgts' | 'inss' | 'prolabore';
+  n: number;
+  valor: number;
+  soma: boolean;
 }
 
 export interface CustoRealCasa {
@@ -72,6 +90,8 @@ export interface CustoRealCasa {
   registrado: Map<string, boolean>;
   /** Recebeu da casa no período e não bateu ponto nela. */
   semPonto: PagoSemPonto[];
+  /** Benefícios (somam) e guias/13º/rescisão/pró-labore lançados no período (só informam). */
+  lancamentos: LancamentoPessoal[];
 }
 
 type Tipo = keyof Pago;
@@ -112,7 +132,7 @@ export async function custoRealDaCasa(
   const diasPeriodo = Math.round((Date.parse(fim) - Date.parse(ini)) / 86400000) + 1;
   const fracMes = Math.min(1, diasPeriodo / diasMes);
 
-  const [cads, semanal, avulso] = await Promise.all([
+  const [cads, semanal, avulso, extras] = await Promise.all([
     q<{
       id: string;
       nome: string;
@@ -145,9 +165,31 @@ export async function custoRealDaCasa(
         LEFT JOIN categoria_conta c ON c.id = cp.categoria_id
        WHERE cp.filial_id = ${filialId} AND cp.folha_semana_id IS NULL AND cp.data_delete IS NULL
          AND cp.data_vencimento BETWEEN ${ini}::date AND ${fim}::date
-         AND coalesce(cp.origem, '') <> 'FOLHA'
+         -- origem FOLHA fica de fora (salário/13º da folha do mês já vêm de nossa-folha),
+         -- MENOS o vale transporte quinzenal, que é lançado por pessoa com origem FOLHA
+         -- e não entra nos proventos (04/12/2026: a Tabuará e a Mar apareciam com transporte zero).
+         AND (coalesce(cp.origem, '') <> 'FOLHA' OR c.descricao ILIKE '%transporte%')
          AND coalesce(c.descricao, '') !~* 'rescis' AND coalesce(cp.descricao, '') !~* 'rescis'
-         AND (c.descricao ILIKE '%transporte%' OR c.descricao ~* 'sal[aá]rio' OR cp.descricao ~* 'di[aá]ria|passagem|transporte|quinzen|sal[aá]rio')`),
+         AND (c.descricao ILIKE '%transporte%' OR c.descricao ~* 'sal[aá]rio' OR c.descricao ~* '^di[aá]ria'
+              OR cp.descricao ~* 'di[aá]ria|passagem|transporte|quinzen|sal[aá]rio')`),
+    // Pessoal que não é de uma pessoa só: benefícios, guias, 13º, rescisão, pró-labore.
+    // Borderô é o pagamento agregado do que já está lançado por pessoa — fora.
+    q<{ grupo: LancamentoPessoal['grupo']; n: number; valor: string }>(sql`
+      SELECT g.grupo, count(*)::int AS n, sum(g.valor) AS valor FROM (
+        SELECT cp.valor,
+               CASE WHEN coalesce(c.descricao,'') ~* 'rescis' OR coalesce(cp.descricao,'') ~* 'rescis' THEN 'rescisao'
+                    WHEN coalesce(c.descricao,'') ~* '^13' OR coalesce(cp.descricao,'') ~* '13º sal' THEN 'decimo'
+                    WHEN coalesce(c.descricao,'') ~* 'fgts' OR coalesce(cp.descricao,'') ~* 'fgts' THEN 'fgts'
+                    WHEN coalesce(c.descricao,'') ~* 'inss' OR coalesce(cp.descricao,'') ~* 'inss' THEN 'inss'
+                    WHEN coalesce(c.descricao,'') ~* 'pr[oó].?labore' THEN 'prolabore'
+                    WHEN coalesce(c.descricao,'') ~* '^(plano de sa[uú]de|exames?|uniformes?)' THEN 'beneficios'
+               END AS grupo
+          FROM conta_pagar cp
+          LEFT JOIN categoria_conta c ON c.id = cp.categoria_id
+         WHERE cp.filial_id = ${filialId} AND cp.folha_semana_id IS NULL AND cp.data_delete IS NULL
+           AND cp.data_vencimento BETWEEN ${ini}::date AND ${fim}::date
+           AND coalesce(cp.origem, '') <> 'BORDERO') g
+       WHERE g.grupo IS NOT NULL GROUP BY g.grupo`),
   ]);
 
   const cadPorId = new Map(cads.map((c) => [c.id, c]));
@@ -217,6 +259,7 @@ export async function custoRealDaCasa(
         nome: (func && cadPorId.get(func)?.nome) || nomeFornecedor.get(fid) || '—',
         registrado: func ? registrado.get(func) ?? false : false,
         pago: { ...PAGO_ZERO },
+        vinculo: (func && cadPorId.get(func)?.papel === 'diarista' ? 'diarista' : 'outros') as Vinculo,
       };
       juntar(x.pago, pago);
       semPontoMap.set(chave, x);
@@ -246,7 +289,8 @@ export async function custoRealDaCasa(
         alvo.encargos += encargos;
         porPessoa.set(x.funcionarioId, alvo);
       } else {
-        const s = semPontoMap.get(x.funcionarioId) ?? { nome: x.nome, registrado: true, pago: { ...PAGO_ZERO } };
+        const s: PagoSemPonto = semPontoMap.get(x.funcionarioId) ?? { nome: x.nome, registrado: true, pago: { ...PAGO_ZERO } };
+        s.vinculo = x.regime === 'clt_mensal' ? 'clt' : 'intermitente';
         s.pago.salario += salario;
         s.pago.encargos += encargos;
         semPontoMap.set(x.funcionarioId, s);
@@ -255,5 +299,8 @@ export async function custoRealDaCasa(
   }
 
   const semPonto = [...semPontoMap.values()].filter((x) => custoCasa(x.pago) + x.pago.dezPct >= 1).sort((x, y) => custoCasa(y.pago) + y.pago.dezPct - custoCasa(x.pago) - x.pago.dezPct);
-  return { porPessoa, registrado, semPonto };
+  // Sem folha do mês e só com diária: é diarista, mesmo sem o papel marcado.
+  for (const x of semPonto) if ((x.vinculo ?? 'outros') === 'outros' && x.pago.diaria >= 1 && x.pago.salario < 1) x.vinculo = 'diarista';
+  const lancamentos: LancamentoPessoal[] = extras.map((x) => ({ grupo: x.grupo, n: x.n, valor: num(x.valor), soma: x.grupo === 'beneficios' }));
+  return { porPessoa, registrado, semPonto, lancamentos };
 }
