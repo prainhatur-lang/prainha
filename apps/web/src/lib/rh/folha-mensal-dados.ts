@@ -9,7 +9,7 @@
 import { db, schema } from '@concilia/db';
 import { and, desc, eq, gte, inArray, isNull, lt, lte } from 'drizzle-orm';
 import { calcularDia, faltaIntervalo, minutosDoDia, minutosNoturnos, type Batida } from './calcular-ponto';
-import { TETO_SALARIO_FAMILIA, type DiaHoras } from './folha-mensal';
+import { COTA_SALARIO_FAMILIA, TETO_SALARIO_FAMILIA, type DiaHoras } from './folha-mensal';
 import { batidasPelaEscala, pendenciasEscalaPorChave } from './ponto-escala';
 
 /** Salário mínimo 2026 (base da quebra de caixa do intermitente). */
@@ -120,8 +120,11 @@ export async function horasDoMesPorCpf(cpfs: string[], ini: string, fim: string)
  * recente antes da competência (rubrica 995). O sistema não sabe quantos
  * filhos cada um tem; o contador sabe.
  */
-export async function salarioFamiliaPorCpf(cpfs: string[], comp: string): Promise<Map<string, { cotas: number; valorCota: number }>> {
-  const saida = new Map<string, { cotas: number; valorCota: number }>();
+export async function salarioFamiliaPorCpf(
+  cpfs: string[],
+  comp: string,
+): Promise<Map<string, { cotas: number; valorCota: number; origem?: 'ficha' }>> {
+  const saida = new Map<string, { cotas: number; valorCota: number; origem?: 'ficha' }>();
   if (cpfs.length === 0) return saida;
   const linhas = await db
     .select({ cpf: schema.folhaContador.cpf, competencia: schema.folhaContador.competencia, rubricas: schema.folhaContador.rubricas })
@@ -130,8 +133,10 @@ export async function salarioFamiliaPorCpf(cpfs: string[], comp: string): Promis
     .orderBy(desc(schema.folhaContador.competencia));
   const vistos = new Set<string>();
   const alvo = new Set(cpfs);
+  const comFolhaDoContador = new Set<string>();
   for (const l of linhas) {
     const cpf = String(l.cpf ?? '').replace(/\D/g, '');
+    if (alvo.has(cpf)) comFolhaDoContador.add(cpf);
     if (!alvo.has(cpf) || vistos.has(cpf)) continue;
     const rubricas = (l.rubricas as { codigo: string; tipo?: string; referencia: number; valor: number }[] | null) ?? [];
     const r = rubricas.find((x) => x.codigo === '995');
@@ -150,7 +155,52 @@ export async function salarioFamiliaPorCpf(cpfs: string[], comp: string): Promis
       .reduce((t, x) => t + (Number(x.valor) || 0), 0);
     if (remuneracao <= TETO_SALARIO_FAMILIA) vistos.add(cpf);
   }
+
+  // Quem nunca teve folha do contador (admitido no mês) não tem de onde copiar a
+  // rubrica 995, e a folha saía sem salário-família (dono 04/12/2026, caso
+  // Liliane Santos, Bar: entrou em 09/11/2026 com uma filha de 5 anos na ficha).
+  // Pra esses, as cotas vêm dos filhos informados na ficha de admissão: cada
+  // nascimento com menos de 14 anos no mês é uma cota. Quem já tem folha do
+  // contador segue pela 995, como antes.
+  const semFolha = cpfs.filter((c) => !comFolhaDoContador.has(c));
+  if (semFolha.length > 0) {
+    const fichas = await db
+      .select({ cpf: schema.funcionario.cpf, dados: schema.funcionario.dadosRegistro })
+      .from(schema.funcionario)
+      .where(inArray(schema.funcionario.cpf, semFolha));
+    let valorCota = COTA_SALARIO_FAMILIA;
+    const ultima = [...saida.values()][0];
+    if (ultima) valorCota = ultima.valorCota;
+    for (const f of fichas) {
+      const cpf = String(f.cpf ?? '').replace(/\D/g, '');
+      if (!cpf || saida.has(cpf)) continue;
+      const texto = (f.dados as { pessoais?: { dependentes?: string } } | null)?.pessoais?.dependentes ?? '';
+      const cotas = filhosAte14NaFicha(texto, comp);
+      if (cotas > 0) saida.set(cpf, { cotas, valorCota, origem: 'ficha' });
+    }
+  }
   return saida;
+}
+
+/**
+ * Conta os filhos com menos de 14 anos no mês da competência, lendo as datas de
+ * nascimento do campo livre "Filhos ou dependentes" da ficha de admissão
+ * (ex.: "Melina Santos /25/06/2021"). Sem data não conta: não dá pra saber a idade.
+ */
+export function filhosAte14NaFicha(texto: string, comp: string): number {
+  const inicioMes = `${comp}-01`;
+  let n = 0;
+  for (const m of String(texto ?? '').matchAll(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{4}|\d{2})/g)) {
+    const dia = Number(m[1]);
+    const mes = Number(m[2]);
+    let ano = Number(m[3]);
+    if (m[3].length === 2) ano += 2000;
+    if (dia < 1 || dia > 31 || mes < 1 || mes > 12) continue;
+    const nasc = `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    const faz14 = `${ano + 14}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    if (nasc <= `${comp}-31` && faz14 > inicioMes) n++;
+  }
+  return n;
 }
 
 /**

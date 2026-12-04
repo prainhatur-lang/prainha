@@ -25,6 +25,8 @@
 
 /** Teto de remuneração mensal pro salário-família (2026, informado pelo contador em 10/11/2026). */
 export const TETO_SALARIO_FAMILIA = 1980.38;
+/** Valor de uma cota de salário-família em 2026 (o que o contador paga na rubrica 995). */
+export const COTA_SALARIO_FAMILIA = 67.54;
 export const PAGAR_NOTURNO_NA_FOLHA_MENSAL = false;
 /**
  * Dono 06/11/2026: "a partir do próximo mês ... gerar o adicional noturno para
@@ -182,7 +184,7 @@ export function calcularFolhaMensal(input: {
   dias: DiaHoras[];
   feriados: string[];
   /** Cotas de salário-família (copiadas da última folha do contador). Não entra no INSS nem no FGTS. */
-  salarioFamilia?: { cotas: number; valorCota: number } | null;
+  salarioFamilia?: { cotas: number; valorCota: number; origem?: 'ficha' } | null;
   /** Ajuda de custo fixa (copiada da última folha do contador). Não entra no INSS nem no FGTS. */
   ajudaCusto?: { codigo: string; descricao: string; valor: number }[] | null;
   /** Atestados (afastamento) da pessoa, YYYY-MM-DD. CLT: até o 15º dia seguido a casa
@@ -340,6 +342,7 @@ export function calcularFolhaMensal(input: {
     const remuneracao = r2(rub.filter((x) => x.tipo === 'P' && x.codigo !== '9441').reduce((s, x) => s + x.valor, 0) - descontoFaltas);
     if (remuneracao <= TETO_SALARIO_FAMILIA) {
       P('995', 'SALARIO FAMILIA', sf.cotas, sf.cotas * sf.valorCota);
+      if (sf.origem === 'ficha') avisos.push(`Salário-família pela ficha de admissão: ${sf.cotas} filho(s) com menos de 14 anos (ainda sem folha do contador).`);
     } else {
       avisos.push(
         `Sem salário-família: remuneração de R$ ${remuneracao.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} passa do teto de R$ ${TETO_SALARIO_FAMILIA.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`,
