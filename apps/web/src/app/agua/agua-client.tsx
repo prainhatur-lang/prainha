@@ -219,6 +219,30 @@ function CartaoFiltros({
             {e.rssi == null ? '—' : `${e.rssi} dBm`} · Hora da placa: {e.hora || '—'} · Lido na loja em{' '}
             {quando(placa.lidoEm)}
           </div>
+          {e.rssi == null ? null : (
+            (() => {
+              const r = e.rssi as number;
+              const n = r >= -60 ? 4 : r >= -70 ? 3 : r >= -80 ? 2 : 1;
+              const texto = ['', 'muito fraco', 'fraco', 'bom', 'ótimo'][n];
+              const cor = n >= 3 ? '#1f8a4c' : n === 2 ? '#b45309' : '#b3261e';
+              return (
+                <div className="mt-1.5 flex items-end gap-1.5 text-sm text-[#5b6f75]">
+                  <span>Sinal Wi-Fi da placa:</span>
+                  <span className="flex items-end gap-[2px]" aria-hidden>
+                    {[1, 2, 3, 4].map((i) => (
+                      <i
+                        key={i}
+                        className="inline-block w-[5px] rounded-[1px]"
+                        style={{ height: 4 + i * 3, background: i <= n ? cor : '#cfd8dc' }}
+                      />
+                    ))}
+                  </span>
+                  <b style={{ color: cor }}>{texto}</b>
+                  <span>({r} dBm)</span>
+                </div>
+              );
+            })()
+          )}
         </>
       )}
 
