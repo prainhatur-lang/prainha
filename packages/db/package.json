@@ -143,6 +143,7 @@
     "migrate:funcionario-hora-flexivel": "tsx scripts/migrate-funcionario-hora-flexivel.ts",
     "migrate:funcionario-regime-agenda": "tsx scripts/migrate-funcionario-regime-agenda.ts",
     "migrate:funcionario-consignado": "tsx scripts/migrate-funcionario-consignado.ts",
+    "migrate:contabilidade-consignado": "tsx scripts/migrate-contabilidade-consignado.ts",
     "migrate:funcionario-filial-extra": "tsx scripts/migrate-funcionario-filial-extra.ts",
     "migrate:rh-escala": "tsx scripts/migrate-rh-escala.ts",
     "importar:stelanto": "tsx scripts/importar-stelanto.ts",

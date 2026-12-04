@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { db, schema } from '@concilia/db';
 import { and, eq } from 'drizzle-orm';
 import { exigirPermApi, negarSemPerm } from '@/lib/exigir-perm';
+import { podeUsuario } from '@/lib/permissoes-runtime';
 import { filiaisDoUsuario } from '@/lib/filiais';
 
 const Comp = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
@@ -30,8 +31,12 @@ export async function POST(req: Request) {
   const auth = await exigirPermApi('funcionario.read');
   if (auth.error) return auth.error;
   const user = auth.user;
-  const semPerm = await negarSemPerm(user.id, 'funcionario.update');
-  if (semPerm) return semPerm;
+  // Quem edita funcionário lança; o login do contador (só consulta) lança com a
+  // permissão própria funcionario.consignado.
+  if (!(await podeUsuario(user.id, 'funcionario.consignado'))) {
+    const semPerm = await negarSemPerm(user.id, 'funcionario.update');
+    if (semPerm) return semPerm;
+  }
 
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {

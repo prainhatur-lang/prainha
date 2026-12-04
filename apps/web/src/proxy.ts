@@ -166,7 +166,11 @@ export async function proxy(request: NextRequest) {
     // funcionário, confere a documentação e altera salário e função). Só o
     // PATCH do cadastro passa; a rota aceita desse login apenas esses campos
     // e exige a permissão funcionario.salario_funcao.
-    !(request.method === 'PATCH' && /^\/api\/rh\/funcionario\/[0-9a-f-]{36}$/i.test(path))
+    !(request.method === 'PATCH' && /^\/api\/rh\/funcionario\/[0-9a-f-]{36}$/i.test(path)) &&
+    // Empréstimo consignado pela ficha (dono 04/12/2026: "ele precisa incluir" —
+    // é o contador que recebe a lista do Emprega Brasil). A rota exige a
+    // permissão funcionario.consignado e só lança/encerra contrato.
+    !(request.method === 'POST' && path === '/api/rh/consignado')
   ) {
     return NextResponse.json(
       { error: 'Usuário só de consulta: não pode alterar informações.' },

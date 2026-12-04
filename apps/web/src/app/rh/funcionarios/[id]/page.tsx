@@ -262,11 +262,12 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
   // Casa pra onde os links apontam: a da lotação se o usuário a enxerga.
   const filialLink = idsFiliais.includes(f.filialId) ? f.filialId : casasDaPessoa.find((c) => idsFiliais.includes(c))!;
 
-  const [veFolha, vePonto, podeAdmissaoDoc, podeDesligarDoc] = await Promise.all([
+  const [veFolha, vePonto, podeAdmissaoDoc, podeDesligarDoc, podeConsignado] = await Promise.all([
     podeUsuario(user.id, 'folha_equipe.read'),
     podeUsuario(user.id, 'ponto.read'),
     podeUsuario(user.id, 'funcionario.update'),
     podeUsuario(user.id, 'funcionario.desligar'),
+    podeUsuario(user.id, 'funcionario.consignado'),
   ]);
   // Salário-família: o que a folha deste mês usa (contador, ficha de admissão ou
   // os filhos marcados na ficha).
@@ -276,7 +277,7 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
     : null;
 
   // Empréstimo consignado (Crédito do Trabalhador): desconto na folha do sistema.
-  const consignados = veFolha
+  const consignados = veFolha || podeConsignado
     ? await db
         .select({
           id: schema.funcionarioConsignado.id,
@@ -769,7 +770,7 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
             <SalarioFamilia
               funcionarioId={f.id}
               filhos={Array.isArray(f.filhosSalarioFamilia) ? f.filhosSalarioFamilia : null}
-              pode={podeAdmissaoDoc}
+              pode={podeAdmissaoDoc || podeConsignado}
               mesAtual={hojeBr().slice(0, 7)}
               hoje={sfHoje ? { cotas: sfHoje.cotas, valorCota: sfHoje.valorCota, origem: sfHoje.origem ?? 'contador' } : null}
               dependentesAdmissao={f.dependentesAdmissao?.trim() || null}
@@ -778,7 +779,7 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
           </Bloco>
         )}
 
-        {veFolha && (
+        {(veFolha || podeConsignado) && (
           <Bloco
             titulo="Empréstimo consignado"
             sub="Crédito do Trabalhador: a parcela é descontada na folha todo mês e a empresa paga junto com a guia do FGTS. Saiu da empresa, a quitação é da pessoa com a financeira."
