@@ -157,11 +157,17 @@ export async function custoRealDaCasa(
        WHERE fs.filial_id = ${filialId} AND fs.status <> 'cancelada' AND cp.data_delete IS NULL
          AND fs.data_inicio <= ${fim}::date AND fs.data_fim >= ${ini}::date`),
     // Fora da folha semanal: vale transporte e diária/passagem paga pelo caixa.
-    q<{ fornecedor_id: string; nome: string; doc: string | null; descricao: string | null; cat: string | null; valor: string }>(sql`
-      SELECT cp.fornecedor_id, fo.nome, fo.cnpj_ou_cpf AS doc, cp.descricao, c.descricao AS cat, cp.valor
+    // 04/12/2026 (dono: "Prainha Mar só teve 120 de diaristas? está errado"): a diária
+    // paga pela gaveta sai em nome de quem não tem cadastro de folha (ou de quem estava
+    // no caixa, ou sem nome) e ficava de fora. Agora entra a saída do caixa com cara de
+    // mão de obra (diária, dobra, extra, free, passagem) e o recibo de diárias em Mão de
+    // Obra, mesmo sem cadastro de folha — \`ff\` diz se o fornecedor tem cadastro.
+    q<{ fornecedor_id: string | null; nome: string | null; doc: string | null; descricao: string | null; cat: string | null; valor: string; ff: boolean }>(sql`
+      SELECT cp.fornecedor_id, fo.nome, fo.cnpj_ou_cpf AS doc, cp.descricao, c.descricao AS cat, cp.valor,
+             (ff.fornecedor_id IS NOT NULL) AS ff
         FROM conta_pagar cp
-        JOIN fornecedor_folha ff ON ff.fornecedor_id = cp.fornecedor_id
-        JOIN fornecedor fo ON fo.id = cp.fornecedor_id
+        LEFT JOIN fornecedor_folha ff ON ff.fornecedor_id = cp.fornecedor_id
+        LEFT JOIN fornecedor fo ON fo.id = cp.fornecedor_id
         LEFT JOIN categoria_conta c ON c.id = cp.categoria_id
        WHERE cp.filial_id = ${filialId} AND cp.folha_semana_id IS NULL AND cp.data_delete IS NULL
          AND cp.data_vencimento BETWEEN ${ini}::date AND ${fim}::date
@@ -170,8 +176,12 @@ export async function custoRealDaCasa(
          -- e não entra nos proventos (04/12/2026: a Tabuará e a Mar apareciam com transporte zero).
          AND (coalesce(cp.origem, '') <> 'FOLHA' OR c.descricao ILIKE '%transporte%')
          AND coalesce(c.descricao, '') !~* 'rescis' AND coalesce(cp.descricao, '') !~* 'rescis'
-         AND (c.descricao ILIKE '%transporte%' OR c.descricao ~* 'sal[aá]rio' OR c.descricao ~* '^di[aá]ria'
-              OR cp.descricao ~* 'di[aá]ria|passagem|transporte|quinzen|sal[aá]rio')`),
+         AND ((ff.fornecedor_id IS NOT NULL
+               AND (c.descricao ILIKE '%transporte%' OR c.descricao ~* 'sal[aá]rio' OR c.descricao ~* '^di[aá]ria'
+                    OR cp.descricao ~* 'di[aá]ria|passagem|transporte|quinzen|sal[aá]rio'))
+              OR (cp.descricao ILIKE 'Saída do caixa%'
+                  AND cp.descricao ~* 'di[aá]ria|dobra|(^|[^a-z])extra([^a-z]|$)|(^|[^a-z])free|passagem|transporte')
+              OR (c.descricao ~* 'm[aã]o de obra' AND cp.descricao ~* 'di[aá]ria'))`),
     // Pessoal que não é de uma pessoa só: benefícios, guias, 13º, rescisão, pró-labore.
     // Borderô é o pagamento agregado do que já está lançado por pessoa — fora.
     q<{ grupo: LancamentoPessoal['grupo']; n: number; valor: string }>(sql`
@@ -228,13 +238,25 @@ export async function custoRealDaCasa(
     resolver(r.fornecedor_id, r.doc, r.nome);
     somar(porFornecedor, r.fornecedor_id, tipoSemanal(r.descricao ?? ''), (num(r.valor) * Math.max(0, r.dias)) / 7);
   }
+  // Diária da gaveta sem cadastro de folha: o nome do lançamento é de quem pegou o
+  // dinheiro ou de quem estava no caixa ("Diária da moça do kid" em nome da gerente),
+  // então NÃO vai pra pessoa — entra junta, como diarista.
+  const diariaCaixa = { n: 0, valor: 0 };
+  const eDiaria = (d: string) => /di[aá]ria|dobra|(^|[^a-z])extra([^a-z]|$)|(^|[^a-z])free/i.test(d);
   for (const r of avulso) {
-    nomeFornecedor.set(r.fornecedor_id, r.nome);
-    resolver(r.fornecedor_id, r.doc, r.nome);
     const d = `${r.cat ?? ''} ${r.descricao ?? ''}`;
-    if (/transporte|passagem/i.test(d)) somar(porFornecedor, r.fornecedor_id, 'transporte', num(r.valor));
-    else if (/di[aá]ria/i.test(d)) somar(porFornecedor, r.fornecedor_id, 'diaria', num(r.valor));
-    else salarioFora.set(r.fornecedor_id, (salarioFora.get(r.fornecedor_id) ?? 0) + num(r.valor));
+    const transporte = /transporte|passagem/i.test(d);
+    if (!r.ff && !transporte) {
+      diariaCaixa.n += 1;
+      diariaCaixa.valor += num(r.valor);
+      continue;
+    }
+    const fid = r.fornecedor_id ?? 'caixa-sem-nome';
+    nomeFornecedor.set(fid, r.nome || 'Sem nome (saída do caixa)');
+    if (r.fornecedor_id) resolver(r.fornecedor_id, r.doc, r.nome ?? '');
+    if (transporte) somar(porFornecedor, fid, 'transporte', num(r.valor));
+    else if (eDiaria(d)) somar(porFornecedor, fid, 'diaria', num(r.valor));
+    else salarioFora.set(fid, (salarioFora.get(fid) ?? 0) + num(r.valor));
   }
   // Salário por fora só conta pra quem não é registrado (o do registrado vem da folha do mês).
   for (const [fid, v] of salarioFora) {
@@ -296,6 +318,15 @@ export async function custoRealDaCasa(
         semPontoMap.set(x.funcionarioId, s);
       }
     }
+  }
+
+  if (diariaCaixa.valor >= 1) {
+    semPontoMap.set('caixa-diarias', {
+      nome: `Diárias pagas pelo caixa, sem cadastro de folha (${diariaCaixa.n} ${diariaCaixa.n === 1 ? 'lançamento' : 'lançamentos'})`,
+      registrado: false,
+      pago: { ...PAGO_ZERO, diaria: diariaCaixa.valor },
+      vinculo: 'diarista',
+    });
   }
 
   const semPonto = [...semPontoMap.values()].filter((x) => custoCasa(x.pago) + x.pago.dezPct >= 1).sort((x, y) => custoCasa(y.pago) + y.pago.dezPct - custoCasa(x.pago) - x.pago.dezPct);
