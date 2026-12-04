@@ -37,6 +37,7 @@ import {
 import { temCarteira } from '@/lib/rh/documento-vinculo';
 import { DocumentosVinculo } from './documentos-vinculo';
 import { Advertencias } from './advertencias';
+import { Consignado } from './consignado';
 
 export const dynamic = 'force-dynamic';
 
@@ -262,6 +263,21 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
     podeUsuario(user.id, 'funcionario.update'),
     podeUsuario(user.id, 'funcionario.desligar'),
   ]);
+  // Empréstimo consignado (Crédito do Trabalhador): desconto na folha do sistema.
+  const consignados = veFolha
+    ? await db
+        .select({
+          id: schema.funcionarioConsignado.id,
+          contrato: schema.funcionarioConsignado.contrato,
+          valorParcela: schema.funcionarioConsignado.valorParcela,
+          primeiraCompetencia: schema.funcionarioConsignado.primeiraCompetencia,
+          ultimaCompetencia: schema.funcionarioConsignado.ultimaCompetencia,
+          criadoPor: schema.funcionarioConsignado.criadoPor,
+        })
+        .from(schema.funcionarioConsignado)
+        .where(eq(schema.funcionarioConsignado.funcionarioId, f.id))
+        .orderBy(asc(schema.funcionarioConsignado.primeiraCompetencia))
+    : [];
   // Documentos de entrada e saída (funcionario_documento, 25/10/2026).
   const docsVinculo = await db
     .select({
@@ -732,6 +748,20 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
               .map((d) => ({ ...d, criadoEm: d.criadoEm.toISOString(), assinatura: assinaturaPorDoc.get(d.id) ?? null }))}
           />
         </Bloco>
+
+        {veFolha && (
+          <Bloco
+            titulo="Empréstimo consignado"
+            sub="Crédito do Trabalhador: a parcela é descontada na folha todo mês e a empresa paga junto com a guia do FGTS. Saiu da empresa, a quitação é da pessoa com a financeira."
+          >
+            <Consignado
+              funcionarioId={f.id}
+              pode={podeAdmissaoDoc}
+              mesAtual={hojeBr().slice(0, 7)}
+              linhas={consignados.map((c) => ({ ...c, valorParcela: Number(c.valorParcela) }))}
+            />
+          </Bloco>
+        )}
 
         {veFolha && (
           <Bloco

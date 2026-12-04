@@ -239,6 +239,35 @@ export const funcionarioRegimeAgenda = pgTable(
   }),
 );
 
+/** Empréstimo consignado (Crédito do Trabalhador) do funcionário: a empresa
+ *  desconta a parcela no contracheque e paga junto com a guia do FGTS (contador,
+ *  04/12/2026). Uma linha por contrato. A folha do sistema desconta a parcela de
+ *  `primeira_competencia` até `ultima_competencia` (vazia = até encerrar). Saiu
+ *  da empresa: a quitação é do funcionário com a financeira. */
+export const funcionarioConsignado = pgTable(
+  'funcionario_consignado',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    funcionarioId: uuid('funcionario_id').notNull().references(() => funcionario.id, { onDelete: 'cascade' }),
+    /** Número do contrato na financeira (aparece na rubrica do contracheque). */
+    contrato: varchar('contrato', { length: 40 }).notNull(),
+    valorParcela: numeric('valor_parcela', { precision: 10, scale: 2 }).notNull(),
+    /** Rubrica que o contador usa (244, 9750...). */
+    codigo: varchar('codigo', { length: 10 }),
+    /** 'AAAA-MM' — primeiro e último mês de folha com desconto. */
+    primeiraCompetencia: varchar('primeira_competencia', { length: 7 }).notNull(),
+    ultimaCompetencia: varchar('ultima_competencia', { length: 7 }),
+    observacao: varchar('observacao', { length: 200 }),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+    criadoPor: varchar('criado_por', { length: 120 }),
+    encerradoEm: timestamp('encerrado_em', { withTimezone: true }),
+    encerradoPor: varchar('encerrado_por', { length: 120 }),
+  },
+  (t) => ({
+    funcIdx: index('idx_funcionario_consignado_func').on(t.funcionarioId),
+  }),
+);
+
 /** Uma batida. APPEND-ONLY — toda mudança gera linha em
  *  ponto_batida_ajuste; exclusão é soft (excluida_em/excluida_por). */
 export const pontoBatida = pgTable(

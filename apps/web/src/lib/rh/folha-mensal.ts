@@ -196,6 +196,9 @@ export function calcularFolhaMensal(input: {
   quebraCaixa?: { codigo: string; descricao: string; referencia: number; valor: number } | null;
   /** Plano de saúde (desconto fixo copiado da última folha do contador, ex. 8111). */
   planoSaude?: { codigo: string; descricao: string; valor: number }[] | null;
+  /** Parcelas de empréstimo consignado (Crédito do Trabalhador) do mês: a
+   *  empresa desconta no contracheque e paga junto com a guia do FGTS. */
+  consignado?: { codigo: string; descricao: string; valor: number }[] | null;
   /** Parcela da diferença de salários da CCT (ex. 8294), lida da folha do contador
    *  do MESMO mês. Entra no INSS e no FGTS (10/11/2026, faltou na do Cláudio em out). */
   diferencaSalarial?: { codigo: string; descricao: string; valor: number }[] | null;
@@ -355,6 +358,20 @@ export function calcularFolhaMensal(input: {
   if (ini <= fim && input.planoSaude) {
     for (const p of input.planoSaude) D(p.codigo, p.descricao, 0, p.valor);
   }
+  // Empréstimo consignado (Crédito do Trabalhador): durante o contrato a empresa
+  // desconta a parcela e recolhe junto com a guia do FGTS; quem saiu no mês
+  // recebe pela rescisão e quita o empréstimo direto com a financeira (contador,
+  // 04/12/2026) — a folha do mês não desconta e avisa.
+  if (ini <= fim && input.consignado?.length) {
+    const total = r2(input.consignado.reduce((t, x) => t + x.valor, 0));
+    const brl = total.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+    if (input.desligamento && input.desligamento >= inicioMes && input.desligamento <= fimMes) {
+      avisos.push(`Tem empréstimo consignado (R$ ${brl} por mês): com o desligamento, a quitação é do funcionário com a financeira.`);
+    } else {
+      for (const c of input.consignado) D(c.codigo, c.descricao, 0, c.valor);
+      avisos.push(`Empréstimo consignado descontado: R$ ${brl} — a empresa paga junto com a guia do FGTS.`);
+    }
+  }
   if (input.desligamento && input.desligamento >= inicioMes && input.desligamento <= fimMes) {
     avisos.push(`Desligado em ${input.desligamento.split('-').reverse().join('/')}: o contador paga o mês pela rescisão.`);
   }
@@ -405,6 +422,7 @@ function calcularComTroca(
     salarioFamilia: null,
     ajudaCusto: null,
     planoSaude: null,
+    consignado: null,
     quebraCaixa: null,
     diferencaSalarial: null,
   });

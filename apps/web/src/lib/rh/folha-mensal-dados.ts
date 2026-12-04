@@ -264,6 +264,50 @@ export async function planoSaudePorCpf(
 }
 
 /**
+ * Empréstimo consignado (Crédito do Trabalhador) por CPF: as parcelas do mês
+ * vêm do NOSSO cadastro (funcionario_consignado, lançado na ficha), não da folha
+ * do contador — a do mês ainda não chegou quando a nossa folha é paga (Mar,
+ * 11/2026: dois contratos descontados só no contracheque do contador). Vale da
+ * primeira à última competência do contrato (sem última = até encerrar). Mesmo
+ * contrato em dois cadastros do mesmo CPF conta uma vez.
+ */
+export async function consignadoPorCpf(
+  cpfs: string[],
+  comp: string,
+): Promise<Map<string, { codigo: string; descricao: string; valor: number }[]>> {
+  const saida = new Map<string, { codigo: string; descricao: string; valor: number }[]>();
+  if (cpfs.length === 0) return saida;
+  const C = schema.funcionarioConsignado;
+  const linhas = await db
+    .select({
+      cpf: schema.funcionario.cpf,
+      contrato: C.contrato,
+      valor: C.valorParcela,
+      codigo: C.codigo,
+      primeira: C.primeiraCompetencia,
+      ultima: C.ultimaCompetencia,
+    })
+    .from(C)
+    .innerJoin(schema.funcionario, eq(schema.funcionario.id, C.funcionarioId))
+    .where(inArray(schema.funcionario.cpf, cpfs))
+    .orderBy(C.criadoEm);
+  const vistos = new Set<string>();
+  for (const l of linhas) {
+    const cpf = String(l.cpf ?? '').replace(/\D/g, '');
+    const valor = Number(l.valor);
+    if (!cpf || !(valor > 0)) continue;
+    if (l.primeira > comp || (l.ultima && l.ultima < comp)) continue;
+    const chave = `${cpf}|${l.contrato}`;
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    const lista = saida.get(cpf) ?? [];
+    lista.push({ codigo: l.codigo || '244', descricao: `DESC. EMP. CRED. TRAB Nº ${l.contrato}`, valor });
+    saida.set(cpf, lista);
+  }
+  return saida;
+}
+
+/**
  * Quebra de caixa por CPF (rubrica "QUEBRA DE CAIXA", ex. 221 CLT e 8907
  * intermitente) da última folha do contador antes da competência. Referência
  * é o % (6); no intermitente o contador paga valor fixo (6% do mínimo).

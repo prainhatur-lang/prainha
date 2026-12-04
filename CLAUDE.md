@@ -143,6 +143,14 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   daquela convocação**, em até 30 dias, permitida a compensação (art. 452-A §4º) —
   vale pros dois lados. No TRCT (`lib/rh/trct.ts`, `intermitente`) o sistema não
   sugere experiência nem lança 479/480 pra `intermitente_hora`.
+- **Empréstimo consignado (Crédito do Trabalhador) desconta na folha:** durante o
+  contrato a empresa desconta a parcela no contracheque e paga junto com a guia do
+  FGTS; no desligamento, a quitação é do funcionário com a financeira (contador,
+  04/12/2026). Os contratos ficam na ficha (bloco "Empréstimo consignado", tabela
+  `funcionario_consignado`: contrato, parcela, primeiro e último mês) e entram na
+  folha por `consignadoPorCpf` (`lib/rh/folha-mensal-dados.ts`) → `consignado` do
+  `calcularFolhaMensal`. No mês da saída a folha não desconta, só avisa. Folha nova
+  (tela, impressão, lançamento) passa o `consignado`; o líquido sem ele paga a mais.
 - **Antes de qualquer conta, ler o histórico de vínculo:** intermitente é uma conta,
   CLT mensal é outra, e o cadastro só guarda o regime de HOJE (dono 30/11/2026: "sempre
   que for fazer essa conta, observe as mudanças que houveram"). 13º, folha, férias,

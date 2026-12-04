@@ -8,7 +8,7 @@ import { db, schema } from '@concilia/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
 import { calcularFolhaMensal, type RegimeFolha } from '@/lib/rh/folha-mensal';
-import { admissaoNaFolha, inicioAposDiariaPorCpf, afastamentosPorCpf, ajudaCustoPorCpf, horasDoMesPorCpf, diferencaSalarialPorCpf, planoSaudePorCpf, quebraCaixaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { admissaoNaFolha, inicioAposDiariaPorCpf, afastamentosPorCpf, ajudaCustoPorCpf, horasDoMesPorCpf, diferencaSalarialPorCpf, planoSaudePorCpf, consignadoPorCpf, quebraCaixaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 
 export interface LinhaNossaFolha {
@@ -53,7 +53,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       Number(f.salarioBase) > 0,
   );
   const cpfs = [...new Set(doMes.map((f) => f.cpf).filter((c): c is string => !!c))];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -64,6 +64,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
     planoSaudePorCpf(cpfs, comp),
     diferencaSalarialPorCpf(cpfs, comp),
     faltasDoMesPorCpf(cpfs, ini, fim),
+    consignadoPorCpf(cpfs, comp),
   ]);
   return doMes.map((f) => {
     const calc = calcularFolhaMensal({
@@ -78,6 +79,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       ajudaCusto: f.cpf ? ajudaCusto.get(f.cpf) : null,
       quebraCaixa: f.cpf ? quebraCaixa.get(f.cpf) : null,
       planoSaude: f.cpf ? planoSaude.get(f.cpf) : null,
+      consignado: f.cpf ? consignado.get(f.cpf) : null,
       diferencaSalarial: f.cpf ? difSalarial.get(f.cpf) : null,
       afastamentos: f.cpf ? afast.get(f.cpf) : null,
       faltas: f.cpf ? faltas.get(f.cpf) : null,
