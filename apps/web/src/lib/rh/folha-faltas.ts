@@ -1,0 +1,184 @@
+// Faltas do ponto na folha mensal CLT (dono 04/12/2026: "Aida no concilia não tem
+// 4 faltas do ponto" / "Folga trabalhada compensa").
+//
+// Falta = dia de TRABALHO na escala do mês (/rh/escala-mensal, com a troca de folga
+// do tablet), sem batida em casa nenhuma (pelo CPF) e sem atestado que abone.
+// Semana de segunda a domingo: folga da escala que a pessoa TRABALHOU compensa uma
+// falta da mesma semana (a mais antiga primeiro). O que sobra desconta o dia, e a
+// semana que ficou com falta perde o DSR (Lei 605/49, art. 6º) — 1 dia por semana.
+// Dia em que NINGUÉM bateu ponto na casa da escala (casa fechada ou ponto fora do
+// ar — Tabuará, dom 15/11/2026: 7 escalados, nenhuma batida) não é falta de ninguém.
+// Dia sem linha na escala não vira falta. Quem não bateu ponto nenhum no mês fica
+// de fora (não usa ponto: o salário sai inteiro, como antes). Só conta até ontem.
+//
+// O TRCT segue com a conta dele (lib/rh/trct-faltas.ts) — aqui é só a folha mensal.
+
+import { db, schema } from '@concilia/db';
+import { and, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { diasAtrasBr } from '@/lib/datas';
+import { trocasForaDaEscala } from '@/lib/rh/troca-folga';
+
+export interface FaltasFolha {
+  /** Dias de falta que sobraram depois da compensação (YYYY-MM-DD). */
+  faltas: string[];
+  /** Um dia por semana que ficou com falta: a data da primeira falta que sobrou. */
+  dsr: string[];
+  /** Faltas compensadas por folga trabalhada na mesma semana. */
+  compensadas: { falta: string; folga: string }[];
+}
+
+function mais(data: string, n: number): string {
+  const [a, m, d] = data.split('-').map(Number);
+  return new Date(Date.UTC(a!, m! - 1, d! + n)).toISOString().slice(0, 10);
+}
+function segundaDa(data: string): string {
+  const [a, m, d] = data.split('-').map(Number);
+  const dow = (new Date(Date.UTC(a!, m! - 1, d!)).getUTCDay() + 6) % 7;
+  return mais(data, -dow);
+}
+
+export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string): Promise<Map<string, FaltasFolha>> {
+  const saida = new Map<string, FaltasFolha>();
+  if (cpfs.length === 0) return saida;
+  const ontem = diasAtrasBr(1);
+  // Semana inteira em volta do mês, pra compensação valer na semana que atravessa o mês.
+  const de = segundaDa(ini);
+  const domFim = mais(segundaDa(fim), 6);
+  const ate = domFim < ontem ? domFim : ontem;
+  if (de > ate) return saida;
+
+  const funcs = await db
+    .select({ id: schema.funcionario.id, cpf: schema.funcionario.cpf })
+    .from(schema.funcionario)
+    .where(inArray(schema.funcionario.cpf, cpfs));
+  const cpfDoFunc = new Map<string, string>();
+  for (const f of funcs) if (f.cpf) cpfDoFunc.set(f.id, f.cpf);
+  const ids = [...cpfDoFunc.keys()];
+  if (ids.length === 0) return saida;
+
+  const [batidas, escala, atestados, trocas] = await Promise.all([
+    db
+      .selectDistinct({ funcionarioId: schema.pontoBatida.funcionarioId, dia: schema.pontoBatida.diaOperacional })
+      .from(schema.pontoBatida)
+      .where(
+        and(
+          inArray(schema.pontoBatida.funcionarioId, ids),
+          isNull(schema.pontoBatida.excluidaEm),
+          gte(schema.pontoBatida.diaOperacional, de),
+          lte(schema.pontoBatida.diaOperacional, ate),
+        ),
+      ),
+    db
+      .select({ funcionarioId: schema.rhEscalaDia.funcionarioId, filialId: schema.rhEscalaDia.filialId, dia: schema.rhEscalaDia.dia, folga: schema.rhEscalaDia.folga })
+      .from(schema.rhEscalaDia)
+      .where(and(inArray(schema.rhEscalaDia.funcionarioId, ids), gte(schema.rhEscalaDia.dia, de), lte(schema.rhEscalaDia.dia, ate))),
+    db
+      .select({
+        funcionarioId: schema.funcionarioAtestado.funcionarioId,
+        de: schema.funcionarioAtestado.dataInicio,
+        ate: schema.funcionarioAtestado.dataFim,
+        abona: schema.funcionarioAtestado.abona,
+        origem: schema.funcionarioAtestado.origem,
+      })
+      .from(schema.funcionarioAtestado)
+      .where(
+        and(
+          inArray(schema.funcionarioAtestado.funcionarioId, ids),
+          isNull(schema.funcionarioAtestado.canceladoEm),
+          lte(schema.funcionarioAtestado.dataInicio, ate),
+          gte(schema.funcionarioAtestado.dataFim, de),
+        ),
+      ),
+    trocasForaDaEscala(ids, de, ate).catch((e) => {
+      console.error('[folha-faltas] trocas de folga:', e);
+      return new Map<string, Map<string, boolean>>();
+    }),
+  ]);
+
+  // Casa sem batida nenhuma no dia: o dia de trabalho daquela escala não conta.
+  const casas = [...new Set(escala.map((e) => e.filialId).filter((x): x is string => !!x))];
+  const casaAbriu = new Set<string>();
+  if (casas.length > 0) {
+    const dias = await db
+      .selectDistinct({ filialId: schema.pontoBatida.filialId, dia: schema.pontoBatida.diaOperacional })
+      .from(schema.pontoBatida)
+      .where(
+        and(
+          inArray(schema.pontoBatida.filialId, casas),
+          isNull(schema.pontoBatida.excluidaEm),
+          gte(schema.pontoBatida.diaOperacional, de),
+          lte(schema.pontoBatida.diaOperacional, ate),
+        ),
+      );
+    for (const d of dias) casaAbriu.add(`${d.filialId}|${d.dia}`);
+  }
+
+  // Por CPF: dia com batida; dia de trabalho / de folga na escala; dia coberto por atestado.
+  const bateu = new Map<string, Set<string>>();
+  const trabalho = new Map<string, Set<string>>();
+  const folga = new Map<string, Set<string>>();
+  const por = (m: Map<string, Set<string>>, cpf: string) => {
+    let s = m.get(cpf);
+    if (!s) m.set(cpf, (s = new Set<string>()));
+    return s;
+  };
+  for (const b of batidas) {
+    const cpf = cpfDoFunc.get(b.funcionarioId);
+    if (cpf && b.dia) por(bateu, cpf).add(String(b.dia));
+  }
+  // Escala por cadastro (a troca do tablet troca o dia daquele cadastro); depois junta
+  // por CPF: trabalha em alguma casa = dia de trabalho; senão, folga marcada = folga.
+  const escPorFunc = new Map<string, Map<string, boolean>>();
+  for (const e of escala) {
+    const m = escPorFunc.get(e.funcionarioId) ?? new Map<string, boolean>();
+    // Dia de trabalho numa casa que não teve ponto nenhum: fica sem linha (nem falta, nem folga).
+    if (!e.folga && e.filialId && !casaAbriu.has(`${e.filialId}|${e.dia}`)) continue;
+    m.set(String(e.dia), e.folga);
+    escPorFunc.set(e.funcionarioId, m);
+  }
+  for (const [fid, dias] of trocas) {
+    const m = escPorFunc.get(fid) ?? new Map<string, boolean>();
+    for (const [dia, f] of dias) m.set(dia, f);
+    escPorFunc.set(fid, m);
+  }
+  for (const [fid, dias] of escPorFunc) {
+    const cpf = cpfDoFunc.get(fid);
+    if (!cpf) continue;
+    for (const [dia, f] of dias) por(f ? folga : trabalho, cpf).add(dia);
+  }
+  const coberto = (cpf: string, dia: string) =>
+    atestados.some(
+      (a) => cpfDoFunc.get(a.funcionarioId) === cpf && (a.abona !== false || a.origem === 'inss') && String(a.de) <= dia && dia <= String(a.ate),
+    );
+
+  for (const cpf of new Set(cpfs)) {
+    const pontos = bateu.get(cpf);
+    // Sem ponto nenhum no mês: não usa ponto, não tem falta a tirar daqui.
+    if (!pontos || ![...pontos].some((d) => d >= ini && d <= fim)) continue;
+    const trab = trabalho.get(cpf) ?? new Set<string>();
+    const folg = folga.get(cpf) ?? new Set<string>();
+    const r: FaltasFolha = { faltas: [], dsr: [], compensadas: [] };
+    for (let seg = de; seg <= ate; seg = mais(seg, 7)) {
+      const faltou: string[] = [];
+      const folgaTrabalhada: string[] = [];
+      for (let d = seg; d <= mais(seg, 6) && d <= ate; d = mais(d, 1)) {
+        if (trab.has(d)) {
+          if (!pontos.has(d) && !coberto(cpf, d)) faltou.push(d);
+        } else if (folg.has(d) && pontos.has(d)) folgaTrabalhada.push(d);
+      }
+      const n = Math.min(faltou.length, folgaTrabalhada.length);
+      for (let i = 0; i < n; i++) r.compensadas.push({ falta: faltou[i]!, folga: folgaTrabalhada[i]! });
+      const sobra = faltou.slice(n);
+      if (sobra.length > 0) {
+        r.faltas.push(...sobra);
+        r.dsr.push(sobra[0]!);
+      }
+    }
+    // Só o que é do mês (a semana em volta serviu pra compensar).
+    r.faltas = r.faltas.filter((d) => d >= ini && d <= fim);
+    r.dsr = r.dsr.filter((d) => d >= ini && d <= fim);
+    r.compensadas = r.compensadas.filter((c) => c.falta >= ini && c.falta <= fim);
+    if (r.faltas.length > 0 || r.compensadas.length > 0) saida.set(cpf, r);
+  }
+  return saida;
+}

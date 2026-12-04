@@ -3,6 +3,7 @@
 // próprio (ponto + salário do cadastro, lib/rh/folha-mensal.ts). Serve pro
 // mês que o contador ainda não lançou. Só leitura: não grava nada.
 
+import { faltasDoMesPorCpf } from '@/lib/rh/folha-faltas';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
@@ -89,7 +90,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
     )
     .sort((a, b) => a.nome.localeCompare(b.nome));
   const cpfs = [...new Set(doMes.map((f) => f.cpf).filter((c): c is string => !!c))];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -99,6 +100,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
     quebraCaixaPorCpf(cpfs, comp),
     planoSaudePorCpf(cpfs, comp),
     diferencaSalarialPorCpf(cpfs, comp),
+    faltasDoMesPorCpf(cpfs, ini, fim),
   ]);
 
   const semSalario = doMes.filter((f) => !Number(f.salarioBase));
@@ -120,6 +122,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
         planoSaude: f.cpf ? planoSaude.get(f.cpf) : null,
         diferencaSalarial: f.cpf ? difSalarial.get(f.cpf) : null,
         afastamentos: f.cpf ? afast.get(f.cpf) : null,
+        faltas: f.cpf ? faltas.get(f.cpf) : null,
         troca: f.trocaNoMes ?? null,
       }),
     }))
@@ -251,7 +254,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
               </tbody>
             </table>
             <p className="mt-2 text-[10px] text-slate-500">
-              Quebra de caixa e afastamento (até 15 dias pela casa) já calculados. Fora do cálculo: plano de saúde, ajuda de custo, rescisão, IRRF, faltas e INSS patronal.
+              Quebra de caixa e afastamento (até 15 dias pela casa) já calculados. Faltas do ponto (escala do mês, folga trabalhada na semana compensa) descontam o dia e o DSR da semana. Fora do cálculo: plano de saúde, ajuda de custo, rescisão, IRRF e INSS patronal.
             </p>
             {(semSalario.length > 0 || linhas.some((l) => l.calc.avisos.length)) && (
               <div className="mt-3 rounded border border-slate-300 p-2 text-[11px]">

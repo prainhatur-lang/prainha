@@ -3,6 +3,7 @@
 // pagamentos da folha" (dono 05/11/2026: "vamos lançar pela nossa folha do
 // sistema", não pela do contador).
 
+import { faltasDoMesPorCpf } from '@/lib/rh/folha-faltas';
 import { db, schema } from '@concilia/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
@@ -52,7 +53,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       Number(f.salarioBase) > 0,
   );
   const cpfs = [...new Set(doMes.map((f) => f.cpf).filter((c): c is string => !!c))];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -62,6 +63,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
     quebraCaixaPorCpf(cpfs, comp),
     planoSaudePorCpf(cpfs, comp),
     diferencaSalarialPorCpf(cpfs, comp),
+    faltasDoMesPorCpf(cpfs, ini, fim),
   ]);
   return doMes.map((f) => {
     const calc = calcularFolhaMensal({
@@ -78,6 +80,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       planoSaude: f.cpf ? planoSaude.get(f.cpf) : null,
       diferencaSalarial: f.cpf ? difSalarial.get(f.cpf) : null,
       afastamentos: f.cpf ? afast.get(f.cpf) : null,
+      faltas: f.cpf ? faltas.get(f.cpf) : null,
       troca: f.trocaNoMes ?? null,
     });
     return {

@@ -2,6 +2,7 @@
 // O dono quer gerar a folha aqui (ponto + salário do cadastro) e conferir
 // pessoa a pessoa com a do contador. Só leitura: não grava nada.
 
+import { faltasDoMesPorCpf } from '@/lib/rh/folha-faltas';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
@@ -114,7 +115,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
   for (const f of [...deFora, ...nossosNoMes]) if (f.cpf) cadastroPorCpf.set(f.cpf, f);
 
   const cpfs = [...new Set([...nossosNoMes.map((f) => f.cpf).filter((c): c is string => !!c), ...cpfsContador])];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -124,6 +125,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
     quebraCaixaPorCpf(cpfs, comp),
     planoSaudePorCpf(cpfs, comp),
     diferencaSalarialPorCpf(cpfs, comp),
+    faltasDoMesPorCpf(cpfs, ini, fim),
   ]);
 
   interface Linha {
@@ -160,6 +162,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
             planoSaude: cpf ? planoSaude.get(cpf) : null,
             diferencaSalarial: cpf ? difSalarial.get(cpf) : null,
             afastamentos: cpf ? afast.get(cpf) : null,
+            faltas: cpf ? faltas.get(cpf) : null,
             troca: (f as { trocaNoMes?: TrocaNoMes }).trocaNoMes ?? null,
           })
         : null;

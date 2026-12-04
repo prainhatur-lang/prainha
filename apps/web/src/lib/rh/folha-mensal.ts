@@ -200,6 +200,10 @@ export function calcularFolhaMensal(input: {
   /** Troca de regime no meio do mês (agenda "proporcional"): até a véspera no
    *  regime de `regime`/`salario`, de `aPartir` em diante no novo. */
   troca?: { aPartir: string; regime: RegimeFolha; salario: number } | null;
+  /** Faltas do ponto (lib/rh/folha-faltas, `faltasDoMesPorCpf`), só CLT mensal: dia de
+   *  trabalho da escala sem batida e sem atestado, já descontada a folga trabalhada na
+   *  mesma semana. Desconta o dia + 1 DSR por semana que ficou com falta (04/12/2026). */
+  faltas?: { faltas: string[]; dsr: string[]; compensadas?: { falta: string; folga: string }[] } | null;
 }): FolhaCalc {
   if (input.troca) {
     const dividido = calcularComTroca(input, input.troca);
@@ -228,6 +232,7 @@ export function calcularFolhaMensal(input: {
   let diasNoMes = 0;
   let baseInss = 0;
   let fgts = 0;
+  let descontoFaltas = 0;
 
   if (ini > fim) {
     avisos.push('Fora do período do mês (admissão depois ou desligamento antes).');
@@ -261,6 +266,32 @@ export function calcularFolhaMensal(input: {
     }
     for (const x of input.diferencaSalarial ?? []) P(x.codigo, x.descricao, x.valor, x.valor);
     baseInss = r2(rub.filter((x) => x.tipo === 'P').reduce((s, x) => s + x.valor, 0));
+    // Faltas do ponto (dono 04/12/2026, caso Aida): o dia sem batida que a folga
+    // trabalhada da semana não cobriu + o DSR da semana. Sai do salário e da base
+    // do INSS e do FGTS. Nunca passa dos dias pagos no mês.
+    if (input.faltas) {
+      const noPeriodo = (d: string) => d >= ini && d <= fim;
+      const diasPagos = diasNoMes - diasInss - diasAfastCasa;
+      const datas = input.faltas.faltas.filter(noPeriodo);
+      const nFaltas = Math.min(datas.length, diasPagos);
+      const nDsr = Math.min(input.faltas.dsr.filter(noPeriodo).length, diasPagos - nFaltas);
+      const vFaltas = r2((salario / 30) * nFaltas);
+      const vDsr = r2(r2((salario / 30) * (nFaltas + nDsr)) - vFaltas);
+      D('FALTAS', 'FALTAS (PONTO)', nFaltas, vFaltas);
+      D('DSRFALTA', 'DSR DA SEMANA COM FALTA', nDsr, vDsr);
+      descontoFaltas = r2(vFaltas + vDsr);
+      baseInss = r2(Math.max(0, baseInss - descontoFaltas));
+      const br = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+      if (nFaltas > 0) {
+        avisos.push(
+          `Faltas pelo ponto: ${datas.map(br).join(', ')} (${nFaltas} dia${nFaltas > 1 ? 's' : ''}) + DSR de ${nDsr} semana${nDsr === 1 ? '' : 's'} = ${nFaltas + nDsr} dia(s) descontado(s). Foi folga trocada ou atestado? Corrija no ponto do dia.`,
+        );
+      }
+      const comp = (input.faltas.compensadas ?? []).filter((c) => noPeriodo(c.falta));
+      if (comp.length > 0) {
+        avisos.push(`Falta compensada por folga trabalhada na semana (sem desconto): ${comp.map((c) => `${br(c.falta)} (trabalhou a folga de ${br(c.folga)})`).join(', ')}.`);
+      }
+    }
     D('998', 'I.N.S.S.', 0, calcularInss(baseInss));
     // Até o 15º dia de afastamento longo: paga a casa, sem INSS, com FGTS.
     const vAfastCasa = diasAfastCasa > 0 ? r2((salario / 30) * diasAfastCasa) : 0;
@@ -306,7 +337,7 @@ export function calcularFolhaMensal(input: {
     // Teto do salário-família (contador 10/11/2026, caso Maria Daniele): só tem
     // direito quem ganha no mês até o teto. A remuneração é a soma dos proventos
     // do mês, sem o 13º do intermitente.
-    const remuneracao = r2(rub.filter((x) => x.tipo === 'P' && x.codigo !== '9441').reduce((s, x) => s + x.valor, 0));
+    const remuneracao = r2(rub.filter((x) => x.tipo === 'P' && x.codigo !== '9441').reduce((s, x) => s + x.valor, 0) - descontoFaltas);
     if (remuneracao <= TETO_SALARIO_FAMILIA) {
       P('995', 'SALARIO FAMILIA', sf.cotas, sf.cotas * sf.valorCota);
     } else {
