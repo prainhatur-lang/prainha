@@ -4,6 +4,7 @@
 // Polling de 5s (conversas + conversa aberta). Ações: assumir / devolver /
 // encerrar / responder como equipe.
 
+import { ResumoMesCard } from './resumo-mes-card';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -312,6 +313,8 @@ export function AtendimentoClient(props: {
           )}
         </div>
       </div>
+
+      <ResumoMesCard filial={filtroFilial} />
 
       {/* Fornecedor esperando resposta não pode ficar invisível: o Victor da
           Saraiva perguntou o CNPJ do pedido e ficou 2 dias sem resposta. */}
