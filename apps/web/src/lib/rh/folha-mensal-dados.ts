@@ -7,9 +7,10 @@
 // de uma casa).
 
 import { db, schema } from '@concilia/db';
-import { and, desc, eq, gte, inArray, isNull, lt, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte } from 'drizzle-orm';
 import { calcularDia, faltaIntervalo, minutosDoDia, minutosNoturnos, type Batida } from './calcular-ponto';
 import { COTA_SALARIO_FAMILIA, TETO_SALARIO_FAMILIA, type DiaHoras } from './folha-mensal';
+import { cotasDosFilhos } from './salario-familia';
 import { batidasPelaEscala, pendenciasEscalaPorChave } from './ponto-escala';
 
 /** Salário mínimo 2026 (base da quebra de caixa do intermitente). */
@@ -118,13 +119,14 @@ export async function horasDoMesPorCpf(cpfs: string[], ini: string, fim: string)
 /**
  * Salário-família por CPF: cotas e valor da cota da folha do contador mais
  * recente antes da competência (rubrica 995). O sistema não sabe quantos
- * filhos cada um tem; o contador sabe.
+ * filhos cada um tem; o contador sabe. Quem tem os filhos marcados na ficha
+ * (funcionario.filhos_salario_familia) segue pela ficha.
  */
 export async function salarioFamiliaPorCpf(
   cpfs: string[],
   comp: string,
-): Promise<Map<string, { cotas: number; valorCota: number; origem?: 'ficha' }>> {
-  const saida = new Map<string, { cotas: number; valorCota: number; origem?: 'ficha' }>();
+): Promise<Map<string, { cotas: number; valorCota: number; origem?: 'ficha' | 'cadastro' }>> {
+  const saida = new Map<string, { cotas: number; valorCota: number; origem?: 'ficha' | 'cadastro' }>();
   if (cpfs.length === 0) return saida;
   const linhas = await db
     .select({ cpf: schema.folhaContador.cpf, competencia: schema.folhaContador.competencia, rubricas: schema.folhaContador.rubricas })
@@ -177,6 +179,26 @@ export async function salarioFamiliaPorCpf(
       const texto = (f.dados as { pessoais?: { dependentes?: string } } | null)?.pessoais?.dependentes ?? '';
       const cotas = filhosAte14NaFicha(texto, comp);
       if (cotas > 0) saida.set(cpf, { cotas, valorCota, origem: 'ficha' });
+    }
+  }
+
+  // Filhos marcados na ficha do funcionário (dono 04/12/2026): quem tem a lista
+  // preenchida segue por ela, tenha ou não a rubrica 995 do contador — cada
+  // filho com menos de 14 anos no mês (ou inválido) é uma cota; lista vazia =
+  // sem cota. Quem não tem nada marcado (nulo) segue como estava acima.
+  const marcados = await db
+    .select({ cpf: schema.funcionario.cpf, filhos: schema.funcionario.filhosSalarioFamilia })
+    .from(schema.funcionario)
+    .where(and(inArray(schema.funcionario.cpf, cpfs), isNotNull(schema.funcionario.filhosSalarioFamilia)));
+  if (marcados.length > 0) {
+    const cotaConhecida = [...saida.values()].find((v) => v.valorCota > 0)?.valorCota ?? COTA_SALARIO_FAMILIA;
+    for (const f of marcados) {
+      const cpf = String(f.cpf ?? '').replace(/\D/g, '');
+      if (!cpf || !Array.isArray(f.filhos)) continue;
+      const cotas = cotasDosFilhos(f.filhos, comp);
+      const valorCota = saida.get(cpf)?.valorCota ?? cotaConhecida;
+      if (cotas > 0) saida.set(cpf, { cotas, valorCota, origem: 'cadastro' });
+      else saida.delete(cpf);
     }
   }
   return saida;

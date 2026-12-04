@@ -158,6 +158,13 @@ export const funcionario = pgTable(
      *  PIS, filiação, estado civil… e os termos do último contrato gerado em
      *  /rh/funcionarios/[id]/contrato. Ver lib/rh/contrato-trabalho.ts. */
     dadosRegistro: jsonb('dados_registro'),
+    /** Filhos com direito a salário-família, marcados na ficha (dono 04/12/2026):
+     *  [{ nome, nascimento: 'AAAA-MM-DD', invalido? }]. Nulo = não marcado: a
+     *  folha segue pela rubrica 995 do contador ou pela ficha de admissão.
+     *  Preenchido (mesmo vazio) = vale isto: cada filho com menos de 14 anos no
+     *  mês (ou inválido, sem limite de idade) é uma cota. Ver
+     *  salarioFamiliaPorCpf em lib/rh/folha-mensal-dados.ts. */
+    filhosSalarioFamilia: jsonb('filhos_salario_familia').$type<{ nome: string; nascimento: string; invalido?: boolean }[]>(),
 
     /** Login do Consumer/usuario_operacao, quando a pessoa também vende —
      *  usado como fallback de PIN no bater ponto (ver PONTO_HTML). */

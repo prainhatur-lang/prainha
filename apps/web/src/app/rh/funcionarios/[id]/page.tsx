@@ -38,6 +38,9 @@ import { temCarteira } from '@/lib/rh/documento-vinculo';
 import { DocumentosVinculo } from './documentos-vinculo';
 import { Advertencias } from './advertencias';
 import { Consignado } from './consignado';
+import { SalarioFamilia } from './salario-familia';
+import { salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { TETO_SALARIO_FAMILIA } from '@/lib/rh/folha-mensal';
 
 export const dynamic = 'force-dynamic';
 
@@ -225,6 +228,8 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
       gemeoDeId: schema.funcionario.gemeoDeId,
       precisaRevisao: schema.funcionario.precisaRevisao,
       observacao: schema.funcionario.observacao,
+      filhosSalarioFamilia: schema.funcionario.filhosSalarioFamilia,
+      dependentesAdmissao: sql<string | null>`${schema.funcionario.dadosRegistro}->'pessoais'->>'dependentes'`,
       // Só o sim/não: o descritor em si não sai do banco.
       temRosto: sql<boolean>`${schema.funcionario.faceDescriptor} IS NOT NULL`,
     })
@@ -263,6 +268,13 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
     podeUsuario(user.id, 'funcionario.update'),
     podeUsuario(user.id, 'funcionario.desligar'),
   ]);
+  // Salário-família: o que a folha deste mês usa (contador, ficha de admissão ou
+  // os filhos marcados na ficha).
+  const cpfSf = (f.cpf ?? '').replace(/\D/g, '');
+  const sfHoje = veFolha && cpfSf
+    ? await salarioFamiliaPorCpf([cpfSf], hojeBr().slice(0, 7)).then((m) => m.get(cpfSf) ?? null).catch(() => null)
+    : null;
+
   // Empréstimo consignado (Crédito do Trabalhador): desconto na folha do sistema.
   const consignados = veFolha
     ? await db
@@ -748,6 +760,23 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
               .map((d) => ({ ...d, criadoEm: d.criadoEm.toISOString(), assinatura: assinaturaPorDoc.get(d.id) ?? null }))}
           />
         </Bloco>
+
+        {veFolha && (
+          <Bloco
+            titulo="Salário-família"
+            sub="Filhos com direito à cota. Marcou aqui, a folha do sistema segue por esta lista, mesmo que o contador ainda não tenha lançado."
+          >
+            <SalarioFamilia
+              funcionarioId={f.id}
+              filhos={Array.isArray(f.filhosSalarioFamilia) ? f.filhosSalarioFamilia : null}
+              pode={podeAdmissaoDoc}
+              mesAtual={hojeBr().slice(0, 7)}
+              hoje={sfHoje ? { cotas: sfHoje.cotas, valorCota: sfHoje.valorCota, origem: sfHoje.origem ?? 'contador' } : null}
+              dependentesAdmissao={f.dependentesAdmissao?.trim() || null}
+              teto={TETO_SALARIO_FAMILIA}
+            />
+          </Bloco>
+        )}
 
         {veFolha && (
           <Bloco

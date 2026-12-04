@@ -184,7 +184,7 @@ export function calcularFolhaMensal(input: {
   dias: DiaHoras[];
   feriados: string[];
   /** Cotas de salário-família (copiadas da última folha do contador). Não entra no INSS nem no FGTS. */
-  salarioFamilia?: { cotas: number; valorCota: number; origem?: 'ficha' } | null;
+  salarioFamilia?: { cotas: number; valorCota: number; origem?: 'ficha' | 'cadastro' } | null;
   /** Ajuda de custo fixa (copiada da última folha do contador). Não entra no INSS nem no FGTS. */
   ajudaCusto?: { codigo: string; descricao: string; valor: number }[] | null;
   /** Atestados (afastamento) da pessoa, YYYY-MM-DD. CLT: até o 15º dia seguido a casa
@@ -346,6 +346,7 @@ export function calcularFolhaMensal(input: {
     if (remuneracao <= TETO_SALARIO_FAMILIA) {
       P('995', 'SALARIO FAMILIA', sf.cotas, sf.cotas * sf.valorCota);
       if (sf.origem === 'ficha') avisos.push(`Salário-família pela ficha de admissão: ${sf.cotas} filho(s) com menos de 14 anos (ainda sem folha do contador).`);
+      if (sf.origem === 'cadastro') avisos.push(`Salário-família pelos filhos marcados na ficha do funcionário: ${sf.cotas} cota(s).`);
     } else {
       avisos.push(
         `Sem salário-família: remuneração de R$ ${remuneracao.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} passa do teto de R$ ${TETO_SALARIO_FAMILIA.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`,

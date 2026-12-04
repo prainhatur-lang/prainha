@@ -332,7 +332,8 @@
     "migrate:nota-filial-origem": "tsx scripts/migrate-nota-filial-origem.ts",
     "migrate:forma-pagamento": "tsx scripts/migrate-forma-pagamento.ts",
     "migrate:forma-pagamento-nota": "tsx scripts/migrate-forma-pagamento-nota.ts",
-    "migrate:folha-arquivo-lote": "tsx scripts/migrate-folha-arquivo-lote.ts"
+    "migrate:folha-arquivo-lote": "tsx scripts/migrate-folha-arquivo-lote.ts",
+    "migrate:filhos-salario-familia": "tsx scripts/migrate-filhos-salario-familia.ts"
   },
   "dependencies": {
     "@concilia/shared": "workspace:*",
