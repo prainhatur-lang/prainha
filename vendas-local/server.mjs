@@ -34434,8 +34434,18 @@ async function initAgua() {
     (1, 'Poço 1', 'R-S'), (2, 'Poço 2', 'S-T'), (3, 'Poço 3', 'T-R'), (4, 'Bomba 4', 'a definir')
     ON CONFLICT (id) DO NOTHING`;
   // marca "em manutenção" por poço (dono 05/12/2026): quem marcou, quando e por quê
-  await sql`ALTER TABLE agua_bombas ADD COLUMN IF NOT EXISTS manutencao_desde timestamptz,
-    ADD COLUMN IF NOT EXISTS manutencao_por text, ADD COLUMN IF NOT EXISTS manutencao_motivo text`;
+  // 05/12/2026: o ALTER pede trava exclusiva da tabela mesmo com IF NOT EXISTS e,
+  // com outra conexão segurando agua_bombas, a Água ficava "ainda não iniciada".
+  // Só altera se falta coluna, e com prazo de trava (falhou = tenta de novo depois).
+  const [colsManut] = await sql`SELECT count(*)::int AS n FROM information_schema.columns
+    WHERE table_name = 'agua_bombas' AND column_name IN ('manutencao_desde','manutencao_por','manutencao_motivo')`;
+  if (!colsManut || colsManut.n < 3) {
+    await sql.begin(async (t) => {
+      await t`SET LOCAL lock_timeout = '5s'`;
+      await t`ALTER TABLE agua_bombas ADD COLUMN IF NOT EXISTS manutencao_desde timestamptz,
+        ADD COLUMN IF NOT EXISTS manutencao_por text, ADD COLUMN IF NOT EXISTS manutencao_motivo text`;
+    });
+  }
   // disjuntores inteligentes (Tuya) das bombas do Prainha Bar: só preenche o
   // que está em branco, nunca troca um ID já cadastrado
   if (FILIAL_ID === '7c5c66ce-cceb-4e89-9c6d-d0785255c4f9') {
@@ -38214,7 +38224,19 @@ async function main() {
   setInterval(() => loopCancelNuvem().catch(() => {}), 60 * 1000);
   // ÁGUA: banco na loja (tabelas agua_*), alarmes a cada minuto e cópia pra nuvem.
   // Não segura o boot: se falhar, o resto do servidor segue igual.
-  initAgua().catch((e) => console.error('[agua] não iniciou:', e && e.message));
+  // 05/12/2026: falhou ou travou, tenta de novo em 30 s (antes ficava parada até reiniciar)
+  {
+    let aguaTentativa = 0;
+    const aguaIniciar = () => {
+      aguaTentativa++;
+      const prazo = new Promise((_, rej) => setTimeout(() => rej(new Error('passou de 60 s')), 60000));
+      Promise.race([initAgua(), prazo]).catch((e) => {
+        console.error('[agua] não iniciou (tentativa ' + aguaTentativa + '):', e && e.message);
+        if (!aguaPronta) setTimeout(aguaIniciar, 30000);
+      });
+    };
+    aguaIniciar();
+  }
   setInterval(() => aguaAvaliar().catch((e) => console.error('[agua] alarmes:', e && e.message)), 60 * 1000);
   setInterval(() => aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message)), 60 * 1000);
   setInterval(() => aguaAvaliarTerreaVazia().catch((e) => console.error('[agua] térrea vazia:', e && e.message)), 60 * 1000);
