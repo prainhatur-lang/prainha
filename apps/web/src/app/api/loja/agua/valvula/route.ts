@@ -19,7 +19,7 @@ const Body = z.object({
   f: z.string().regex(/^[0-9a-f-]{36}$/i),
   e: z.number().int(),
   s: z.string(),
-  acao: z.enum(['ler', 'abrir', 'fechar', 'rede']),
+  acao: z.enum(['ler', 'abrir', 'fechar', 'rede', 'rede-bombas']),
   valvula: z.union([z.literal(1), z.literal(2)]),
 });
 
@@ -50,7 +50,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, erro: 'as válvulas da água são de outra casa' }, { status: 403 });
   }
   try {
-    const { lerValvulas, comandarValvula, redeDasValvulas } = await import('@/lib/agua-valvula');
+    const { lerValvulas, comandarValvula, redeDasValvulas, redeDasBombas } = await import('@/lib/agua-valvula');
+    // rede-bombas: o mesmo, pros disjuntores das bombas (a loja só LÊ; nada aqui comanda)
+    if (acao === 'rede-bombas') return NextResponse.json({ ok: true, bombas: await redeDasBombas() });
     // rede: o que a loja precisa pra falar com as válvulas pela rede dela (só leitura)
     if (acao === 'rede') return NextResponse.json({ ok: true, valvulas: await redeDasValvulas() });
     const r = acao === 'ler' ? await lerValvulas() : await comandarValvula(acao, valvula);

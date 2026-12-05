@@ -34513,6 +34513,7 @@ async function initAgua() {
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
   aguaRedeIniciar();
+  aguaDisjIniciar();
 }
 
 // ============================================================================
@@ -35304,6 +35305,7 @@ function aguaTuyaRedeRetrato() {
       device: a.device, ip: a.ip, versao: a.versao, produto: a.produto,
       papel: nossos.get(a.device) || null, visto_em: new Date(a.vistoEm).toISOString(),
     })),
+    disjuntores: aguaDisjRetrato(),
   };
 }
 let aguaNuvemRodando = false;
@@ -35687,6 +35689,135 @@ function aguaRedeIniciar() {
   if (!aguaTrocaPode() || AGUA_REDE.relogio) return;
   AGUA_REDE.relogio = setInterval(() => { if (!aguaTroca) aguaValvulaRede('ler', 1).catch(() => {}); }, 60000);
   setTimeout(() => { if (!aguaTroca) aguaValvulaRede('ler', 1).catch(() => {}); }, 8000);
+}
+// ── DISJUNTORES DAS BOMBAS PELA REDE DA LOJA: SÓ LEITURA — dono, 05/12/2026 ──
+// Primeiro passo do rodízio dos poços pelos disjuntores inteligentes: a loja
+// aprende a ACHAR e LER os quatro pela rede dela (mesmo protocolo das válvulas),
+// sem internet. Aqui NÃO sai comando nenhum pra disjuntor: só o pedido de estado
+// (0x10). O MAC e a chave local vêm da nuvem (rota assinada, ação 'rede-bombas')
+// e ficam só no banco da loja (agua_bomba_rede). O que cada um respondeu vai no
+// retrato pra nuvem, pra conferir versão do protocolo e os pontos de dado antes
+// de programar o liga/desliga.
+const AGUA_DISJ = { ap: null, tabela: false, nuvemEm: 0, procurouEm: 0, lidos: new Map(), rodando: false, relogio: null };
+async function aguaDisjCarregar() {
+  if (!AGUA_DISJ.tabela) {
+    await sql`CREATE TABLE IF NOT EXISTS agua_bomba_rede (bomba int PRIMARY KEY, device text NOT NULL, mac text, chave text, ip text, atualizado_em timestamptz NOT NULL DEFAULT now())`;
+    AGUA_DISJ.tabela = true;
+  }
+  if (!AGUA_DISJ.ap) {
+    AGUA_DISJ.ap = new Map();
+    for (const r of await sql`SELECT bomba, device, mac, chave, ip FROM agua_bomba_rede`) {
+      AGUA_DISJ.ap.set(Number(r.bomba), { device: r.device, mac: r.mac || '', chave: r.chave || '', ip: r.ip || '' });
+    }
+  }
+}
+async function aguaDisjDaNuvem(forcar) {
+  const tem = AGUA_TUYA_BOMBAS.every(([n]) => { const a = AGUA_DISJ.ap.get(n); return a && a.chave && a.mac; });
+  if ((tem && !forcar) || Date.now() - AGUA_DISJ.nuvemEm < 10 * 60000) return;
+  AGUA_DISJ.nuvemEm = Date.now();
+  const d = await aguaValvulaNuvem('rede-bombas', 1);
+  if (!d || d.ok !== true || !Array.isArray(d.bombas)) return;
+  for (const v of d.bombas) {
+    const n = Number(v && v.bomba);
+    const certo = AGUA_TUYA_BOMBAS.find(([id]) => id === n);
+    if (!certo || v.device !== certo[1] || !v.chave) continue;
+    const antes = AGUA_DISJ.ap.get(n) || {};
+    const a = { device: v.device, mac: aguaMacLimpo(v.mac) || antes.mac || '', chave: String(v.chave), ip: antes.ip || '' };
+    AGUA_DISJ.ap.set(n, a);
+    await sql`INSERT INTO agua_bomba_rede (bomba, device, mac, chave, ip) VALUES (${n}, ${a.device}, ${a.mac}, ${a.chave}, ${a.ip})
+      ON CONFLICT (bomba) DO UPDATE SET device=EXCLUDED.device, mac=EXCLUDED.mac, chave=EXCLUDED.chave, atualizado_em=now()`;
+  }
+}
+// acha o endereço de cada disjuntor: pelo anúncio (se houver) ou pelo MAC na tabela ARP
+async function aguaDisjProcurar() {
+  if (Date.now() - AGUA_DISJ.procurouEm < 5 * 60000) return;
+  AGUA_DISJ.procurouEm = Date.now();
+  const achou = new Map();
+  for (const [n, a] of AGUA_DISJ.ap) { const v = aguaTuyaRede.vistos.get(a.device); if (v && v.ip) achou.set(n, v.ip); }
+  if (achou.size < AGUA_DISJ.ap.size) {
+    const redes = [];
+    for (const lista of Object.values(os.networkInterfaces())) for (const i of lista || []) {
+      if (i.family !== 'IPv4' || i.internal || i.address.startsWith('100.') || i.address.startsWith('169.254.')) continue;
+      const base = i.address.split('.').slice(0, 3).join('.');
+      if (!redes.includes(base) && redes.length < 3) redes.push(base);
+    }
+    // bate na porta 6668 de cada endereço só pra rede aprender os MACs (não envia nada)
+    await Promise.all(redes.flatMap((b) => Array.from({ length: 254 }, (_, k) => new Promise((ok) => {
+      const s = net.connect({ host: b + '.' + (k + 1), port: 6668 });
+      const fim = () => { try { s.destroy(); } catch {} ok(); };
+      s.setTimeout(900, fim); s.once('connect', fim); s.once('error', fim);
+    }))));
+    const saida = await new Promise((ok) => execFile('arp', [process.platform === 'win32' ? '-a' : '-an'], { timeout: 15000, windowsHide: true }, (e, o) => ok(e ? '' : String(o))));
+    for (const l of saida.split('\n')) {
+      const ip = (l.match(/(\d{1,3}(?:\.\d{1,3}){3})/) || [])[1];
+      const mac = (l.match(/([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})/i) || [])[1];
+      if (!ip || !mac) continue;
+      const m = aguaMacLimpo(mac);
+      for (const [n, a] of AGUA_DISJ.ap) if (a.mac && a.mac === m && !achou.has(n)) achou.set(n, ip);
+    }
+  }
+  for (const [n, ip] of achou) {
+    const a = AGUA_DISJ.ap.get(n);
+    if (a.ip === ip) continue;
+    a.ip = ip;
+    await sql`UPDATE agua_bomba_rede SET ip=${ip}, atualizado_em=now() WHERE bomba=${n}`;
+  }
+}
+// pergunta o estado ao disjuntor n (pedido 0x10: só leitura) e devolve os pontos de dado
+async function aguaDisjLer(n) {
+  const a = AGUA_DISJ.ap.get(n);
+  if (!a || !a.chave) throw Object.assign(new Error('sem a chave local do disjuntor'), { chave: true });
+  if (!a.ip) throw Object.assign(new Error('disjuntor não encontrado na rede da loja'), { semConexao: true });
+  const se = await aguaRedeSessao(a.ip, a.chave);
+  try {
+    const id = a.device;
+    const r = await se.pede(0x10, Buffer.from(JSON.stringify({ gwId: id, devId: id, uid: id, t: String(Math.floor(Date.now() / 1000)) })));
+    const t = r.dados.toString('utf8'); const i = t.indexOf('{');
+    const j = i >= 0 ? JSON.parse(t.slice(i)) : null;
+    if (!j || !j.dps || typeof j.dps !== 'object') throw new Error('o disjuntor não informou o estado');
+    return j.dps;
+  } finally { se.fecha(); }
+}
+async function aguaDisjRodada() {
+  if (AGUA_DISJ.rodando || !aguaPronta) return;
+  AGUA_DISJ.rodando = true;
+  try {
+    await aguaDisjCarregar();
+    await aguaDisjDaNuvem(false);
+    if (!AGUA_TUYA_BOMBAS.every(([n]) => { const a = AGUA_DISJ.ap.get(n); return a && a.ip; })) await aguaDisjProcurar();
+    for (const [n] of AGUA_TUYA_BOMBAS) {
+      const em = Date.now();
+      try {
+        const dps = await aguaDisjLer(n);
+        AGUA_DISJ.lidos.set(n, { ok: true, dps, erro: null, em });
+      } catch (e) {
+        const antes = AGUA_DISJ.lidos.get(n);
+        const erro = String((e && e.message) || e).replace(/válvula/g, 'disjuntor').slice(0, 160);
+        AGUA_DISJ.lidos.set(n, { ok: false, dps: antes ? antes.dps : null, erro, em, okEm: antes ? (antes.ok ? antes.em : antes.okEm) : null });
+        if (e && e.chave) await aguaDisjDaNuvem(true).catch(() => {});
+        else if (e && e.semConexao) { const a = AGUA_DISJ.ap.get(n); if (a) a.ip = ''; }
+      }
+    }
+  } catch (e) { console.error('[agua] leitura dos disjuntores pela rede falhou:', e && e.message); }
+  finally { AGUA_DISJ.rodando = false; }
+}
+function aguaDisjRetrato() {
+  if (!AGUA_DISJ.ap) return undefined;
+  return AGUA_TUYA_BOMBAS.map(([n]) => {
+    const a = AGUA_DISJ.ap.get(n) || {}; const l = AGUA_DISJ.lidos.get(n) || null;
+    let dps = null;
+    try { dps = l && l.dps ? JSON.stringify(l.dps).slice(0, 900) : null; } catch {}
+    return {
+      bomba: n, tem_chave: !!a.chave, tem_mac: !!a.mac, ip: a.ip || null,
+      ok: l ? l.ok : null, erro: l ? l.erro : null, dps,
+      lido_em: l ? new Date(l.em).toISOString() : null,
+    };
+  });
+}
+function aguaDisjIniciar() {
+  if (!aguaTrocaPode() || AGUA_DISJ.relogio) return;
+  AGUA_DISJ.relogio = setInterval(() => { aguaDisjRodada().catch(() => {}); }, 60000);
+  setTimeout(() => { aguaDisjRodada().catch(() => {}); }, 20000);
 }
 async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };

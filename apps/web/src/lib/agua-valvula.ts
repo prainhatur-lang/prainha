@@ -87,6 +87,30 @@ export async function redeDasValvulas() {
   });
 }
 
+/** Disjuntores inteligentes dos poços e da bomba 4 (os mesmos da leitura). */
+const DISJUNTOR_BOMBA: Record<number, string> = {
+  1: 'eb225bebd89dd2ed60l82v',
+  2: 'eb5b4a2dc8c9a67fd0w41e',
+  3: 'ebe65483866748b7c946nj',
+  4: 'eb49a8fc87e4374778qswp',
+};
+
+/**
+ * O que a loja precisa pra LER os disjuntores das bombas direto pela rede dela
+ * (dono 05/12/2026, primeiro passo do rodízio dos poços): MAC e chave local.
+ * Só leitura na Tuya; nada aqui comanda disjuntor. A chave é segredo: sai só
+ * pra loja, por rota assinada, e não é registrada em log nem gravada na nuvem.
+ */
+export async function redeDasBombas() {
+  const { getAparelhosRede } = await import('@/lib/tuya');
+  const ids = Object.values(DISJUNTOR_BOMBA);
+  const r = await getAparelhosRede(ids);
+  return Object.entries(DISJUNTOR_BOMBA).map(([n, device]) => {
+    const a = r.find((x) => x.id === device);
+    return { bomba: Number(n), device, mac: a?.mac ?? null, sub: a?.sub ?? null, categoria: a?.categoria ?? null, produto: a?.produto ?? null, chave: a?.chave ?? null, erro: a ? a.erro : 'sem resposta' };
+  });
+}
+
 export async function lerValvulas(): Promise<ResultadoValvula> {
   const l = await ler();
   const ok = l.valvulas.length === 2 && l.valvulas.every((v) => !v.erro);

@@ -162,6 +162,22 @@ const Body = z.object({
           }),
         )
         .max(60),
+      /** O que cada disjuntor das bombas respondeu pela rede da loja (só leitura). */
+      disjuntores: z
+        .array(
+          z.object({
+            bomba: z.number().int(),
+            tem_chave: z.boolean(),
+            tem_mac: z.boolean(),
+            ip: z.string().max(45).nullable(),
+            ok: z.boolean().nullable(),
+            erro: z.string().max(200).nullable(),
+            dps: z.string().max(1000).nullable(),
+            lido_em: z.string().max(40).nullable(),
+          }),
+        )
+        .max(8)
+        .optional(),
     })
     .optional(),
 });
