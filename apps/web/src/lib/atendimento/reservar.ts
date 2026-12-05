@@ -24,13 +24,14 @@ import { hashCpf, spcConfigurado } from '@/lib/spc';
 import { identificarPorCpf } from '@/lib/identificar-cpf';
 import { registrarAlteracoesReserva } from '@/lib/reservas/alteracoes';
 import { medirOcupacaoHoje } from './ocupacao';
+import { mesasVizinhasProGrupo, MAX_MESAS_JUNTADAS } from './grupo-mesa';
 import { estornarReservaSePago } from '@/lib/reservas/estorno';
 import { cobrarTaxaReserva, loungesVaziosAgora } from '@/lib/reservas/cobrar-taxa';
 import { valorTaxaLounge, HORA_ULTIMA_HORA_LOUNGE } from '@/lib/reservas/taxa-lounge';
 import { ehFeriadoOuProlongado } from '@/lib/reservas/feriados';
 import { queryPayment } from '@/lib/pagamento-online';
 import { mesasOcupadas, ocupadasParaTeto } from '@/lib/reservas/mesa-disponivel';
-import { textoMesas } from '@/lib/reservas/mesas-juntadas';
+import { textoMesas, serializeJuntadas } from '@/lib/reservas/mesas-juntadas';
 import { plantaDoEspaco, saoVizinhas } from '@/lib/reservas/vizinhas';
 import { foraDaJanelaAtendimento, horaMaximaDoDia } from '@/lib/reservas/atendimento';
 import { horaForaDoFuncionamento } from '@/lib/reservas/funcionamento';
@@ -219,7 +220,7 @@ export async function consultarDisponibilidade(filialId: string, data: string, t
       const duasMaiores = lug.slice(-2).reduce((s, x) => s + x, 0);
       livres = disponiveis === 0
         ? 'LOTADA'
-        : `${disponiveis} mesa(s) disponível(is); maior mesa: ${maiorMesa} pessoas; juntando 2 mesas atende grupo de até ${duasMaiores}`;
+        : `${disponiveis} mesa(s) disponível(is); maior mesa: ${maiorMesa} pessoas; juntando 2 mesas atende grupo de até ${duasMaiores}; grupo maior: criar_reserva junta 3 ou mais mesas vizinhas livres (até ${MAX_MESAS_JUNTADAS})`;
     } else {
       livres = 'disponível';
     }
@@ -966,7 +967,8 @@ async function validarSlotEAlocarMesa(p: {
 
   // Alocação de mesa — menor mesa livre que cabe o grupo (regra do site).
   // Grupo maior que qualquer mesa: JUNTA DUAS mesas (mesa + mesaJuntada, o
-  // mesmo recurso que a recepção usa no admin). 3+ mesas = equipe.
+  // mesmo recurso que a recepção usa no admin). Não coube em duas: junta 3 ou
+  // mais vizinhas (desde 05/12/2026; antes era só com a equipe).
   const mesas = (areaCfg.mesas ?? []) as Array<{ numero: string | number; lugares: number }>;
   if (mesas.length === 0) return { areaCfg, mesa: null, mesaJuntada: null };
 
@@ -1041,6 +1043,25 @@ async function validarSlotEAlocarMesa(p: {
     }
   }
   if (par) return { areaCfg, mesa: String(par[0].numero), mesaJuntada: String(par[1].numero) };
+  // TRÊS OU MAIS mesas encostadas (dono, 05/12/2026: "ela não só pode montar,
+  // como já está autorizada a montar" — caso Dany Raich, 20 pessoas com a casa
+  // vazia foram pra fila da equipe). Só quando o par não resolveu; respeita o
+  // mesmo teto da área (cada mesa do grupo conta) e só emenda mesa vizinha.
+  if (p.cfg.juntarMesas !== false) {
+    const folga = limite - ocupadas.size;
+    const grupo = folga >= 3
+      ? mesasVizinhasProGrupo({
+          livres,
+          vizinhas: planta.vizinhas,
+          pessoas: p.pessoas,
+          maxMesas: Math.min(MAX_MESAS_JUNTADAS, folga),
+          passarela,
+        })
+      : null;
+    if (grupo && grupo.length >= 2) {
+      return { areaCfg, mesa: grupo[0], mesaJuntada: serializeJuntadas(grupo.slice(1), grupo[0]) };
+    }
+  }
   if (parLonge) {
     return `${areaCfg.nome} não tem duas mesas livres ENCOSTADAS uma na outra pra ${p.pessoas} pessoas em ${dataBr(p.data)} (só se junta mesa vizinha; as livres estão separadas). Ofereça outra área ou outro dia, ou transfira pra equipe.`;
   }
@@ -1052,7 +1073,7 @@ async function validarSlotEAlocarMesa(p: {
 
   const duasMaiores = ordenadas.slice(-2).reduce((s, m) => s + m.lugares, 0);
   if (p.pessoas > duasMaiores) {
-    return `Grupo de ${p.pessoas} não cabe em ${areaCfg.nome} nem juntando 2 mesas (máximo juntando duas: ${duasMaiores}). Ofereça outra área com mesas maiores ou transfira pra equipe (3 mesas ou mais é com humanos).`;
+    return `Grupo de ${p.pessoas} não cabe em ${areaCfg.nome} em ${dataBr(p.data)}: não há mesas vizinhas livres suficientes pra juntar (duas mesas dão até ${duasMaiores}; tentei juntar até ${MAX_MESAS_JUNTADAS} encostadas, dentro do limite de reservas da área). Tente outra área gratuita; se nenhuma der, transfira pra equipe com pessoas, dia e horário.`;
   }
   return `${areaCfg.nome} sem mesas suficientes livres pra ${p.pessoas} pessoas em ${dataBr(p.data)}. Ofereça outra área ou outro dia.`;
 }

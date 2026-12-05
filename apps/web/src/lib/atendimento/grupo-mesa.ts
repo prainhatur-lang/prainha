@@ -10,8 +10,8 @@
 // em mente, mesmo que só o mês?". A cliente repetiu "hoje à tarde", pediu
 // atendimento humano e a equipe recebeu o motivo "reserva de evento no gramado".
 //
-// A regra de grupo que passa de duas mesas já estava no prompt (a equipe monta);
-// o tamanho do grupo puxou o fluxo de eventos por cima dela. O recado daqui vai
+// O tamanho do grupo puxou o fluxo de eventos. No mesmo dia o dono autorizou a
+// Nina a montar a mesa de 3 ou mais (mesasVizinhasProGrupo, usada em reservar.ts). O recado daqui vai
 // como ÚLTIMA system message, onde a posição vence a regra do meio do prompt.
 //
 // Funções puras (sem banco, sem rede) pra poderem ser testadas sozinhas.
@@ -42,6 +42,66 @@ export function maiorJuncaoDeDuasMesas(
     if (cabe > maior) maior = cabe;
   }
   return maior > 0 ? maior : null;
+}
+
+/** Máximo de mesas que a Nina emenda numa reserva só. */
+export const MAX_MESAS_JUNTADAS = 6;
+
+/**
+ * Grupo de mesas LIVRES e ENCOSTADAS (cada uma vizinha de alguma outra do
+ * grupo) que comporta `pessoas`. Dono, 05/12/2026: a Nina está autorizada a
+ * montar mesa de 3 ou mais — antes parava em duas e mandava pra equipe.
+ * Escolhe o grupo com MENOS mesas; empate → o que sobra menos lugar (ou, perto
+ * da passarela, o que começa no menor número). null = não há mesas vizinhas
+ * livres que deem conta.
+ */
+export function mesasVizinhasProGrupo(p: {
+  livres: { numero: string | number; lugares: number }[];
+  vizinhas: Map<string, Set<string>>;
+  pessoas: number;
+  maxMesas?: number;
+  passarela?: boolean;
+}): string[] | null {
+  const max = Math.max(2, p.maxMesas ?? MAX_MESAS_JUNTADAS);
+  const lugares = new Map(p.livres.map((m) => [String(m.numero), Number(m.lugares) || 0]));
+  const num = (n: string) => {
+    const v = parseInt(n, 10);
+    return Number.isFinite(v) ? v : 9999;
+  };
+  let melhor: { mesas: string[]; soma: number; menor: number } | null = null;
+  for (const semente of lugares.keys()) {
+    const grupo = [semente];
+    let soma = lugares.get(semente) ?? 0;
+    while (soma < p.pessoas && grupo.length < max) {
+      let prox: string | null = null;
+      for (const g of grupo) {
+        for (const v of p.vizinhas.get(g) ?? []) {
+          if (!lugares.has(v) || grupo.includes(v)) continue;
+          if (
+            prox === null ||
+            (lugares.get(v) ?? 0) > (lugares.get(prox) ?? 0) ||
+            ((lugares.get(v) ?? 0) === (lugares.get(prox) ?? 0) && num(v) < num(prox))
+          ) {
+            prox = v;
+          }
+        }
+      }
+      if (prox === null) break;
+      grupo.push(prox);
+      soma += lugares.get(prox) ?? 0;
+    }
+    if (soma < p.pessoas) continue;
+    const menor = Math.min(...grupo.map(num));
+    const ganha =
+      !melhor ||
+      grupo.length < melhor.mesas.length ||
+      (grupo.length === melhor.mesas.length &&
+        (p.passarela
+          ? menor < melhor.menor || (menor === melhor.menor && soma < melhor.soma)
+          : soma < melhor.soma || (soma === melhor.soma && menor < melhor.menor)));
+    if (ganha) melhor = { mesas: grupo.slice().sort((x, y) => num(x) - num(y)), soma, menor };
+  }
+  return melhor ? melhor.mesas : null;
 }
 
 function normalizar(texto: string): string {
@@ -104,8 +164,9 @@ export function recadoGrupoDeMesa(pessoas: number, limite: number): string {
 - É PROIBIDO nesta conversa: oferecer o Terraço ou o Gramado como "melhor opção pra grupo"; dizer "garantir a mesa no Terraço" (o Terraço NÃO recebe reserva de mesa, só evento fechado); falar em "evento", "orçamento" ou "registrar o interesse"; registrar lead de evento; perguntar "qual data vocês têm em mente, mesmo que só o mês". Se você já disse algo assim, corrija com naturalidade em meia frase ("me confundi, é mesa mesmo") e siga.
 - Se ele citar "gramado", "areia", "perto do rio", "embaixo das árvores" pedindo mesa, isso é ONDE QUER SENTAR — anote como preferência de lugar. Não vira evento e você não promete o lugar exato.
 - "Mesmo que sejam 2 mesas", "pode ser mesas separadas" = ele ACEITA o grupo dividido. Anote isso também: facilita muito pra equipe.
-- ${pessoas} pessoas passam do que você monta sozinha (juntando duas mesas: até ${limite}). Quem monta mesa desse tamanho é a equipe. Diga isso em UMA frase, com carinho e sem desanimar o cliente — não prometa que cabe nem que não cabe.
-- NÃO pergunte de novo o que ele já respondeu. Faltando o DIA ou o HORÁRIO, pergunte só isso, uma pergunta. O nome do perfil do WhatsApp serve pra equipe; não segure a conversa por causa do nome.
-- Com dia e horário na mão, chame transferir_para_humano NESTA MESMA resposta. O motivo tem que começar com "RESERVA DE MESA (não é evento)" e levar: ${pessoas} pessoas, dia, horário, onde prefere sentar e se aceita mesas separadas. Se for pra HOJE, escreva "PRA HOJE" no motivo e diga ao cliente que a equipe já responde por aqui.
+- VOCÊ MESMA MONTA ESSA MESA (dono, 05/12/2026: "ela não só pode montar, como já está autorizada"). ${pessoas} pessoas não cabem em duas mesas (até ${limite}), mas criar_reserva junta TRÊS OU MAIS mesas vizinhas livres. NÃO diga que "grupo desse tamanho quem monta é a equipe" e NÃO transfira por causa do tamanho.
+- Olhe o ESTADO DA CASA e consultar_disponibilidade: com mesa livre, siga o fluxo normal de reserva (área, dia, horário e o dado de quem reserva) e chame criar_reserva com as ${pessoas} pessoas. Só diga que está reservado depois de a ferramenta responder RESERVA CRIADA — antes disso não prometa que cabe.
+- NÃO pergunte de novo o que ele já respondeu. Faltando o DIA ou o HORÁRIO, pergunte só isso, uma pergunta.
+- Só transfira pra equipe se criar_reserva responder que NÃO há mesas vizinhas livres pro grupo (tente as outras áreas gratuitas antes) ou se o cliente pedir uma pessoa. Aí o motivo tem que começar com "RESERVA DE MESA (não é evento)" e levar: ${pessoas} pessoas, dia, horário, onde prefere sentar, se aceita mesas separadas e o que a ferramenta respondeu. Se for pra HOJE, escreva "PRA HOJE".
 - Só passa a ser evento se o CLIENTE pedir espaço fechado só pro grupo, menu fechado, decoração ou orçamento.`;
 }
