@@ -35801,8 +35801,23 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(!l&&ad&&!d.alarmes.length)tit='Placa dos filtros e medidor ligados';
   var idade=l?(new Date(d.agora).getTime()-new Date(l.criadoEm).getTime())/60000:null;
   var h='<div class="topo"><div><h1>Água do Prainha</h1><div class="sub">Poços, caixas e bombas · '+hora(d.agora)+'</div><div class="sub">Lido do servidor da loja — funciona sem internet.</div></div><div class="pills"><span class="pill" id="pill-loja"><i></i><span>Concilia Loja (local)</span></span>'+(function(){var z=d.nuvem||{};return !z.ligada?'<span class="pill fraco"><i></i>Concilia online não ligado</span>':(z.pendentes?'<span class="pill aviso"><i></i>Concilia online: '+z.pendentes+' esperando</span>':(z.ultimoEnvio?'<span class="pill"><i></i>Concilia online sincronizado</span>':'<span class="pill fraco"><i></i>Concilia online: nada enviado ainda</span>'))})()+'<a href="/gerente">Painel do gerente</a></div></div>';
+  // dono 05/12/2026 ("tudo funcionando?"): a faixa dizia "Tudo funcionando" com válvula fora do ar e sonda sem sinal.
+  // Sem alarme mas com item sem leitura, a faixa vira aviso e lista o que não está lendo. Não cria alarme nem comando.
+  var semL=[];
+  if(l&&tom==='ok'){
+   CAIXAS.forEach(function(k){if(l[k[0]]==null)semL.push('caixa '+String(k[1]).toLowerCase())});
+   var npr=[l.pressao1,l.pressao2,l.pressao3].filter(function(x){return x==null}).length;
+   if(npr)semL.push(npr===3?'pressão nos filtros (as três)':'pressão nos filtros ('+npr+' de 3)');
+   [1,2].forEach(function(n){if(vE(n)==null)semL.push('válvula V'+n+(n===1?' (térrea)':' (irrigação)'))});
+   var tz=d.tuya||null,tzVelha=!!tz&&(new Date(d.agora).getTime()-new Date(tz.lidoEm).getTime())>5*60000;
+   d.bombas.forEach(function(b){var i,x=null,a=tz&&tz.bombas?tz.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===b.id)x=a[i];
+    var tem=!!x&&!x.erro&&!tzVelha&&x.online!==false&&x.correnteA!=null;
+    if(!tem&&(!l.correntes||l.correntes[b.id]==null))semL.push('corrente da '+String(b.nome).toLowerCase())});
+   if(semL.length){tom='aviso';tit='Nenhum alarme ativo, mas há itens sem leitura'}
+  }
   h+='<div class="card faixa b-'+tom+'"><div class="geral '+tom+'">'+tit+'</div>';
   if(tom==='ok')h+='<div class="sub">Nenhum alarme ativo</div>';
+  if(semL.length)h+='<div class="sub" style="font-size:14px;margin-top:6px"><b>Sem leitura agora:</b> '+esc(semL.join(' · '))+'. O sistema não avisa problema no que não está lendo.</div>';
   if(!l&&ad)h+='<div class="sub" style="font-size:14px;margin-top:6px">O medidor (ADAM) já conversa com a placa. O que cada sonda lê aparece embaixo de cada caixa. O percentual e os avisos de nível começam quando houver sonda com sinal e a altura da caixa cheia estiver informada (no fim do cartão das caixas). A corrente das bombas ainda não tem leitura.</div>';
   else if(!l&&pl.respondeu)h+='<div class="sub" style="font-size:14px;margin-top:6px">A placa de controle dos filtros já responde na rede da loja. Os níveis das caixas, as pressões e a corrente das bombas ainda não têm leitura: o módulo de medição não foi instalado. Avisos de nível e de bomba só começam quando ele chegar.</div>';
   else if(!l)h+='<div class="sub" style="font-size:14px;margin-top:6px">Nenhuma leitura chegou ainda. Os níveis, as pressões e a corrente das bombas aparecem aqui quando a placa do quadro estiver ligada na rede da loja. Até lá nenhum aviso é disparado.</div>';
