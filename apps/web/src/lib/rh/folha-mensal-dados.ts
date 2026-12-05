@@ -252,6 +252,23 @@ export async function ajudaCustoPorCpf(
     );
     if (rs.length) saida.set(cpf, rs.map((x) => ({ codigo: x.codigo, descricao: x.descricao, valor: x.valor })));
   }
+  // Valor marcado na ficha (funcionario.ajuda_custo) vale no lugar do contador:
+  // quem entrou há pouco não tem folha anterior de onde copiar (04/12/2026).
+  // Zero = sem ajuda de custo; nulo = segue o contador, como sempre foi.
+  const daFicha = await db
+    .select({ cpf: schema.funcionario.cpf, valor: schema.funcionario.ajudaCusto })
+    .from(schema.funcionario)
+    .where(and(inArray(schema.funcionario.cpf, cpfs), isNotNull(schema.funcionario.ajudaCusto)));
+  for (const l of daFicha) {
+    if (!l.cpf) continue;
+    const v = Number(l.valor);
+    if (!(v > 0)) {
+      saida.delete(l.cpf);
+      continue;
+    }
+    const antes = saida.get(l.cpf)?.[0];
+    saida.set(l.cpf, [{ codigo: antes?.codigo ?? '202', descricao: antes?.descricao ?? 'AJUDA DE CUSTO', valor: v }]);
+  }
   return saida;
 }
 

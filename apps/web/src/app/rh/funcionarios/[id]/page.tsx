@@ -39,7 +39,8 @@ import { DocumentosVinculo } from './documentos-vinculo';
 import { Advertencias } from './advertencias';
 import { Consignado } from './consignado';
 import { SalarioFamilia } from './salario-familia';
-import { salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { ajudaCustoPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { AjudaCusto } from './ajuda-custo';
 import { TETO_SALARIO_FAMILIA } from '@/lib/rh/folha-mensal';
 
 export const dynamic = 'force-dynamic';
@@ -229,6 +230,7 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
       precisaRevisao: schema.funcionario.precisaRevisao,
       observacao: schema.funcionario.observacao,
       filhosSalarioFamilia: schema.funcionario.filhosSalarioFamilia,
+      ajudaCusto: schema.funcionario.ajudaCusto,
       dependentesAdmissao: sql<string | null>`${schema.funcionario.dadosRegistro}->'pessoais'->>'dependentes'`,
       // Só o sim/não: o descritor em si não sai do banco.
       temRosto: sql<boolean>`${schema.funcionario.faceDescriptor} IS NOT NULL`,
@@ -274,6 +276,13 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
   const cpfSf = (f.cpf ?? '').replace(/\D/g, '');
   const sfHoje = veFolha && cpfSf
     ? await salarioFamiliaPorCpf([cpfSf], hojeBr().slice(0, 7)).then((m) => m.get(cpfSf) ?? null).catch(() => null)
+    : null;
+
+  // Ajuda de custo: o que a folha deste mês usa (ficha ou última folha do contador).
+  const ajudaHoje = veFolha && cpfSf
+    ? await ajudaCustoPorCpf([cpfSf], hojeBr().slice(0, 7))
+        .then((m) => (m.get(cpfSf) ?? []).reduce((t, x) => t + x.valor, 0) || null)
+        .catch(() => null)
     : null;
 
   // Empréstimo consignado (Crédito do Trabalhador): desconto na folha do sistema.
@@ -775,6 +784,20 @@ export default async function FichaFuncionarioPage(props: { params: Promise<{ id
               hoje={sfHoje ? { cotas: sfHoje.cotas, valorCota: sfHoje.valorCota, origem: sfHoje.origem ?? 'contador' } : null}
               dependentesAdmissao={f.dependentesAdmissao?.trim() || null}
               teto={TETO_SALARIO_FAMILIA}
+            />
+          </Bloco>
+        )}
+
+        {veFolha && (
+          <Bloco
+            titulo="Ajuda de custo"
+            sub="Valor fixo por mês. Marcou aqui, a folha do sistema paga este valor, mesmo sem folha anterior do contador."
+          >
+            <AjudaCusto
+              funcionarioId={f.id}
+              marcado={f.ajudaCusto === null ? null : Number(f.ajudaCusto)}
+              daFolha={ajudaHoje}
+              pode={podeAdmissaoDoc}
             />
           </Bloco>
         )}

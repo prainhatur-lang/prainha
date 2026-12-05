@@ -165,6 +165,11 @@ export const funcionario = pgTable(
      *  mês (ou inválido, sem limite de idade) é uma cota. Ver
      *  salarioFamiliaPorCpf em lib/rh/folha-mensal-dados.ts. */
     filhosSalarioFamilia: jsonb('filhos_salario_familia').$type<{ nome: string; nascimento: string; invalido?: boolean }[]>(),
+    /** Ajuda de custo mensal marcada na ficha (04/12/2026: quem entrou há pouco
+     *  não tem folha do contador de onde copiar o valor). Nulo = segue a última
+     *  folha do contador; maior que zero = vale isto; zero = sem ajuda de custo.
+     *  Ver ajudaCustoPorCpf em lib/rh/folha-mensal-dados.ts. */
+    ajudaCusto: numeric('ajuda_custo', { precision: 10, scale: 2 }),
 
     /** Login do Consumer/usuario_operacao, quando a pessoa também vende —
      *  usado como fallback de PIN no bater ponto (ver PONTO_HTML). */
