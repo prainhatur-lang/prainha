@@ -25,6 +25,7 @@ import { escalaMudou, refazerEscalaDaCasa, type EscalaRefeita } from './rh/escal
 import { calcularDia, faltaIntervalo } from './rh/calcular-ponto';
 import { fmtHoras } from './rh/banco-horas';
 import { montarBancoHoras } from './rh/banco-horas-linhas';
+import { experienciasVencendoDaCasa, type ExperienciaVencendo } from './rh/experiencia';
 import { googleDoDia, tripadvisorDoDia, type GoogleDia, type TripadvisorDia } from './avaliacoes-publicas-dia';
 import { eventosNoPeriodo, fraseEvento, type EventoCalendario } from './eventos-calendario';
 
@@ -302,6 +303,8 @@ export interface RelatorioCasa {
   pontoEmAberto?: PontoAberto[];
   /** banco de horas vencido (mais de 6 meses) ou em alerta (mais de 4) — norma do dono, 19/11/2026 */
   bancoHorasPrazo?: BancoHorasPrazo[];
+  /** contrato de experiência vencendo nos próximos dias — renovar ou não (dono, 05/12/2026) */
+  experienciaVencendo?: ExperienciaVencendo[];
   /** registrados (CLT/intermitente) que bateram a saída depois das 22h no dia — escala até 22h (05/11/2026) */
   saidasDepoisDas22?: SaidaDepoisDas22[];
   /** vendas na maquininha (Cielo) dos últimos dias sem pagamento no nosso sistema e sem exceção aceita (05/11/2026) */
@@ -1804,6 +1807,11 @@ export async function montarRelatorioFiliais(
         console.error('[relatorio-diario] banco de horas (prazo):', e);
         return [] as BancoHorasPrazo[];
       });
+      // Contrato de experiência vencendo (05/12/2026, dono) — extra: falhou, sai sem.
+      casa.experienciaVencendo = await experienciasVencendoDaCasa(f.id, hojeBr()).catch((e) => {
+        console.error('[relatorio-diario] experiência vencendo:', e);
+        return [] as ExperienciaVencendo[];
+      });
       // Saída depois das 22h (05/11/2026). Desligado no mesmo dia (dono: "não avisa nada") — AVISAR_SAIDA_DEPOIS_22.
       casa.saidasDepoisDas22 = !AVISAR_SAIDA_DEPOIS_22 ? [] : await saidasDepoisDas22DaCasa(f.id, dia).catch((e) => {
         console.error('[relatorio-diario] saída depois das 22h:', e);
@@ -1968,10 +1976,11 @@ export function resumoUmaLinha(casas: RelatorioCasa[]): string {
   const abertos = casas.reduce((s, c) => s + (c.pontoEmAberto?.length ?? 0), 0);
   const docs = casas.reduce((s, c) => s + (c.documentosVencendo?.length ?? 0), 0);
   const banco = casas.reduce((s, c) => s + (c.bancoHorasPrazo?.filter((p) => p.vencidoMin > 0).length ?? 0), 0);
+  const experiencia = casas.reduce((s, c) => s + (c.experienciaVencendo?.length ?? 0), 0);
   const cartoes = casas.reduce((s, c) => s + (c.cartoesForaDoSistema?.length ?? 0), 0);
   const escala = casas.reduce((s, c) => s + totalPendencias(c.pendenciasEscala), 0);
   const depois22 = casas.reduce((s, c) => s + (c.saidasDepoisDas22?.length ?? 0), 0);
-  return `${partes.join(' · ')} · Total ${reais(total, false)}${abertos ? ` · Ponto em aberto: ${abertos}` : ''}${banco ? ` · Banco de horas vencido: ${banco}` : ''}${
+  return `${partes.join(' · ')} · Total ${reais(total, false)}${abertos ? ` · Ponto em aberto: ${abertos}` : ''}${banco ? ` · Banco de horas vencido: ${banco}` : ''}${experiencia ? ` · Experiência vencendo: ${experiencia}` : ''}${
     docs ? ` · Documentos vencendo: ${docs}` : ''
   }${escala ? ` · Escala: ${escala} ${escala === 1 ? "pendência" : "pendências"}` : ''}${
     cartoes ? ` · Cartões fora do sistema: ${cartoes}` : ''
@@ -2134,6 +2143,28 @@ function linhasBancoHoras(c: RelatorioCasa): string[] {
   return L;
 }
 
+/** Contrato de experiência vencendo, pro texto do WhatsApp (vazio = ninguém). */
+function linhasExperiencia(c: RelatorioCasa): string[] {
+  const lista = c.experienciaVencendo ?? [];
+  if (!lista.length) return [];
+  const MAX = 15;
+  const L = [`📝 Contrato de experiência vencendo (${lista.length}) — decidir antes da data:`];
+  for (const p of lista.slice(0, MAX)) {
+    const quando = p.faltam === 0 ? 'vence HOJE' : p.faltam === 1 ? 'vence amanhã' : `vence em ${p.faltam} dias`;
+    const decisao =
+      p.etapa === 'primeiro'
+        ? `renovar${p.prorrogaAte ? ` até ${ddmm(p.prorrogaAte)}` : ''} ou encerrar`
+        : 'efetivar ou encerrar (passou da data, vira prazo indeterminado)';
+    L.push(
+      `• ${p.nome} — ${ddmm(p.vence)} (${quando}, ${p.diasContrato} dias; entrou ${ddmm(p.admissao)}): ${decisao}${
+        p.doContrato ? '' : ' — prazo padrão 45 + 45, conferir no contrato'
+      }`,
+    );
+  }
+  if (lista.length > MAX) L.push(`• e mais ${lista.length - MAX}`);
+  return L;
+}
+
 /** Pontos incompletos da casa pro texto do WhatsApp (vazio = nenhum). */
 function linhasPontoAberto(c: RelatorioCasa): string[] {
   const lista = c.pontoEmAberto ?? [];
@@ -2270,6 +2301,7 @@ function textoCasa(c: RelatorioCasa): string {
     L.push(...linhasCartoesForaDoSistema(c));
     L.push(...linhasPontoAberto(c));
     L.push(...linhasBancoHoras(c));
+    L.push(...linhasExperiencia(c));
     L.push(...linhasSaidaDepoisDas22(c));
     L.push(...linhasEscala(c));
     L.push(...linhasDocumentos(c));
@@ -2337,6 +2369,7 @@ function textoCasa(c: RelatorioCasa): string {
   L.push(...linhasCartoesForaDoSistema(c));
   L.push(...linhasPontoAberto(c));
   L.push(...linhasBancoHoras(c));
+  L.push(...linhasExperiencia(c));
   L.push(...linhasSaidaDepoisDas22(c));
   L.push(...linhasEscala(c));
   L.push(...linhasDocumentos(c));
