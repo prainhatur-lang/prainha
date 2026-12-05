@@ -174,6 +174,7 @@ const Body = z.object({
             erro: z.string().max(200).nullable(),
             dps: z.string().max(1000).nullable(),
             lido_em: z.string().max(40).nullable(),
+            mac: z.string().max(20).nullable().optional(),
             tipo: z.object({ sub: z.boolean().nullable(), produto: z.string().max(60).nullable(), categoria: z.string().max(20).nullable() }).optional(),
           }),
         )
@@ -185,6 +186,8 @@ const Body = z.object({
           em: z.string().max(40),
           redes: z.array(z.string().max(24)).max(16),
           mascara: z.number().int().nullable().optional(),
+          inteira: z.boolean().optional(),
+          abertos_lista: z.array(z.object({ ip: z.string().max(45), mac: z.string().max(20) })).max(12).optional(),
           abertos: z.number().int(),
           arp: z.number().int(),
           pela_chave: z.number().int(),

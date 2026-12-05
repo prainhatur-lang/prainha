@@ -35769,16 +35769,25 @@ async function aguaDisjProcurar() {
     busca.redes = redes.map((r) => r.cidr); busca.mascara = redes.length ? redes[0].mascara : null;
     const ips = [];
     for (const r of redes) for (let k = 1; k < r.tam - 1; k++) { const v = r.base + k; ips.push([24, 16, 8, 0].map((d) => Math.floor(v / 2 ** d) % 256).join('.')); }
+    // 05/12/2026: os disjuntores 3 e 4 estão em faixas diferentes (10.0.5.x e 10.0.2.x) e o 1 e o 2 em nenhuma das conhecidas:
+    // faltando algum, uma vez por hora a loja varre a rede inteira dela (até /16). Só bate na porta, não envia nada.
+    const larga = redes.find((x) => x.larga && x.mascara >= 16);
+    if (larga && Date.now() - (AGUA_DISJ.largaEm || 0) > 60 * 60000) {
+      AGUA_DISJ.largaEm = Date.now(); busca.inteira = true;
+      const tam = 2 ** (32 - larga.mascara); const b0 = Math.floor(larga.base / tam) * tam;
+      ips.length = 0;
+      for (let k = 1; k < tam - 1; k++) { const v = b0 + k; ips.push([24, 16, 8, 0].map((d) => Math.floor(v / 2 ** d) % 256).join('.')); }
+    }
     // bate na porta 6668 de cada endereço: a rede aprende os MACs e fica sabido quem atende (não envia nada)
     const abertos = [];
-    for (let p = 0; p < ips.length; p += 256) {
-      await Promise.all(ips.slice(p, p + 256).map((ip) => new Promise((ok) => {
+    for (let p = 0; p < ips.length; p += 512) {
+      await Promise.all(ips.slice(p, p + 512).map((ip) => new Promise((ok) => {
         const s = net.connect({ host: ip, port: 6668 });
         let fez = false; const fim = (abriu) => { if (fez) return; fez = true; if (abriu) abertos.push(ip); try { s.destroy(); } catch {} ok(); };
         s.setTimeout(900, () => fim(false)); s.once('connect', () => fim(true)); s.once('error', () => fim(false));
       })));
     }
-    busca.abertos = abertos.length;
+    busca.abertos = abertos.length; busca.abertos_lista = [];
     const saida = await new Promise((ok) => execFile('arp', [process.platform === 'win32' ? '-a' : '-an'], { timeout: 15000, windowsHide: true }, (e, o) => ok(e ? '' : String(o))));
     for (const l of saida.split('\n')) {
       const ip = (l.match(/(\d{1,3}(?:\.\d{1,3}){3})/) || [])[1];
@@ -35786,6 +35795,7 @@ async function aguaDisjProcurar() {
       if (!ip || !mac) continue;
       busca.arp++;
       const m = aguaMacLimpo(mac);
+      if (abertos.includes(ip) && busca.abertos_lista.length < 12) busca.abertos_lista.push({ ip, mac: m });
       for (const [n, a] of AGUA_DISJ.ap) if (a.mac && a.mac === m && !achou.has(n)) achou.set(n, ip);
     }
     // quem falta: prova a chave em cada aparelho que atendeu e ainda não tem dono (válvulas ficam de fora)
@@ -35854,7 +35864,7 @@ function aguaDisjRetrato() {
     try { dps = l && l.dps ? JSON.stringify(l.dps).slice(0, 900) : null; } catch {}
     return {
       bomba: n, tem_chave: !!a.chave, tem_mac: !!a.mac, ip: a.ip || null,
-      tipo: (AGUA_DISJ.tipos && AGUA_DISJ.tipos.get(n)) || undefined,
+      tipo: (AGUA_DISJ.tipos && AGUA_DISJ.tipos.get(n)) || undefined, mac: a.mac || null,
       ok: l ? l.ok : null, erro: l ? l.erro : null, dps,
       lido_em: l ? new Date(l.em).toISOString() : null,
     };
