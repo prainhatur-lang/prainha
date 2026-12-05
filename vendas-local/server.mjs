@@ -34433,6 +34433,9 @@ async function initAgua() {
   await sql`INSERT INTO agua_bombas (id, nome, fases) VALUES
     (1, 'Poço 1', 'R-S'), (2, 'Poço 2', 'S-T'), (3, 'Poço 3', 'T-R'), (4, 'Bomba 4', 'a definir')
     ON CONFLICT (id) DO NOTHING`;
+  // marca "em manutenção" por poço (dono 05/12/2026): quem marcou, quando e por quê
+  await sql`ALTER TABLE agua_bombas ADD COLUMN IF NOT EXISTS manutencao_desde timestamptz,
+    ADD COLUMN IF NOT EXISTS manutencao_por text, ADD COLUMN IF NOT EXISTS manutencao_motivo text`;
   // disjuntores inteligentes (Tuya) das bombas do Prainha Bar: só preenche o
   // que está em branco, nunca troca um ID já cadastrado
   if (FILIAL_ID === '7c5c66ce-cceb-4e89-9c6d-d0785255c4f9') {
@@ -34894,6 +34897,19 @@ async function aguaAvaliarDisjuntores() {
   const bombas = await sql`SELECT id, nome FROM agua_bombas WHERE tuya_device_id IS NOT NULL ORDER BY id`;
   for (const b of bombas) {
     const x = t.bombas.find((y) => Number(y.id) === Number(b.id));
+    // poço marcado em manutenção: o alarme do disjuntor dele fica calado até tirarem a marca.
+    // Passou do prazo (7 dias, config manutencao_aviso_dias), entra um aviso pra marca não ser esquecida.
+    const man = (await sql`SELECT manutencao_desde, manutencao_por, extract(epoch FROM now() - manutencao_desde) / 86400 AS dias
+      FROM agua_bombas WHERE id=${b.id} AND manutencao_desde IS NOT NULL`)[0];
+    if (man) {
+      for (const k of ['disjuntor_sem_sinal', 'disjuntor_bomba', 'disjuntor_bomba_critico']) await aguaFechar(k, b.id);
+      const prazo = Number.isFinite(c.manutencao_aviso_dias) ? c.manutencao_aviso_dias : 7;
+      if (Number(man.dias) >= prazo) {
+        await aguaAbrir('manutencao_longa', 'aviso', b.nome + ': em manutenção há ' + Math.floor(Number(man.dias)) + ' dias',
+          'A marca de manutenção' + (man.manutencao_por ? ' (posta por ' + man.manutencao_por + ')' : '') + ' cala o alarme do disjuntor desta bomba. Se o conserto acabou, tire a marca na tela da água.', b.id);
+      }
+      continue;
+    }
     if (!x || x.erro) continue;
     if (x.online === false) {
       await aguaAbrir('disjuntor_sem_sinal', 'aviso', b.nome + ': disjuntor fora da rede',
@@ -35016,6 +35032,9 @@ async function apiAguaEstado() {
       detalhe: a.detalhe, abertoEm: new Date(a.aberto_em).toISOString(), avisar: !!a.avisar })),
     config,
     tuya: aguaTuya,
+    // poços marcados em manutenção (quem, quando, motivo)
+    manutencao: bombas.filter((b) => b.manutencao_desde).map((b) => ({ bomba: b.id,
+      desde: new Date(b.manutencao_desde).toISOString(), por: b.manutencao_por || null, motivo: b.manutencao_motivo || null })),
     valvulas: { podeComandar: aguaTrocaPode() },
     troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por, erro: aguaTroca.erro || null,
       faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
@@ -35036,6 +35055,37 @@ async function apiAguaEstado() {
     comandos: cmds.map((r) => ({ id: Number(r.id), em: new Date(r.criado_em).toISOString(), tipo: r.tipo,
       por: r.solicitado_por, origem: r.origem, resultado: r.resultado, ok: r.ok })),
   };
+}
+// POST /api/agua/manutencao {bomba, ligar, motivo?} — marca/desmarca um poço como "em manutenção"
+// (dono 05/12/2026: "como é que eu faço para desativar um poço, por exemplo manutenção?").
+// É só uma MARCA: anota quem, quando e por quê, e cala o alarme do disjuntor daquele poço.
+// NÃO comanda bomba, disjuntor nem quadro, e não tira o poço do rodízio (isso é na chave do quadro, em 0).
+async function apiAguaManutencao(b, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  const id = Number(b && b.bomba);
+  const bomba = Number.isInteger(id) ? (await sql`SELECT id, nome, manutencao_desde FROM agua_bombas WHERE id=${id}`)[0] : null;
+  if (!bomba) return { ok: false, erro: 'Bomba não encontrada.' };
+  const ligar = b.ligar === true || b.ligar === 1 || b.ligar === '1';
+  const por = String(quem || '').slice(0, 60);
+  if (ligar) {
+    const motivo = String(b.motivo || '').trim().slice(0, 200);
+    if (!bomba.manutencao_desde) {
+      await sql`UPDATE agua_bombas SET manutencao_desde=now(), manutencao_por=${por}, manutencao_motivo=${motivo || null} WHERE id=${id}`;
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+        VALUES ('config', ${por}, now(), ${(bomba.nome + ' em manutenção: sim' + (motivo ? ' (' + motivo + ')' : '')).slice(0, 300)}, true)`;
+    }
+    for (const k of ['disjuntor_sem_sinal', 'disjuntor_bomba', 'disjuntor_bomba_critico']) await aguaFechar(k, id);
+  } else {
+    if (bomba.manutencao_desde) {
+      await sql`UPDATE agua_bombas SET manutencao_desde=NULL, manutencao_por=NULL, manutencao_motivo=NULL WHERE id=${id}`;
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+        VALUES ('config', ${por}, now(), ${bomba.nome + ' em manutenção: não'}, true)`;
+    }
+    await aguaFechar('manutencao_longa', id);
+    // o alarme do disjuntor volta a valer na hora, sem esperar o próximo minuto
+    try { await aguaAvaliarDisjuntores(); } catch { /* o ciclo de um minuto confere de novo */ }
+  }
+  return { ok: true, emManutencao: ligar };
 }
 // POST /api/agua/ciente {ids} — "Estou ciente" na loja. O aviso volta depois
 // do reaviso (30 min) se o problema continuar.
@@ -35826,6 +35876,12 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(!confirm('Abrir a '+ab+' e depois fechar a '+fe+'? O sistema abre a '+ab+', espera ela girar e só então fecha a '+fe+'.'))return;
    mandar('/api/agua/valvula',{destino:dn},'Troca pedida.');return}
   if(a==='salvar-giro'){var gi=document.getElementById('valvula_giro_seg');mandar('/api/agua/config',{valvula_giro_seg:gi?gi.value:''},'Tempo de giro salvo.');return}
+  if(a==='manut-on'){var mb=Number(b.getAttribute('data-bomba')),mn=b.getAttribute('data-nome')||'a bomba';
+   var mm=prompt('Desativar '+mn+' (em manutenção)?  O sistema passa a tratar como parada de propósito: o alarme do disjuntor dela fica calado até você tirar a marca.  ATENÇÃO: o sistema não desliga a bomba nem tira do rodízio. No quadro, ponha a chave dela em 0 e desligue o disjuntor.  Motivo (pode deixar em branco):','');
+   if(mm===null)return;mandar('/api/agua/manutencao',{bomba:mb,ligar:true,motivo:mm},mn+' marcada em manutenção.');return}
+  if(a==='manut-off'){var ob=Number(b.getAttribute('data-bomba')),on=b.getAttribute('data-nome')||'a bomba';
+   if(!confirm('Tirar '+on+' da manutenção? O alarme do disjuntor dela volta a valer.'))return;
+   mandar('/api/agua/manutencao',{bomba:ob,ligar:false},on+' fora da manutenção.');return}
   if(a==='retrolavar'&&!confirm('Iniciar a retrolavagem dos filtros agora? Dura 9 minutos; a bomba 4 roda 8 min 20 s sem as boias da caixa superior e a dosadora fica cortada.'))return;
   if(a==='retro_teste'&&!confirm('Rodar o teste rápido (43 segundos)? Os relés vão estalar na sequência da retrolavagem, inclusive o da bomba 4 em modo retrolavagem.'))return;
   if(a==='retro_parar'&&!confirm('Parar a retrolavagem e voltar a filtrar?'))return;
@@ -35910,6 +35966,9 @@ h1{color:#0b4f63;letter-spacing:.2px}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
    var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua" style="height:'+alt+'%"></div>'+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+'</div>'});
   h+='</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+  function manut(b){var i,m=null,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===b.id)m=a[i];
+   if(m)return '<div class="peq" style="margin:6px 0"><span class="tag aviso">Desativada · em manutenção</span> desde '+hora(m.desde)+(m.por?', por '+esc(m.por):'')+(m.motivo?' · '+esc(m.motivo):'')+'. Alarme do disjuntor calado. O rodízio do quadro não muda: chave em 0.</div><button type="button" class="btn2 sec" data-acao="manut-off" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Reativar (tirar da manutenção)</button>';
+   return '<button type="button" class="btn2 sec" data-acao="manut-on" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Desativar (em manutenção)</button>'}
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
   // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026). Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura de até 5 min).
@@ -35925,7 +35984,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
   h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div></div>';
   if(pl.url)h+=cartaoFiltros(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
@@ -36882,6 +36941,14 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/agua/estado') return res.end(JSON.stringify(await apiAguaEstado()));
       if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
       return res.end(JSON.stringify(await apiAguaCiente(await readBody(req), g.nome || g.login)));
+    }
+    // marca de manutenção por poço — só gerente, só POST (não comanda nada)
+    if (p === '/api/agua/manutencao') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      return res.end(JSON.stringify(await apiAguaManutencao((await readBody(req)) || {}, g.nome || g.login)));
     }
     // comando pra placa dos filtros e configuração dela — só gerente, só POST
     if (p === '/api/agua/placa' || p === '/api/agua/config') {
