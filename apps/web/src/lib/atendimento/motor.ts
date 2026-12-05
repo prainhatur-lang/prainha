@@ -41,6 +41,7 @@ import { consultarCardapio, FILIAL_TABUARA } from './cardapio';
 import { medirOcupacaoHoje } from './ocupacao';
 import { consultarPedidoDelivery } from './pedido-delivery';
 import { consultarSupervisor } from './supervisor';
+import { maiorJuncaoDeDuasMesas } from './grupo-mesa';
 import { consultarMareTexto } from './mare';
 import { consultarTempoTexto } from './clima';
 import { consultarCotacoesFornecedor, cadastrarFornecedorProspect } from './fornecedor';
@@ -463,6 +464,10 @@ export async function processarEntrada(params: {
       .where(eq(schema.filial.id, entrada.filialId))
       .limit(1);
     const filialNome = fil?.nome ?? 'Prainha Bar';
+    // Até quantas pessoas a Nina monta sozinha (duas maiores mesas de uma área
+    // gratuita) — acima disso, grupo que só quer mesa vai pra equipe sem virar
+    // conversa de evento (./grupo-mesa).
+    const maxDuasMesas = maiorJuncaoDeDuasMesas(fil?.reservaConfig);
 
     // OCUPAÇÃO AO VIVO NO PROMPT (16/08): o corte dinâmico existia, mas só
     // dentro das ferramentas — e a Nina negou reserva de hoje pra um cliente
@@ -1086,6 +1091,7 @@ export async function processarEntrada(params: {
           executores,
           modo,
           ocupacaoAgora,
+          maxDuasMesas,
           levaSoCortesia: cortesiaSemPergunta,
           levaSoAvisoDeChegada: avisoDeChegadaJaRespondido,
           reservasDoTelefone,
@@ -1119,6 +1125,7 @@ export async function processarEntrada(params: {
           executores,
           modo,
           ocupacaoAgora,
+          maxDuasMesas,
           levaSoCortesia: cortesiaSemPergunta,
           levaSoAvisoDeChegada: avisoDeChegadaJaRespondido,
           reservasDoTelefone,
@@ -1152,6 +1159,7 @@ export async function processarEntrada(params: {
             executores,
             modo,
             ocupacaoAgora,
+            maxDuasMesas,
             levaSoCortesia: cortesiaSemPergunta,
             levaSoAvisoDeChegada: avisoDeChegadaJaRespondido,
             reservasDoTelefone,
@@ -1208,6 +1216,7 @@ export async function processarEntrada(params: {
             executores,
             modo,
             ocupacaoAgora,
+            maxDuasMesas,
             levaSoCortesia: cortesiaSemPergunta,
             levaSoAvisoDeChegada: avisoDeChegadaJaRespondido,
             reservasDoTelefone,

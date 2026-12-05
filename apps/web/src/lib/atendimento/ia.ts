@@ -36,6 +36,7 @@ const RECADO_SEM_TERRACO =
   'O espaço de evento desta casa é só o que está nos blocos de conhecimento (na Prainha Mar: o salão de eventos, até 60 pessoas). ' +
   'Pedido de evento: pergunte data, horário, nº de pessoas, tipo de evento e nome, registre o lead e transfira pra equipe montar o orçamento. Não cite preço nem menu de evento.';
 import { terracoDescritoSemEsclarecer, recadoTerraco, reservaSeguradaTerraco } from './terraco-vidro';
+import { grupoDeMesaSemEvento, recadoGrupoDeMesa } from './grupo-mesa';
 import { hojeBr, diasAtrasBr, dateToBrYmd } from '@/lib/datas';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 import {
@@ -1446,6 +1447,9 @@ async function gerarRespostaInterna(params: {
    *  ATENDIMENTO_CAPITULOS ("1" ou ids de filial); desligado, o manual vai
    *  inteiro como sempre. */
   capitulos?: boolean;
+  /** Quantas pessoas cabem juntando as duas maiores mesas de uma área gratuita
+   *  desta casa (./grupo-mesa). Sem valor, o recado de grupo de mesa não entra. */
+  maxDuasMesas?: number | null;
 }, uso: UsoIa): Promise<RespostaNina> {
   // Motor por env: ATENDIMENTO_MODELO começando com 'claude' usa a Anthropic
   // (obediência melhor ao prompt longo da Nina — loops e regras ignoradas do
@@ -1551,6 +1555,17 @@ Como usar, SEM EXCEÇÃO:
     modo === 'cliente' && params.duasCasas !== false ? terracoDescritoSemEsclarecer(params.historico) : null;
   if (terracoPendente) {
     mensagens.push({ role: 'system', content: recadoTerraco(terracoPendente) });
+  }
+
+  // GRUPO GRANDE QUE SÓ QUER MESA (05/12/2026, caso Dany Raich): 20 pessoas
+  // pra hoje às 15h viraram "Terraço ou Gramado", "mesa no Terraço" e "evento
+  // no gramado, qual o mês?". Grupo que passa de duas mesas e cliente que não
+  // falou de evento = recado por último: é mesa, a equipe monta, transfere já.
+  if (modo === 'cliente' && params.maxDuasMesas) {
+    const grupoDeMesa = grupoDeMesaSemEvento(params.historico, params.maxDuasMesas);
+    if (grupoDeMesa) {
+      mensagens.push({ role: 'system', content: recadoGrupoDeMesa(grupoDeMesa, params.maxDuasMesas) });
+    }
   }
 
   // ALUGUEL DO TERRAÇO (20/10/2026, caso Gabriella): a regra do Terraço
