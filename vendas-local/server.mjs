@@ -34441,11 +34441,11 @@ async function initAgua() {
   const [colsManut] = await sql`SELECT count(*)::int AS n FROM information_schema.columns
     WHERE table_name = 'agua_bombas' AND column_name IN ('manutencao_desde','manutencao_por','manutencao_motivo')`;
   if (!colsManut || colsManut.n < 3) {
-    await sql.begin(async (t) => {
-      await t`SET LOCAL lock_timeout = '5s'`;
-      await t`ALTER TABLE agua_bombas ADD COLUMN IF NOT EXISTS manutencao_desde timestamptz,
-        ADD COLUMN IF NOT EXISTS manutencao_por text, ADD COLUMN IF NOT EXISTS manutencao_motivo text`;
-    });
+    // addCol: o Postgres da loja é 9.5 e não aceita ADD COLUMN IF NOT EXISTS
+    // (foi isso que deixou a Água parada em 05/12/2026: "syntax error at or near NOT")
+    await addCol('agua_bombas', 'manutencao_desde timestamptz');
+    await addCol('agua_bombas', 'manutencao_por text');
+    await addCol('agua_bombas', 'manutencao_motivo text');
   }
   // disjuntores inteligentes (Tuya) das bombas do Prainha Bar: só preenche o
   // que está em branco, nunca troca um ID já cadastrado
