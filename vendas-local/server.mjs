@@ -34424,6 +34424,7 @@ iniciar();
 // Postgres 9.5 na 0001: bigserial, sem GENERATED ... AS IDENTITY.
 // ============================================================================
 let aguaPronta = false;
+let aguaErroInicio = ''; // 05/12/2026: o motivo aparece na tela em vez de só "não iniciada"
 async function initAgua() {
   await sql`CREATE TABLE IF NOT EXISTS agua_bombas (id smallint PRIMARY KEY, nome text NOT NULL, fases text,
     corrente_nominal numeric(5,2), limite_corrente_baixa numeric(5,2), tuya_device_id text,
@@ -34749,7 +34750,7 @@ async function loopAguaPlaca() {
 // /agua, gerente) ou 'nuvem' (pedido no Concilia online, buscado pelo
 // loopAguaNuvem — idNuvem evita executar o mesmo pedido duas vezes).
 async function aguaPlacaComando(acao, quem, origem, idNuvem = null) {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (!Object.prototype.hasOwnProperty.call(AGUA_ACOES, acao)) return { ok: false, erro: 'ação desconhecida' };
   if (idNuvem && (await sql`SELECT 1 FROM agua_comandos WHERE id_nuvem=${idNuvem}`).length) return { ok: false, erro: 'pedido já tratado' };
   aguaPlaca.url = await aguaPlacaUrl();
@@ -34785,7 +34786,7 @@ async function aguaPlacaComando(acao, quem, origem, idNuvem = null) {
 // POST /api/agua/config {placa_url?, filtros_instalados?} — endereço da placa
 // na rede interna e a marca de "válvulas dos filtros instaladas".
 async function apiAguaConfig(b, quem) {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   const tem = (k) => Object.prototype.hasOwnProperty.call(b || {}, k);
   if (tem('placa_url')) {
     const s = String(b.placa_url || '').trim();
@@ -35073,7 +35074,7 @@ const aguaBool = (v) => {
 // (A), v1_aberta, v2_aberta. Opcional: bombas:[{id, modo, falha, tentativas,
 // liberada}] — o estado que o quadro conhece de cada bomba.
 async function apiAguaLeitura(d, token) {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   const certo = await cfgGet('agua_token', '');
   if (!certo || String(token || '') !== certo) return { ok: false, erro: 'senha inválida' };
   const l = {
@@ -35113,7 +35114,7 @@ async function apiAguaLeitura(d, token) {
 const aguaN = (v) => (v === null || v === undefined ? null : Number(v));
 // GET /api/agua/estado — tudo que a tela /agua mostra, lido do banco da loja.
 async function apiAguaEstado() {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   const l = (await sql`SELECT * FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
   const bombas = await sql`SELECT * FROM agua_bombas ORDER BY id`;
   const config = await aguaCfg();
@@ -35171,7 +35172,7 @@ async function apiAguaEstado() {
 // É só uma MARCA: anota quem, quando e por quê, e cala o alarme do disjuntor daquele poço.
 // NÃO comanda bomba, disjuntor nem quadro, e não tira o poço do rodízio (isso é na chave do quadro, em 0).
 async function apiAguaManutencao(b, quem) {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   const id = Number(b && b.bomba);
   const bomba = Number.isInteger(id) ? (await sql`SELECT id, nome, manutencao_desde FROM agua_bombas WHERE id=${id}`)[0] : null;
   if (!bomba) return { ok: false, erro: 'Bomba não encontrada.' };
@@ -35688,7 +35689,7 @@ function aguaRedeIniciar() {
   setTimeout(() => { if (!aguaTroca) aguaValvulaRede('ler', 1).catch(() => {}); }, 8000);
 }
 async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
-  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' };
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (destino !== 1 && destino !== 2) return { ok: false, erro: 'válvula desconhecida' };
   const tipo = 'abrir_v' + destino;
   const por = String(quem || '').slice(0, 60);
@@ -38232,6 +38233,7 @@ async function main() {
       const prazo = new Promise((_, rej) => setTimeout(() => rej(new Error('passou de 60 s')), 60000));
       Promise.race([initAgua(), prazo]).catch((e) => {
         console.error('[agua] não iniciou (tentativa ' + aguaTentativa + '):', e && e.message);
+        aguaErroInicio = 'tentativa ' + aguaTentativa + ': ' + String((e && e.message) || e).slice(0, 300);
         if (!aguaPronta) setTimeout(aguaIniciar, 30000);
       });
     };
