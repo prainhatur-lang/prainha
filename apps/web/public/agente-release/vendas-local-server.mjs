@@ -35738,10 +35738,11 @@ function aguaDisjRedes() {
     if (i.family !== 'IPv4' || i.internal || i.address.startsWith('100.') || i.address.startsWith('169.254.')) continue;
     const num = (t) => t.split('.').reduce((a, x) => a * 256 + Number(x), 0);
     let bits = 0; for (const o of String(i.netmask || '255.255.255.0').split('.')) bits += Number(o).toString(2).split('1').length - 1;
-    if (bits < 22) bits = 24; // rede grande demais: varre só o /24 da própria máquina
+    const mascara = bits;
+    if (bits < 20) bits = 24; // rede grande demais: o /24 da própria máquina, mais os /24 onde a ARP já viu gente
     const tam = 2 ** (32 - bits); const base = Math.floor(num(i.address) / tam) * tam;
     const cidr = [24, 16, 8, 0].map((d) => Math.floor(base / 2 ** d) % 256).join('.') + '/' + bits;
-    if (!redes.some((r) => r.cidr === cidr) && redes.length < 3) redes.push({ cidr, base, tam });
+    if (!redes.some((r) => r.cidr === cidr) && redes.length < 3) redes.push({ cidr, base, tam, mascara, larga: mascara < 20, oct: i.address.split('.')[0] });
   }
   return redes;
 }
@@ -35752,7 +35753,18 @@ async function aguaDisjProcurar() {
   const busca = { em: new Date().toISOString(), redes: [], abertos: 0, arp: 0, pela_chave: 0 };
   for (const [n, a] of AGUA_DISJ.ap) { const v = aguaTuyaRede.vistos.get(a.device); if (v && v.ip) achou.set(n, v.ip); }
   if (achou.size < AGUA_DISJ.ap.size) {
-    const redes = aguaDisjRedes(); busca.redes = redes.map((r) => r.cidr);
+    const redes = aguaDisjRedes();
+    // rede larga (máscara menor que /20; 05/12/2026: a loja está em 10.0.0.x e o disjuntor 3 em 10.0.5.x): varre também os /24 que a ARP já conhece
+    for (const r of redes.filter((x) => x.larga)) {
+      const antes = await new Promise((ok) => execFile('arp', [process.platform === 'win32' ? '-a' : '-an'], { timeout: 15000, windowsHide: true }, (e, o) => ok(e ? '' : String(o))));
+      for (const l of antes.split('\n')) {
+        const m = l.match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/);
+        if (!m || m[1] !== r.oct || !/([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})/i.test(l) || Number(m[4]) === 255) continue;
+        const base = ((Number(m[1]) * 256 + Number(m[2])) * 256 + Number(m[3])) * 256; const cidr = m[1] + '.' + m[2] + '.' + m[3] + '.0/24';
+        if (!redes.some((x) => x.cidr === cidr) && redes.length < 16) redes.push({ cidr, base, tam: 256, mascara: r.mascara });
+      }
+    }
+    busca.redes = redes.map((r) => r.cidr); busca.mascara = redes.length ? redes[0].mascara : null;
     const ips = [];
     for (const r of redes) for (let k = 1; k < r.tam - 1; k++) { const v = r.base + k; ips.push([24, 16, 8, 0].map((d) => Math.floor(v / 2 ** d) % 256).join('.')); }
     // bate na porta 6668 de cada endereço: a rede aprende os MACs e fica sabido quem atende (não envia nada)

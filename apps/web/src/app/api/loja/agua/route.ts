@@ -182,7 +182,8 @@ const Body = z.object({
       disj_busca: z
         .object({
           em: z.string().max(40),
-          redes: z.array(z.string().max(24)).max(4),
+          redes: z.array(z.string().max(24)).max(16),
+          mascara: z.number().int().nullable().optional(),
           abertos: z.number().int(),
           arp: z.number().int(),
           pela_chave: z.number().int(),
