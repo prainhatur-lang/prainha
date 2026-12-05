@@ -59,6 +59,24 @@ export interface AguaTuyaPedido {
 
 const numero = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/**
+ * Corrente do disjuntor da bomba, em ampères de verdade (05/12/2026: a bomba 4
+ * aparecia com 0,4 A e o aplicativo da Tuya mostrava 3,6 A, com 777 W em 223,7 V).
+ * A leitura comum divide cur_current por 1000 (miliampère), mas este disjuntor
+ * manda em centésimos de ampère (363 = 3,63 A): saía 10 vezes menor.
+ * A conferência é pela física: tensão × corrente nunca é menor que a potência.
+ * Se a corrente lida não sustenta a potência medida, a escala está errada e sobe
+ * de 10 em 10 até sustentar. Sem potência ou tensão pra conferir, fica como veio.
+ */
+export function correnteDaBomba(correnteA: number | null, tensaoV: number | null, potenciaW: number | null): number | null {
+  if (correnteA == null || !(correnteA > 0)) return correnteA;
+  if (tensaoV == null || potenciaW == null || !(tensaoV > 50) || !(potenciaW >= 20)) return correnteA;
+  let a = correnteA;
+  // 0,9: folga pra arredondamento das três medidas
+  for (let i = 0; i < 2 && tensaoV * a < potenciaW * 0.9; i++) a *= 10;
+  return tensaoV * a < potenciaW * 0.9 ? correnteA : Math.round(a * 1000) / 1000;
+}
+
 function bomba(id: number, itens: TuyaStatusItem[], online: boolean | null): AguaTuyaBomba {
   const l = interpretarStatus(itens, 'switch');
   const get = (code: string) => itens.find((i) => i.code === code)?.value;
@@ -66,7 +84,7 @@ function bomba(id: number, itens: TuyaStatusItem[], online: boolean | null): Agu
     id,
     ligado: l.ligado,
     tensaoV: l.tensaoV,
-    correnteA: l.correnteA,
+    correnteA: correnteDaBomba(l.correnteA, l.tensaoV, l.potenciaW),
     potenciaW: l.potenciaW,
     energiaKwh: l.energiaKwh,
     temperaturaC: numero(get('temp_value')),
