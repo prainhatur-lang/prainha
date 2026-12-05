@@ -34879,6 +34879,54 @@ async function aguaAvaliar() {
   }
 }
 
+// dono 05/12/2026 ("a bomba do poço 1 está em curto, desarma o disjuntor: em que momento a gente vai saber?"):
+// até aqui nenhum alarme nascia do disjuntor inteligente da bomba; só a etiqueta "Disjuntor desligado" no cartão.
+// Agora a leitura do disjuntor (que a nuvem traz) abre alarme: desligado/desarmado, código de falha, fuga de corrente
+// ou fora da rede. Só LÊ: não comanda bomba nem disjuntor. Leitura velha (sem internet) não conclui nada e não fecha nada.
+async function aguaAvaliarDisjuntores() {
+  if (!aguaPronta) return;
+  const t = aguaTuya;
+  if (!t || t.erro || !t.lidoEm || !Array.isArray(t.bombas)) return;
+  if (!(Date.now() - Date.parse(t.lidoEm) <= 5 * 60000)) return;
+  const c = await aguaCfg();
+  const fugaMax = Number.isFinite(c.disjuntor_fuga_ma) ? c.disjuntor_fuga_ma : 30;
+  const esperaMin = Number.isFinite(c.disjuntor_critico_min) ? c.disjuntor_critico_min : 10;
+  const bombas = await sql`SELECT id, nome FROM agua_bombas WHERE tuya_device_id IS NOT NULL ORDER BY id`;
+  for (const b of bombas) {
+    const x = t.bombas.find((y) => Number(y.id) === Number(b.id));
+    if (!x || x.erro) continue;
+    if (x.online === false) {
+      await aguaAbrir('disjuntor_sem_sinal', 'aviso', b.nome + ': disjuntor fora da rede',
+        'O disjuntor inteligente desta bomba sumiu da rede. Pode ser o Wi-Fi, ou a bomba ficou sem energia (disjuntor geral desarmado). Sem ele o sistema não vê se a bomba desarmou.', b.id);
+      continue;
+    }
+    await aguaFechar('disjuntor_sem_sinal', b.id);
+    const falha = Number(x.falha) > 0 ? Number(x.falha) : 0;
+    const fuga = Number(x.fugaMa) >= fugaMax ? Number(x.fugaMa) : 0;
+    const desligado = x.ligado === false;
+    if (!desligado && !falha && !fuga) {
+      if (x.ligado === true) { await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id); }
+      continue;
+    }
+    const abertos = await sql`SELECT codigo, extract(epoch FROM now() - aberto_em) / 60 AS min FROM agua_alarmes
+      WHERE codigo IN ('disjuntor_bomba', 'disjuntor_bomba_critico') AND bomba_id=${b.id} AND resolvido_em IS NULL`;
+    const critico = abertos.some((a) => a.codigo === 'disjuntor_bomba_critico');
+    const aviso = abertos.find((a) => a.codigo === 'disjuntor_bomba');
+    const motivo = (falha ? ' O disjuntor acusa falha (código ' + falha + ').' : '') + (fuga ? ' Fuga de corrente de ' + fuga + ' mA.' : '');
+    const cuidado = ' Pode ser curto na bomba ou no cabo: não religue sem conferir.';
+    if (falha || fuga || critico || (aviso && Number(aviso.min) >= esperaMin)) {
+      await aguaAbrir('disjuntor_bomba_critico', 'critico',
+        b.nome + (desligado ? (falha || fuga ? ': disjuntor desarmou' : ': disjuntor continua desligado') : ': disjuntor acusa falha'),
+        (desligado ? 'A bomba está sem energia e não liga.' : 'O disjuntor segue ligado, mas informa defeito.') + motivo +
+          (desligado && !falha && !fuga ? ' Desligado há mais de ' + Math.round(esperaMin) + ' minutos. Se ninguém desligou de propósito, ele desarmou.' : '') + cuidado, b.id);
+      await aguaFechar('disjuntor_bomba', b.id);
+    } else {
+      await aguaAbrir('disjuntor_bomba', 'aviso', b.nome + ': disjuntor desligado',
+        'A bomba está sem energia e não liga. Se ninguém desligou de propósito, ele desarmou.' + cuidado, b.id);
+    }
+  }
+}
+
 const aguaNum = (v, min, max) => {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(String(v).replace(',', '.'));
@@ -35177,6 +35225,7 @@ async function loopAguaNuvem() {
         // a leitura de uma troca pode ser mais nova que esta: não volta atrás
         const velha = aguaTuya && aguaTuya.valvulasEm && Date.parse(aguaTuya.valvulasEm) > Date.parse(d.tuya.lidoEm);
         aguaTuya = velha ? { ...d.tuya, valvulas: aguaTuya.valvulas, valvulasEm: aguaTuya.valvulasEm } : d.tuya;
+        aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message));
       }
       for (const x of feitos) await sql`UPDATE agua_comandos SET nuvem_avisada = true WHERE id = ${x.id}`;
       // pedidos feitos no Concilia online: a nuvem não alcança a placa, então
@@ -37989,6 +38038,7 @@ async function main() {
   // Não segura o boot: se falhar, o resto do servidor segue igual.
   initAgua().catch((e) => console.error('[agua] não iniciou:', e && e.message));
   setInterval(() => aguaAvaliar().catch((e) => console.error('[agua] alarmes:', e && e.message)), 60 * 1000);
+  setInterval(() => aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message)), 60 * 1000);
   setTimeout(() => loopAguaPlaca(), 20 * 1000);
   setTimeout(() => loopAguaNuvem().catch(() => {}), 55 * 1000);
   setInterval(() => loopAguaNuvem().catch(() => {}), 60 * 1000);
