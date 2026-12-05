@@ -256,7 +256,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
               </tbody>
             </table>
             <p className="mt-2 text-[10px] text-slate-500">
-              Quebra de caixa e afastamento (até 15 dias pela casa) já calculados. Faltas do ponto (escala do mês, folga trabalhada na semana compensa) descontam o dia e o DSR da semana. Fora do cálculo: plano de saúde, ajuda de custo, rescisão, IRRF e INSS patronal.
+              Quebra de caixa e afastamento (até 15 dias pela casa) já calculados. Faltas do ponto (escala do mês, folga trabalhada na semana ou no mês compensa) descontam o dia e o DSR da semana. Fora do cálculo: plano de saúde, ajuda de custo, rescisão, IRRF e INSS patronal.
             </p>
             {(semSalario.length > 0 || linhas.some((l) => l.calc.avisos.length)) && (
               <div className="mt-3 rounded border border-slate-300 p-2 text-[11px]">

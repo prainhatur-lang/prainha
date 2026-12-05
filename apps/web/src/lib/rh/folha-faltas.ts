@@ -6,6 +6,8 @@
 // Semana de segunda a domingo: folga da escala que a pessoa TRABALHOU compensa uma
 // falta da mesma semana (a mais antiga primeiro). O que sobra desconta o dia, e a
 // semana que ficou com falta perde o DSR (Lei 605/49, art. 6º) — 1 dia por semana.
+// Falta que sobrou na semana ainda compensa com folga trabalhada de outra semana do
+// mesmo mês que ficou sem uso (dono 05/12/2026: "Sim, compensar no mês").
 // Dia em que NINGUÉM bateu ponto na casa da escala (casa fechada ou ponto fora do
 // ar — Tabuará, dom 15/11/2026: 7 escalados, nenhuma batida) não é falta de ninguém.
 // Dia sem linha na escala não vira falta. Quem não bateu ponto nenhum no mês fica
@@ -23,7 +25,7 @@ export interface FaltasFolha {
   faltas: string[];
   /** Um dia por semana que ficou com falta: a data da primeira falta que sobrou. */
   dsr: string[];
-  /** Faltas compensadas por folga trabalhada na mesma semana. */
+  /** Faltas compensadas por folga trabalhada (da mesma semana ou, sobrando, de outra semana do mês). */
   compensadas: { falta: string; folga: string }[];
 }
 
@@ -158,6 +160,8 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
     const trab = trabalho.get(cpf) ?? new Set<string>();
     const folg = folga.get(cpf) ?? new Set<string>();
     const r: FaltasFolha = { faltas: [], dsr: [], compensadas: [] };
+    const sobras: string[] = [];
+    const folgasSemUso: string[] = [];
     for (let seg = de; seg <= ate; seg = mais(seg, 7)) {
       const faltou: string[] = [];
       const folgaTrabalhada: string[] = [];
@@ -168,10 +172,28 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
       }
       const n = Math.min(faltou.length, folgaTrabalhada.length);
       for (let i = 0; i < n; i++) r.compensadas.push({ falta: faltou[i]!, folga: folgaTrabalhada[i]! });
-      const sobra = faltou.slice(n);
-      if (sobra.length > 0) {
-        r.faltas.push(...sobra);
-        r.dsr.push(sobra[0]!);
+      sobras.push(...faltou.slice(n));
+      folgasSemUso.push(...folgaTrabalhada.slice(n));
+    }
+    // Falta que sobrou na semana: compensa com folga trabalhada de OUTRA semana do
+    // mesmo mês que ficou sem uso (dono 05/12/2026: "Sim, compensar no mês" — quem
+    // trabalhou no mês mais folgas do que faltou não tem falta). A mais antiga primeiro.
+    const noMes = (d: string) => d >= ini && d <= fim;
+    const folgasDoMes = folgasSemUso.filter(noMes);
+    const restam: string[] = [];
+    for (const f of sobras) {
+      const folgaDoMes = noMes(f) ? folgasDoMes.shift() : undefined;
+      if (folgaDoMes) r.compensadas.push({ falta: f, folga: folgaDoMes });
+      else restam.push(f);
+    }
+    // O que sobra desconta o dia; cada semana que ficou com falta perde 1 DSR.
+    const semanasComFalta = new Set<string>();
+    for (const f of restam) {
+      r.faltas.push(f);
+      const sem = segundaDa(f);
+      if (!semanasComFalta.has(sem)) {
+        semanasComFalta.add(sem);
+        r.dsr.push(f);
       }
     }
     // Só o que é do mês (a semana em volta serviu pra compensar).

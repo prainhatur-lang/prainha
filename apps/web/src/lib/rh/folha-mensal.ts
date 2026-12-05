@@ -294,7 +294,7 @@ export function calcularFolhaMensal(input: {
       }
       const comp = (input.faltas.compensadas ?? []).filter((c) => noPeriodo(c.falta));
       if (comp.length > 0) {
-        avisos.push(`Falta compensada por folga trabalhada na semana (sem desconto): ${comp.map((c) => `${br(c.falta)} (trabalhou a folga de ${br(c.folga)})`).join(', ')}.`);
+        avisos.push(`Falta compensada por folga trabalhada na semana ou no mês (sem desconto): ${comp.map((c) => `${br(c.falta)} (trabalhou a folga de ${br(c.folga)})`).join(', ')}.`);
       }
     }
     D('998', 'I.N.S.S.', 0, calcularInss(baseInss));
