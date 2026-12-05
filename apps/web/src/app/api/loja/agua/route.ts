@@ -174,6 +174,7 @@ const Body = z.object({
             erro: z.string().max(200).nullable(),
             dps: z.string().max(1000).nullable(),
             lido_em: z.string().max(40).nullable(),
+            tipo: z.object({ sub: z.boolean().nullable(), produto: z.string().max(60).nullable(), categoria: z.string().max(20).nullable() }).optional(),
           }),
         )
         .max(8)

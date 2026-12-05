@@ -35714,13 +35714,15 @@ async function aguaDisjCarregar() {
 }
 async function aguaDisjDaNuvem(forcar) {
   const tem = AGUA_TUYA_BOMBAS.every(([n]) => { const a = AGUA_DISJ.ap.get(n); return a && a.chave && a.mac; });
-  if ((tem && !forcar) || Date.now() - AGUA_DISJ.nuvemEm < 10 * 60000) return;
+  // uma vez por subida pergunta de novo, pra saber o tipo de cada disjuntor (Wi-Fi ou por central) — diagnóstico
+  if ((tem && !forcar && AGUA_DISJ.tipos) || Date.now() - AGUA_DISJ.nuvemEm < 10 * 60000) return;
   AGUA_DISJ.nuvemEm = Date.now();
   const d = await aguaValvulaNuvem('rede-bombas', 1);
   if (!d || d.ok !== true || !Array.isArray(d.bombas)) return;
   for (const v of d.bombas) {
     const n = Number(v && v.bomba);
     const certo = AGUA_TUYA_BOMBAS.find(([id]) => id === n);
+    if (certo && v.device === certo[1]) { if (!AGUA_DISJ.tipos) AGUA_DISJ.tipos = new Map(); AGUA_DISJ.tipos.set(n, { sub: typeof v.sub === 'boolean' ? v.sub : null, produto: v.produto ? String(v.produto).slice(0, 60) : null, categoria: v.categoria ? String(v.categoria).slice(0, 20) : null }); }
     if (!certo || v.device !== certo[1] || !v.chave) continue;
     const antes = AGUA_DISJ.ap.get(n) || {};
     const a = { device: v.device, mac: aguaMacLimpo(v.mac) || antes.mac || '', chave: String(v.chave), ip: antes.ip || '' };
@@ -35852,6 +35854,7 @@ function aguaDisjRetrato() {
     try { dps = l && l.dps ? JSON.stringify(l.dps).slice(0, 900) : null; } catch {}
     return {
       bomba: n, tem_chave: !!a.chave, tem_mac: !!a.mac, ip: a.ip || null,
+      tipo: (AGUA_DISJ.tipos && AGUA_DISJ.tipos.get(n)) || undefined,
       ok: l ? l.ok : null, erro: l ? l.erro : null, dps,
       lido_em: l ? new Date(l.em).toISOString() : null,
     };
