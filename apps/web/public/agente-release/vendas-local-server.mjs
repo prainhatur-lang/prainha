@@ -34467,6 +34467,11 @@ async function initAgua() {
     ('altura_intermediaria', 0, 'Altura de água com a caixa intermediária cheia, em metros (0 = ainda não informada)'),
     ('altura_superior', 0, 'Altura de água com a caixa superior cheia, em metros (0 = ainda não informada)')
     ON CONFLICT (chave) DO NOTHING`;
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('volume_morto_pct', 5, 'Volume morto: percentual da altura da caixa que conta como vazia (água do fundo, que não se usa)'),
+    ('terrea_vazia', 10, 'Percentual da térrea abaixo do qual ela conta como vazia (alarme se nenhum poço ligar)'),
+    ('minutos_terrea_vazia', 10, 'Minutos de térrea vazia sem poço ligado para abrir o alarme')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`CREATE TABLE IF NOT EXISTS agua_alarmes (id bigserial PRIMARY KEY, codigo text NOT NULL,
     gravidade text NOT NULL, titulo text NOT NULL, detalhe text, bomba_id smallint,
     aberto_em timestamptz NOT NULL DEFAULT now(), visto_em timestamptz, visto_por text,
@@ -34627,6 +34632,12 @@ async function aguaAdamGrava(e) {
   const pct = (i, chave) => {
     const m = canal(i, 'm'), alt = Number(c[chave]);
     if (m === null || !(alt > 0)) return null;
+    // dono 05/12/2026: "tem água ainda, mas não sai: colocar como caixa zerada". O nível em que a água
+    // para de sair fica em zero_<caixa> (m); o percentual passa a contar só a água que sai. Sem ele, igual a antes.
+    // dono 05/12/2026: "criar um volume morto em 5%": sem nível próprio, vale volume_morto_pct da altura.
+    let zero = Number(c[chave.replace('altura_', 'zero_')]);
+    if (!(zero > 0) && c.volume_morto_pct > 0 && c.volume_morto_pct <= 30) zero = alt * c.volume_morto_pct / 100;
+    if (zero > 0 && zero < alt) return Math.max(0, Math.min(150, Math.round((m - zero) / (alt - zero) * 1000) / 10));
     return Math.max(-5, Math.min(150, Math.round(m / alt * 1000) / 10));
   };
   const l = { nt: pct(0, 'altura_terrea'), ni: pct(1, 'altura_intermediaria'), ns: pct(2, 'altura_superior'),
@@ -34793,6 +34804,48 @@ async function apiAguaConfig(b, quem) {
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
       VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'altura da caixa ' + nome + ' cheia: ' + (v ? String(v).replace('.', ',') + ' m' : 'não informada')}, true)`;
   }
+  // nível em que a caixa já não entrega água (dono 05/12/2026): vazia_agora = pega o que a sonda lê neste
+  // momento; zero_<caixa> = valor informado à mão (0 tira). Só muda a conta do percentual.
+  {
+    const CX = [['terrea', 'térrea', 0], ['intermediaria', 'intermediária', 1], ['superior', 'superior', 2]];
+    const grava = async (k, nome, v, como) => {
+      const alt = Number((await aguaCfg())['altura_' + k]);
+      if (v > 0 && !(alt > 0)) return 'Informe antes a altura da caixa ' + nome + ' cheia.';
+      if (v > 0 && v >= alt) return 'O nível de caixa vazia (' + String(v).replace('.', ',') + ' m) precisa ser menor que a altura da caixa ' + nome + ' cheia (' + String(alt).replace('.', ',') + ' m).';
+      await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES (${'zero_' + k}, ${v}, ${'Nível da sonda (m) em que a caixa ' + nome + ' já não entrega água'})
+        ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+        VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'caixa ' + nome + ' vazia em: ' + (v ? String(v).replace('.', ',') + ' m' + como : 'fundo (marca tirada)')}, true)`;
+      return '';
+    };
+    if (tem('volume_morto_pct')) {
+      const v = String(b.volume_morto_pct ?? '').trim() === '' ? 0 : aguaNum(b.volume_morto_pct, 0, 30);
+      if (v === null) return { ok: false, erro: 'Volume morto: informe de 0 a 30 (em % da altura da caixa).' };
+      await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('volume_morto_pct', ${v}, 'Volume morto: percentual da altura da caixa que conta como vazia (água do fundo, que não se usa)')
+        ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+        VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'volume morto das caixas: ' + String(v).replace('.', ',') + '%'}, true)`;
+    }
+    if (tem('vazia_agora')) {
+      const x = CX.find((y) => y[0] === String(b.vazia_agora));
+      if (!x) return { ok: false, erro: 'Caixa desconhecida.' };
+      const a = aguaPlaca.estado && aguaPlaca.estado.adam;
+      const q = a && a.ok && Array.isArray(a.canais) ? a.canais[x[2]] : null;
+      if (!(Date.now() - aguaPlaca.lidoEm <= 3 * 60000) || !q || q.estado !== 'ok' || q.un !== 'm' || q.valor === null || !(Number(q.valor) >= 0)) {
+        return { ok: false, erro: 'A sonda da caixa ' + x[1] + ' está sem leitura agora. Tente de novo ou informe o nível à mão.' };
+      }
+      const v = Math.round(Number(q.valor) * 1000) / 1000;
+      const erro = await grava(x[0], x[1], v, ' (leitura da sonda na hora)');
+      if (erro) return { ok: false, erro };
+    }
+    for (const x of CX) {
+      if (!tem('zero_' + x[0])) continue;
+      const v = String(b['zero_' + x[0]] ?? '').trim() === '' ? 0 : aguaNum(b['zero_' + x[0]], 0, 20);
+      if (v === null) return { ok: false, erro: 'Nível de caixa vazia: informe em metros (ex.: 0,35).' };
+      const erro = await grava(x[0], x[1], v, ' (informado à mão)');
+      if (erro) return { ok: false, erro };
+    }
+  }
   // tempo de giro da válvula: quanto a troca espera antes de fechar a outra
   if (tem('valvula_giro_seg')) {
     const v = aguaNum(b.valvula_giro_seg, 30, 300);
@@ -34880,6 +34933,53 @@ async function aguaAvaliar() {
       await aguaAbrir('bomba_bloqueada', 'aviso', b.nome + ' bloqueada pelo sistema', 'Alguém bloqueou esta bomba no aplicativo.', b.id);
     } else await aguaFechar('bomba_bloqueada', b.id);
   }
+}
+
+// dono 05/12/2026: a térrea zerou com os disjuntores dos poços ligados e nenhuma bomba rodando, e nada avisou.
+// Térrea abaixo de terrea_vazia (10%) em todas as leituras de minutos_terrea_vazia (10 min) e nenhum poço
+// puxando corrente → crítico. Algum poço rodando (a caixa está enchendo) ou o nível subiu → fecha sozinho.
+// A corrente vem do disjuntor inteligente; sem leitura nova dele, vale a do quadro; sem nenhuma das duas o
+// alarme abre do mesmo jeito, dizendo que não deu pra conferir os poços. Só LÊ: não comanda nada.
+async function aguaAvaliarTerreaVazia() {
+  if (!aguaPronta) return;
+  const c = await aguaCfg();
+  const cfg = (k, d) => (Number.isFinite(c[k]) ? c[k] : d);
+  const lim = cfg('terrea_vazia', 10), min = Math.max(2, Math.round(cfg('minutos_terrea_vazia', 10))), zero = cfg('corrente_zero', 0.3);
+  const u = (await sql`SELECT nivel_terrea, corrente_1, corrente_2, corrente_3, extract(epoch FROM now() - criado_em) / 60 AS idade_min
+    FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
+  // sem leitura nova do nível não conclui nada (o alarme de quadro sem comunicação cuida disso)
+  if (!u || Number(u.idade_min) > cfg('minutos_sem_comunicacao', 10)) return;
+  const cont = (await sql`SELECT count(nivel_terrea)::int AS total,
+      count(*) FILTER (WHERE nivel_terrea < ${lim})::int AS baixas,
+      coalesce(extract(epoch FROM max(criado_em) - min(criado_em)) / 60, 0) AS cobre
+    FROM agua_leituras WHERE nivel_terrea IS NOT NULL AND criado_em > now() - (${min}::int * interval '1 minute')`)[0];
+  if (u.nivel_terrea == null || !(cont.total >= 3) || cont.total !== cont.baixas || Number(cont.cobre) < min * 0.6) {
+    if (u.nivel_terrea != null && Number(u.nivel_terrea) >= lim) await aguaFechar('terrea_vazia');
+    return;
+  }
+  const t = aguaTuya;
+  const tuyaOk = !!t && !t.erro && !!t.lidoEm && Array.isArray(t.bombas) && Date.now() - Date.parse(t.lidoEm) <= 5 * 60000;
+  const pocos = await sql`SELECT id, nome, manutencao_desde FROM agua_bombas WHERE id IN (1, 2, 3) ORDER BY id`;
+  let rodando = false;
+  const partes = [];
+  let semLeitura = 0;
+  for (const b of pocos) {
+    const x = tuyaOk ? t.bombas.find((y) => Number(y.id) === Number(b.id)) : null;
+    let amp = x && !x.erro && x.online !== false && x.correnteA != null ? Number(x.correnteA) : null;
+    if (amp === null && u['corrente_' + b.id] != null) amp = Number(u['corrente_' + b.id]);
+    if (amp !== null && amp >= zero) rodando = true;
+    let est = amp === null ? 'sem leitura' : (amp >= zero ? 'rodando' : 'parada');
+    if (amp === null) semLeitura++;
+    if (x && !x.erro && x.ligado === false) est = 'disjuntor desligado';
+    if (b.manutencao_desde) est = 'desativada (em manutenção)';
+    partes.push(b.nome + ': ' + est);
+  }
+  if (rodando) { await aguaFechar('terrea_vazia'); return; }
+  const nenhuma = pocos.length > 0 && semLeitura === 0;
+  await aguaAbrir('terrea_vazia', 'critico', nenhuma ? 'Caixa térrea vazia e nenhum poço ligado' : 'Caixa térrea vazia',
+    'A térrea está abaixo de ' + Math.round(lim) + '% há mais de ' + min + ' minutos' +
+      (nenhuma ? ' e nenhum poço está puxando água. ' : ' e não deu para conferir todos os poços. ') + partes.join('; ') + '. ' +
+      'Confira no quadro a boia ou sensor de nível da térrea e o rodízio dos poços. Para encher já, passe a chave de um poço bom para Manual na porta do quadro. Pelo sistema não dá para ligar bomba.');
 }
 
 // dono 05/12/2026 ("a bomba do poço 1 está em curto, desarma o disjuntor: em que momento a gente vai saber?"):
@@ -35875,6 +35975,12 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(a==='abrir-v1'||a==='abrir-v2'){var dn=a==='abrir-v1'?1:2,ab=dn===1?'V1 (térrea)':'V2 (irrigação)',fe=dn===1?'V2 (irrigação)':'V1 (térrea)';
    if(!confirm('Abrir a '+ab+' e depois fechar a '+fe+'? O sistema abre a '+ab+', espera ela girar e só então fecha a '+fe+'.'))return;
    mandar('/api/agua/valvula',{destino:dn},'Troca pedida.');return}
+  if(a==='vazia-pct'){var vp=prompt('Volume morto das caixas, em % da altura (0 a 30). Abaixo dele a caixa mostra 0%.');if(vp===null||String(vp).trim()==='')return;mandar('/api/agua/config',{volume_morto_pct:vp},'Volume morto salvo.');return}
+  if(a==='vazia-agora'||a==='vazia-mao'||a==='vazia-tirar'){var vc=b.getAttribute('data-caixa'),vn=b.getAttribute('data-nome'),vo={};
+   if(a==='vazia-agora'){if(!confirm('Marcar a caixa '+vn+' como VAZIA no nível que a sonda lê agora? O percentual dela passa a contar só a água acima desse nível.'))return;vo.vazia_agora=vc}
+   else if(a==='vazia-mao'){var vv=prompt('Caixa '+vn+': em quantos metros de água na sonda ela para de entregar água? (ex.: 0,35)');if(vv===null||String(vv).trim()==='')return;vo['zero_'+vc]=vv}
+   else{if(!confirm('Tirar a marca de caixa vazia da '+vn+'? Ela volta a usar o volume morto geral.'))return;vo['zero_'+vc]='0'}
+   mandar('/api/agua/config',vo,'Nível de caixa vazia da '+vn+' salvo.');return}
   if(a==='salvar-giro'){var gi=document.getElementById('valvula_giro_seg');mandar('/api/agua/config',{valvula_giro_seg:gi?gi.value:''},'Tempo de giro salvo.');return}
   if(a==='manut-on'){var mb=Number(b.getAttribute('data-bomba')),mn=b.getAttribute('data-nome')||'a bomba';
    var mm=prompt('Desativar '+mn+' (em manutenção)?  O sistema passa a tratar como parada de propósito: o alarme do disjuntor dela fica calado até você tirar a marca.  ATENÇÃO: o sistema não desliga a bomba nem tira do rodízio. No quadro, ponha a chave dela em 0 e desligue o disjuntor.  Motivo (pode deixar em branco):','');
@@ -35980,6 +36086,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
    h+='<details class="mais" id="det-alt"><summary>Altura das caixas cheias</summary><div>Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
    [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
    h+='<button type="button" class="btn2 sec" data-acao="salvar-alturas">Salvar</button></div><div class="peq">Meça do ponto onde a sonda encosta no fundo até o nível da água com a caixa cheia. Em branco, a caixa não mostra percentual nem dispara aviso de nível.</div></div></details>'}
+  // caixa vazia e volume morto (dono 05/12/2026): o fundo que não se usa vira o zero do percentual
+  if(pe&&pe.adam){var vm=c.volume_morto_pct>0?c.volume_morto_pct:0,cz='<div style="margin-top:10px"><b>Volume morto e caixa vazia</b><div class="peq">Volume morto: <b>'+(vm?n1(vm)+'% da altura':'nenhum')+'</b>. A água abaixo dele não conta: a caixa mostra 0% (vazia). <button type="button" class="btn2 sec" data-acao="vazia-pct">Mudar</button></div><div class="peq">Se uma caixa para de entregar água mais acima, toque em "Está vazia agora" nela: o que a sonda lê nesse momento passa a ser o zero dela.</div>';
+   [['terrea','Térrea',0],['intermediaria','Intermediária',1],['superior','Superior',2]].forEach(function(k){var z=c['zero_'+k[0]],al=c['altura_'+k[0]],q=ad?ad.canais[k[2]]:null,tem=q&&q.estado==='ok'&&q.valor!=null;
+    cz+='<div class="peq" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="min-width:150px"><b>'+k[1]+'</b>: '+(z>0?'vazia em '+n2(z)+' m (marcado)':(vm&&al>0?'vazia em '+n2(al*vm/100)+' m (volume morto)':'vazia só no fundo'))+(tem?' · agora '+n2(q.valor)+' m':'')+'</span><button type="button" class="btn2 sec" data-acao="vazia-agora" data-caixa="'+k[0]+'" data-nome="'+k[1]+'"'+(tem?'':' disabled')+'>Está vazia agora</button><button type="button" class="btn2 sec" data-acao="vazia-mao" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Informar à mão</button>'+(z>0?'<button type="button" class="btn2 sec" data-acao="vazia-tirar" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Tirar</button>':'')+'</div>'});
+   var iz=h.lastIndexOf('</div></details>');if(iz>=0)h=h.slice(0,iz)+cz+'</div>'+h.slice(iz)}
   h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Só leitura: daqui não se liga nem desliga bomba.')+'</div>':'')+'<div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
@@ -38106,6 +38217,7 @@ async function main() {
   initAgua().catch((e) => console.error('[agua] não iniciou:', e && e.message));
   setInterval(() => aguaAvaliar().catch((e) => console.error('[agua] alarmes:', e && e.message)), 60 * 1000);
   setInterval(() => aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message)), 60 * 1000);
+  setInterval(() => aguaAvaliarTerreaVazia().catch((e) => console.error('[agua] térrea vazia:', e && e.message)), 60 * 1000);
   setTimeout(() => loopAguaPlaca(), 20 * 1000);
   setTimeout(() => loopAguaNuvem().catch(() => {}), 55 * 1000);
   setInterval(() => loopAguaNuvem().catch(() => {}), 60 * 1000);
