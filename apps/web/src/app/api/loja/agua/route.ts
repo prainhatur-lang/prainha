@@ -178,6 +178,16 @@ const Body = z.object({
         )
         .max(8)
         .optional(),
+      /** Como foi a última procura dos disjuntores na rede da loja (diagnóstico, sem segredo). */
+      disj_busca: z
+        .object({
+          em: z.string().max(40),
+          redes: z.array(z.string().max(24)).max(4),
+          abertos: z.number().int(),
+          arp: z.number().int(),
+          pela_chave: z.number().int(),
+        })
+        .optional(),
     })
     .optional(),
 });

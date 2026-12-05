@@ -35306,6 +35306,7 @@ function aguaTuyaRedeRetrato() {
       papel: nossos.get(a.device) || null, visto_em: new Date(a.vistoEm).toISOString(),
     })),
     disjuntores: aguaDisjRetrato(),
+    disj_busca: AGUA_DISJ.busca || undefined,
   };
 }
 let aguaNuvemRodando = false;
@@ -35728,34 +35729,64 @@ async function aguaDisjDaNuvem(forcar) {
       ON CONFLICT (bomba) DO UPDATE SET device=EXCLUDED.device, mac=EXCLUDED.mac, chave=EXCLUDED.chave, atualizado_em=now()`;
   }
 }
-// acha o endereço de cada disjuntor: pelo anúncio (se houver) ou pelo MAC na tabela ARP
+// acha o endereço de cada disjuntor: pelo anúncio (se houver), pelo MAC na tabela ARP e, não batendo o MAC
+// (05/12/2026: só o da bomba 3 bateu), pela chave: cada aparelho que atende na porta 6668 é testado com a
+// chave local de cada disjuntor que falta; só o dono da chave abre a sessão. Nada é comandado: só abre e fecha.
+function aguaDisjRedes() {
+  const redes = [];
+  for (const lista of Object.values(os.networkInterfaces())) for (const i of lista || []) {
+    if (i.family !== 'IPv4' || i.internal || i.address.startsWith('100.') || i.address.startsWith('169.254.')) continue;
+    const num = (t) => t.split('.').reduce((a, x) => a * 256 + Number(x), 0);
+    let bits = 0; for (const o of String(i.netmask || '255.255.255.0').split('.')) bits += Number(o).toString(2).split('1').length - 1;
+    if (bits < 22) bits = 24; // rede grande demais: varre só o /24 da própria máquina
+    const tam = 2 ** (32 - bits); const base = Math.floor(num(i.address) / tam) * tam;
+    const cidr = [24, 16, 8, 0].map((d) => Math.floor(base / 2 ** d) % 256).join('.') + '/' + bits;
+    if (!redes.some((r) => r.cidr === cidr) && redes.length < 3) redes.push({ cidr, base, tam });
+  }
+  return redes;
+}
 async function aguaDisjProcurar() {
   if (Date.now() - AGUA_DISJ.procurouEm < 5 * 60000) return;
   AGUA_DISJ.procurouEm = Date.now();
   const achou = new Map();
+  const busca = { em: new Date().toISOString(), redes: [], abertos: 0, arp: 0, pela_chave: 0 };
   for (const [n, a] of AGUA_DISJ.ap) { const v = aguaTuyaRede.vistos.get(a.device); if (v && v.ip) achou.set(n, v.ip); }
   if (achou.size < AGUA_DISJ.ap.size) {
-    const redes = [];
-    for (const lista of Object.values(os.networkInterfaces())) for (const i of lista || []) {
-      if (i.family !== 'IPv4' || i.internal || i.address.startsWith('100.') || i.address.startsWith('169.254.')) continue;
-      const base = i.address.split('.').slice(0, 3).join('.');
-      if (!redes.includes(base) && redes.length < 3) redes.push(base);
+    const redes = aguaDisjRedes(); busca.redes = redes.map((r) => r.cidr);
+    const ips = [];
+    for (const r of redes) for (let k = 1; k < r.tam - 1; k++) { const v = r.base + k; ips.push([24, 16, 8, 0].map((d) => Math.floor(v / 2 ** d) % 256).join('.')); }
+    // bate na porta 6668 de cada endereço: a rede aprende os MACs e fica sabido quem atende (não envia nada)
+    const abertos = [];
+    for (let p = 0; p < ips.length; p += 256) {
+      await Promise.all(ips.slice(p, p + 256).map((ip) => new Promise((ok) => {
+        const s = net.connect({ host: ip, port: 6668 });
+        let fez = false; const fim = (abriu) => { if (fez) return; fez = true; if (abriu) abertos.push(ip); try { s.destroy(); } catch {} ok(); };
+        s.setTimeout(900, () => fim(false)); s.once('connect', () => fim(true)); s.once('error', () => fim(false));
+      })));
     }
-    // bate na porta 6668 de cada endereço só pra rede aprender os MACs (não envia nada)
-    await Promise.all(redes.flatMap((b) => Array.from({ length: 254 }, (_, k) => new Promise((ok) => {
-      const s = net.connect({ host: b + '.' + (k + 1), port: 6668 });
-      const fim = () => { try { s.destroy(); } catch {} ok(); };
-      s.setTimeout(900, fim); s.once('connect', fim); s.once('error', fim);
-    }))));
+    busca.abertos = abertos.length;
     const saida = await new Promise((ok) => execFile('arp', [process.platform === 'win32' ? '-a' : '-an'], { timeout: 15000, windowsHide: true }, (e, o) => ok(e ? '' : String(o))));
     for (const l of saida.split('\n')) {
       const ip = (l.match(/(\d{1,3}(?:\.\d{1,3}){3})/) || [])[1];
       const mac = (l.match(/([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})/i) || [])[1];
       if (!ip || !mac) continue;
+      busca.arp++;
       const m = aguaMacLimpo(mac);
       for (const [n, a] of AGUA_DISJ.ap) if (a.mac && a.mac === m && !achou.has(n)) achou.set(n, ip);
     }
+    // quem falta: prova a chave em cada aparelho que atendeu e ainda não tem dono (válvulas ficam de fora)
+    const usados = new Set([...achou.values()]);
+    if (AGUA_REDE.ap) for (const a of AGUA_REDE.ap.values()) if (a.ip) usados.add(a.ip);
+    const faltam = [...AGUA_DISJ.ap].filter(([n, a]) => !achou.has(n) && a.chave);
+    if (faltam.length) await Promise.all(abertos.filter((ip) => !usados.has(ip)).slice(0, 40).map(async (ip) => {
+      for (const [n, a] of faltam) {
+        if (achou.has(n)) continue;
+        try { const se = await aguaRedeSessao(ip, a.chave); se.fecha(); if (!achou.has(n)) { achou.set(n, ip); busca.pela_chave++; } return; }
+        catch (e) { if (e && e.semConexao) return; }
+      }
+    }));
   }
+  AGUA_DISJ.busca = busca;
   for (const [n, ip] of achou) {
     const a = AGUA_DISJ.ap.get(n);
     if (a.ip === ip) continue;
