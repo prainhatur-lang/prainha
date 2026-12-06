@@ -42,7 +42,7 @@ const INTERVALO_MS = 30_000;
 const FUSO = 'America/Maceio';
 
 const CAIXAS = [
-  { chave: 'nivelTerrea', nome: 'Térrea', cap: 5000, nota: 'Recebe dos poços e decanta' },
+  { chave: 'nivelTerrea', nome: 'Térrea', cap: 5000, nota: 'Recebe dos poços pelo filtro de ferro e manganês; clora e decanta' },
   { chave: 'nivelIntermediaria', nome: 'Intermediária', cap: 10000, nota: 'Irrigação' },
   { chave: 'nivelSuperior', nome: 'Superior', cap: 10000, nota: 'Consumo do restaurante' },
 ] as const;
@@ -739,6 +739,10 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
               </div>
             );
           })}
+        </div>
+        {/* dono, 06/12/2026: o filtro de ferro e manganês fica antes da térrea e o de carvão depois dela */}
+        <div className="mt-2 text-[13px] text-[#5b6f75]">
+          Caminho da água: poço 1, 2 ou 3 → barrilete (saída 5) → filtro de ferro e manganês → caixa térrea (cloro e decantação) → filtro de carvão ativado (tira o cloro) → dosador de cloro → caixa superior.
         </div>
         <div className="mt-2 text-[13px] text-[#5b6f75]">
           Pressão nos filtros:{' '}

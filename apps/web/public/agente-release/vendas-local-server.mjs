@@ -36115,7 +36115,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
 (function(){
  var TOK=null;try{TOK=localStorage.getItem('gerente_tok')||null}catch(e){}
  var APP=document.getElementById('app'),AL=document.getElementById('alerta'),ULT=null,PISCA=true,FALHAS=0;
- var CAIXAS=[['nivelTerrea','Térrea',5000,'Recebe dos poços e decanta'],['nivelIntermediaria','Intermediária',10000,'Irrigação'],['nivelSuperior','Superior',10000,'Consumo do restaurante']];
+ var CAIXAS=[['nivelTerrea','Térrea',5000,'Recebe dos poços pelo filtro de ferro e manganês; clora e decanta'],['nivelIntermediaria','Intermediária',10000,'Irrigação'],['nivelSuperior','Superior',10000,'Consumo do restaurante']];
  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
  function n1(v){return v==null?'—':Number(v).toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1})}
  function hora(s){if(!s)return '—';var d=new Date(s);return d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}
@@ -36269,7 +36269,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
    return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
    var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua" style="height:'+alt+'%"></div>'+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+'</div>'});
-  h+='</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
+  // dono, 06/12/2026: o projeto mudou — o filtro de ferro e manganês fica antes da térrea e o de carvão depois dela
+  h+='</div><div class="peq" style="margin-bottom:6px">Caminho da água: poço 1, 2 ou 3 → barrilete (saída 5) → filtro de ferro e manganês → caixa térrea (cloro e decantação) → filtro de carvão ativado (tira o cloro) → dosador de cloro → caixa superior.</div><div class="peq">Pressão nos filtros: '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' / '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' / '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
   function manut(b){var i,m=null,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===b.id)m=a[i];
    if(m)return '<div class="peq" style="margin:6px 0"><span class="tag aviso">Desativada · em manutenção</span> desde '+hora(m.desde)+(m.por?', por '+esc(m.por):'')+(m.motivo?' · '+esc(m.motivo):'')+'. Alarme do disjuntor calado. O rodízio do quadro não muda: chave em 0.</div><button type="button" class="btn2 sec" data-acao="manut-off" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Reativar (tirar da manutenção)</button>';
    return '<button type="button" class="btn2 sec" data-acao="manut-on" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Desativar (em manutenção)</button>'}
