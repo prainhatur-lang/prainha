@@ -34755,6 +34755,10 @@ async function loopAguaPlaca() {
 // Manda uma ação pra placa e registra em agua_comandos. origem: 'loja' (tela
 // /agua, gerente) ou 'nuvem' (pedido no Concilia online, buscado pelo
 // loopAguaNuvem — idNuvem evita executar o mesmo pedido duas vezes).
+// Projeto revisto em 06/12/2026 (dono): os filtros não ficam em série e a sequência
+// antiga da placa está errada pra instalação real — iniciar e teste rápido ficam
+// bloqueados até a sequência nova existir. Parar e voltar a filtrar seguem valendo.
+const AGUA_RETRO_ANTIGA_BLOQUEADA = true;
 async function aguaPlacaComando(acao, quem, origem, idNuvem = null) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (!Object.prototype.hasOwnProperty.call(AGUA_ACOES, acao)) return { ok: false, erro: 'ação desconhecida' };
@@ -34763,6 +34767,7 @@ async function aguaPlacaComando(acao, quem, origem, idNuvem = null) {
   let erro = '';
   let estado = null;
   if (!aguaPlaca.url) erro = 'Esta loja não tem placa dos filtros configurada.';
+  else if (AGUA_RETRO_ANTIGA_BLOQUEADA && (acao === 'retrolavar' || acao === 'retro_teste')) erro = 'A retrolavagem antiga (filtros em série) está bloqueada: o projeto mudou em 06/12/2026 e essa sequência não serve pra instalação real. Parar e voltar a filtrar continuam valendo.';
   else if (acao === 'retro_teste' && origem !== 'loja') erro = 'O teste rápido só pode ser pedido na tela da loja.';
   else if (acao === 'retrolavar' || acao === 'retro_teste') {
     // iniciar exige a placa respondendo AGORA e em condição de rodar
@@ -36395,11 +36400,12 @@ h1{color:#0b4f63;letter-spacing:.2px}
    RELES.forEach(function(n0,i){var on=pe.reles[i]===1,n=esc(nomeRele(pe,i));h+='<div class="rele'+(on?' on':'')+'"><b>R'+(i+1)+'</b> · '+n+'<span>'+(on?'ligado':'desligado')+'</span></div>'});
    h+='</div><div class="peq" style="margin-top:8px">Última retrolavagem (pela placa): '+esc(pe.ultima||'—')+' · Agenda: '+esc(pe.agenda||'—')+' · Wi-Fi '+(pe.rssi==null?'—':pe.rssi+' dBm')+' · relógio da placa '+esc(pe.hora||'—')+' · '+esc(pe.ip||pl.url)+'</div>';
   }
-  h+='<div class="acoes"><button type="button" data-acao="retrolavar"'+(!pe||roda||!fi.instalados?' disabled':'')+'>Iniciar retrolavagem (9 min)</button>';
+  h+='<div class="acoes"><button type="button" data-acao="retrolavar" disabled title="Bloqueada: o projeto dos filtros mudou em 06/12/2026">Iniciar retrolavagem (9 min)</button>';
   h+='<button type="button" data-acao="retro_parar"'+(!pe||!roda?' disabled':'')+'>Parar e voltar a filtrar</button>';
   h+='<button type="button" class="sec" data-acao="filtrar"'+(!pe||roda?' disabled':'')+'>Voltar a filtrar</button>';
-  h+='<button type="button" class="sec" data-acao="retro_teste"'+(!pe||roda?' disabled':'')+'>Teste rápido (43 s)</button></div>';
-  if(!fi.instalados)h+='<div class="peq" style="margin-top:8px">A retrolavagem de verdade está travada: as válvulas dos filtros ainda não foram marcadas como instaladas. Ela põe a bomba 4 pra rodar 8 min 20 s sem as boias da caixa superior. O teste rápido continua disponível.</div>';
+  h+='<button type="button" class="sec" data-acao="retro_teste" disabled title="Bloqueado: o projeto dos filtros mudou em 06/12/2026">Teste rápido (43 s)</button></div>';
+  h+='<div class="peq" style="margin-top:8px"><b>Retrolavagem e teste rápido bloqueados.</b> O projeto dos filtros mudou em 06/12/2026 (os filtros não ficam em série) e a sequência antiga não serve pra instalação real. Parar e voltar a filtrar continuam valendo. A sequência nova entra quando a placa e as válvulas novas estiverem ligadas.</div>';
+  if(!fi.instalados)h+='<div class="peq" style="margin-top:8px">A retrolavagem de verdade está travada: as válvulas dos filtros ainda não foram marcadas como instaladas. Ela põe a bomba 4 pra rodar 8 min 20 s sem as boias da caixa superior.</div>';
   if(MSG)h+='<div style="margin-top:8px;font-size:14px"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
   h+='<label style="display:block;margin-top:12px;font-size:14px"><input type="checkbox" id="filtros-inst"'+(fi.instalados?' checked':'')+'> Válvulas dos filtros instaladas no campo (libera a retrolavagem de verdade)</label>';
   h+='<div style="margin-top:10px;font-size:14px">Endereço da placa na rede da loja<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px"><input class="campo" id="placa-url" value="'+esc(pl.urlCadastrada||'')+'" placeholder="'+esc(pl.url)+'"><button type="button" class="btn2 sec" data-acao="salvar-url">Salvar</button></div><div class="peq">Só endereço da rede interna (ex.: http://192.168.0.50). Em branco, usa http://prainha-agua.local. A placa não tem senha: não abrir pra internet.</div></div>';

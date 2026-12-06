@@ -250,14 +250,15 @@ function CartaoFiltros({
         <div className="mt-3">
           <div className="flex flex-wrap gap-2">
             {(['retrolavar', 'retro_parar', 'filtrar'] as const).map((tipo) => {
-              const travado = tipo === 'retrolavar' && !filtrosInstalados;
+              // 06/12/2026: a sequência antiga (filtros em série) está bloqueada na loja
+              const travado = tipo === 'retrolavar';
               return (
                 <button
                   key={tipo}
                   type="button"
                   disabled={enviando !== null || travado}
                   onClick={() => pedir(tipo)}
-                  title={travado ? 'As válvulas dos filtros ainda não foram instaladas' : undefined}
+                  title={travado ? 'Bloqueada: o projeto dos filtros mudou em 06/12/2026' : undefined}
                   className={`rounded-[10px] border px-3 py-2.5 text-sm font-semibold transition focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#3aa3c2]/45 ${
                     enviando !== null || travado
                       ? 'cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400'
@@ -269,6 +270,10 @@ function CartaoFiltros({
               );
             })}
           </div>
+          <p className="mt-1.5 text-xs text-[#b26a00]">
+            Retrolavagem bloqueada: o projeto dos filtros mudou em 06/12/2026 (os filtros não ficam em série) e a
+            sequência antiga não serve pra instalação real. Parar e voltar a filtrar continuam valendo.
+          </p>
           {!filtrosInstalados && (
             <p className="mt-1.5 text-xs text-[#b26a00]">
               Retrolavagem travada: as válvulas dos filtros ainda não estão marcadas como instaladas. Quando forem,
