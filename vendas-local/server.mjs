@@ -34509,6 +34509,12 @@ async function initAgua() {
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('valvula_giro_seg', 120, 'Segundos de espera pro giro da válvula antes de fechar a outra')
     ON CONFLICT (chave) DO NOTHING`;
+  // dono, 06/12/2026: a válvula gira em 3 a 4 s e a troca estava demorando demais. A espera cai pra 8 s
+  // (uma vez só; depois vale o que o gerente salvar na tela, de 5 a 300 s). A ordem não muda: abre, espera, fecha.
+  if ((await cfgGet('agua_giro_rapido_0612', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 8 WHERE chave = 'valvula_giro_seg' AND valor > 8`;
+    await cfgSet('agua_giro_rapido_0612', '1');
+  }
   // rodízio dos poços pelos disjuntores (dono, 05/12/2026): nasce DESLIGADO; só liga pela tela, por gerente
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('rodizio_ativo', 0, 'Rodízio dos poços 2 e 3 pelos disjuntores (1 liga)'),
@@ -35111,8 +35117,8 @@ async function apiAguaConfig(b, quem) {
   }
   // tempo de giro da válvula: quanto a troca espera antes de fechar a outra
   if (tem('valvula_giro_seg')) {
-    const v = aguaNum(b.valvula_giro_seg, 30, 300);
-    if (v === null) return { ok: false, erro: 'Tempo de giro: informe de 30 a 300 segundos.' };
+    const v = aguaNum(b.valvula_giro_seg, 5, 300);
+    if (v === null) return { ok: false, erro: 'Tempo de giro: informe de 5 a 300 segundos.' };
     await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('valvula_giro_seg', ${v}, 'Segundos de espera pro giro da válvula antes de fechar a outra')
       ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
@@ -36447,7 +36453,7 @@ async function aguaTrocaPassos(t) {
   if (!abriu) return { ok: false, texto: D + ' não confirmou a abertura (' + (r.erro || 'sem confirmação') + '). ' + O + ' não foi fechada.' };
   // 3) esperar o giro
   const c = await aguaCfg();
-  const giro = Math.min(300, Math.max(30, Number(c.valvula_giro_seg) || 120));
+  const giro = Math.min(300, Math.max(5, Number(c.valvula_giro_seg) || 120));
   t.fase = 'girar';
   t.erro = '';
   t.giroAte = Date.now() + giro * 1000;
@@ -36774,7 +36780,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
     if(pode)q+='<button type="button" class="btn2'+(ja?' sec':'')+'" data-acao="abrir-v'+n+'"'+(OCUPADO||tr||ja?' disabled':'')+'>'+(ja?'Em uso':'Abrir '+NM[n]+' e fechar V'+(3-n))+'</button>';
     q+='</div>'});
    q+='</div>';
-   if(tr){var nd=NM[tr.destino],no=NM[3-tr.destino],ps={ler:0,abrir:0,girar:1,fechar:2}[tr.fase]||0,gt=Math.max(30,Number(c.valvula_giro_seg)||120);
+   if(tr){var nd=NM[tr.destino],no=NM[3-tr.destino],ps={ler:0,abrir:0,girar:1,fechar:2}[tr.fase]||0,gt=Math.max(5,Number(c.valvula_giro_seg)||120);
     q+='<div class="troca"><div class="geral aviso">'+(tr.fase==='girar'?'Faltam '+tr.faltaSeg+' s de giro da '+nd:(tr.fase==='fechar'?'Fechando a '+no:(tr.fase==='abrir'?'Abrindo a '+nd:'Lendo as válvulas')))+'</div>';
     if(tr.fase==='girar')q+='<div class="barra"><i style="width:'+Math.max(0,Math.min(100,Math.round(100*(1-tr.faltaSeg/gt))))+'%"></i></div>';
     q+='<div class="passos">'+['1. Abrir a '+nd,'2. Esperar o giro','3. Fechar a '+no].map(function(x,i){return '<div class="'+(i<ps?'ft':(i===ps?'ag':''))+'">'+x+'</div>'}).join('')+'</div>';
