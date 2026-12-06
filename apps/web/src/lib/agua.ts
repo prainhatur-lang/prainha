@@ -97,6 +97,25 @@ export interface AguaEstado {
   comandosValvula?: AguaComando[];
   /** Disjuntores das bombas e válvulas na Tuya (só leitura); null = nunca lido. */
   tuya?: AguaTuya | null;
+  /** Rodízio dos poços 2 e 3 pelos disjuntores, como a loja informou (só leitura). */
+  rodizio?: AguaRodizio | null;
+}
+
+/** Rodízio dos poços pelos disjuntores: quem decide e comanda é a loja. */
+export interface AguaRodizio {
+  ativo: boolean;
+  fixo: number;
+  vez: number;
+  erro?: string | null;
+  ultimo?: { em: string; texto: string } | null;
+  pocos: Array<{
+    bomba: number;
+    minutos: number;
+    desligado_por?: string | null;
+    tentativas: number;
+    travado: boolean;
+    seco_ate?: string | null;
+  }>;
 }
 
 /** O que o online pode pedir pra placa dos filtros (a loja executa). */
@@ -107,7 +126,7 @@ export const AGUA_TIPOS_VALVULA = ['abrir_v1', 'abrir_v2'] as const;
 export type AguaTipoValvula = (typeof AGUA_TIPOS_VALVULA)[number];
 
 /** Placa dos filtros, retrolavagens e pedidos. Vazio se a migration da placa não rodou. */
-async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos' | 'comandosValvula' | 'tuya'>> {
+async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagens' | 'comandos' | 'comandosValvula' | 'tuya' | 'rodizio'>> {
   try {
     const [placas, retros, comandos, trocas] = await Promise.all([
       db.select().from(schema.aguaPlaca).where(eq(schema.aguaPlaca.id, 1)),
@@ -128,6 +147,7 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
     const p = placas[0];
     return {
       tuya: (p?.tuya as AguaTuya | null | undefined) ?? null,
+      rodizio: ((p?.tuyaRede as { rodizio?: AguaRodizio } | null | undefined)?.rodizio as AguaRodizio | undefined) ?? null,
       // linha criada só pela leitura da Tuya (a loja nunca mandou a placa) não
       // vira cartão dos filtros
       placa: p && (p.estado != null || p.lidoEm != null || p.erro != null)
@@ -170,7 +190,7 @@ async function carregarPlaca(): Promise<Pick<AguaEstado, 'placa' | 'retrolavagen
     };
   } catch (e) {
     console.error('[agua] placa dos filtros indisponível', e instanceof Error ? e.message : e);
-    return { placa: null, retrolavagens: [], comandos: [], comandosValvula: [], tuya: null };
+    return { placa: null, retrolavagens: [], comandos: [], comandosValvula: [], tuya: null, rodizio: null };
   }
 }
 

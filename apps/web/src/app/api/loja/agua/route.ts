@@ -193,6 +193,28 @@ const Body = z.object({
           pela_chave: z.number().int(),
         })
         .optional(),
+      // rodízio dos poços 2 e 3 pelos disjuntores (a loja decide e comanda; aqui só mostra)
+      rodizio: z
+        .object({
+          ativo: z.boolean(),
+          fixo: z.number().int(),
+          vez: z.number().int(),
+          erro: z.string().max(240).nullable().optional(),
+          ultimo: z.object({ em: z.string().max(40), texto: z.string().max(240) }).nullable().optional(),
+          pocos: z
+            .array(
+              z.object({
+                bomba: z.number().int(),
+                minutos: z.number(),
+                desligado_por: z.string().max(10).nullable().optional(),
+                tentativas: z.number().int(),
+                travado: z.boolean(),
+                seco_ate: z.string().max(40).nullable().optional(),
+              }),
+            )
+            .max(4),
+        })
+        .optional(),
     })
     .optional(),
 });

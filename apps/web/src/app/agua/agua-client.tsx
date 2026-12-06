@@ -802,6 +802,46 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
           })}
         </div>
         <div className="mt-2.5 text-xs text-[#5b6f75]">Manual pelo sistema: não disponível. Só na chave do quadro.</div>
+        {estado.rodizio && (
+          <div className="mt-3 border-t border-slate-200 pt-2.5 text-xs text-[#5b6f75]">
+            <div className="flex items-center justify-between gap-2 text-sm text-[#14262b]">
+              <b>Rodízio dos poços 2 e 3</b>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  estado.rodizio.ativo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {estado.rodizio.ativo ? 'Ligado' : 'Desligado'}
+              </span>
+            </div>
+            <div className="mt-1">
+              {estado.rodizio.ativo
+                ? `${estado.rodizio.fixo ? `Fixo no poço ${estado.rodizio.fixo}.` : 'Revezando: um poço ligado por vez.'}${
+                    estado.rodizio.vez ? ` Vez agora: poço ${estado.rodizio.vez}.` : ''
+                  }`
+                : 'O sistema não está comandando os disjuntores dos poços.'}
+            </div>
+            {estado.rodizio.pocos.map((q) => (
+              <div key={q.bomba}>
+                Poço {q.bomba}: {Math.floor(q.minutos / 60)} h {q.minutos % 60} min rodados
+                {q.travado
+                  ? ` · travado (corrente baixa ${q.tentativas} vezes)`
+                  : q.desligado_por === 'seco'
+                    ? ` · desligado por corrente baixa${q.seco_ate ? `, tenta de novo às ${quando(q.seco_ate)}` : ''}`
+                    : q.desligado_por === 'vez'
+                      ? ' · desligado pelo rodízio (vez do outro)'
+                      : ''}
+              </div>
+            ))}
+            {estado.rodizio.ultimo && (
+              <div>
+                Último movimento: {estado.rodizio.ultimo.texto} ({quando(estado.rodizio.ultimo.em)})
+              </div>
+            )}
+            {estado.rodizio.erro && <div className="font-semibold text-red-700">{estado.rodizio.erro}</div>}
+            <div className="mt-1">Ligar, desligar, fixar poço e destravar: só na tela da água da loja, por gerente.</div>
+          </div>
+        )}
       </div>
       </div>
 

@@ -34509,6 +34509,11 @@ async function initAgua() {
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('valvula_giro_seg', 120, 'Segundos de espera pro giro da válvula antes de fechar a outra')
     ON CONFLICT (chave) DO NOTHING`;
+  // rodízio dos poços pelos disjuntores (dono, 05/12/2026): nasce DESLIGADO; só liga pela tela, por gerente
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('rodizio_ativo', 0, 'Rodízio dos poços 2 e 3 pelos disjuntores (1 liga)'),
+    ('rodizio_fixo', 0, 'Poço fixo no rodízio (0 reveza; 2 ou 3 fixa o poço)')
+    ON CONFLICT (chave) DO NOTHING`;
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
@@ -35036,6 +35041,11 @@ async function aguaAvaliarDisjuntores() {
       if (x.ligado === true) { await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id); }
       continue;
     }
+    // desligado pelo próprio rodízio (vez do outro poço, ou poço seco em espera): não é desarme
+    if (desligado && !falha && !fuga && aguaRodizioDesligou(b.id)) {
+      await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
+      continue;
+    }
     const abertos = await sql`SELECT codigo, extract(epoch FROM now() - aberto_em) / 60 AS min FROM agua_alarmes
       WHERE codigo IN ('disjuntor_bomba', 'disjuntor_bomba_critico') AND bomba_id=${b.id} AND resolvido_em IS NULL`;
     const critico = abertos.some((a) => a.codigo === 'disjuntor_bomba_critico');
@@ -35148,6 +35158,7 @@ async function apiAguaEstado() {
     manutencao: bombas.filter((b) => b.manutencao_desde).map((b) => ({ bomba: b.id,
       desde: new Date(b.manutencao_desde).toISOString(), por: b.manutencao_por || null, motivo: b.manutencao_motivo || null })),
     valvulas: { podeComandar: aguaTrocaPode() },
+    rodizio: aguaRodizioRetrato(),
     troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por, erro: aguaTroca.erro || null,
       faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
     nuvem: { ligada: !!(FILIAL_ID && PAGAR_MESA_SECRET), ultimoEnvio: (await cfgGet('agua_nuvem_em', '')) || null, pendentes: pend },
@@ -35307,6 +35318,7 @@ function aguaTuyaRedeRetrato() {
     })),
     disjuntores: aguaDisjRetrato(),
     disj_busca: AGUA_DISJ.busca || undefined,
+    rodizio: aguaRodizioRetrato() || undefined,
   };
 }
 let aguaNuvemRodando = false;
@@ -35853,8 +35865,249 @@ async function aguaDisjRodada() {
         else if (e && e.semConexao) { const a = AGUA_DISJ.ap.get(n); if (a) a.ip = ''; }
       }
     }
+    await aguaRodizioPasso();
   } catch (e) { console.error('[agua] leitura dos disjuntores pela rede falhou:', e && e.message); }
   finally { AGUA_DISJ.rodando = false; }
+}
+// ---- RODÍZIO DOS POÇOS PELOS DISJUNTORES (dono, 05/12/2026: "Sim, com 2 e 3") ----
+// As boias armam os contatores dos três poços juntos; o rodízio é o sistema deixar ligado o disjuntor
+// de um poço só. Por enquanto só os disjuntores 2 e 3 atendem pela rede da loja (o 1 fica como está).
+// Regras: liga o de destino e confere ANTES de desligar o outro (nunca os dois desligados); só troca com
+// as bombas paradas; não mexe em poço em manutenção; só religa disjuntor que o próprio rodízio desligou
+// (desligado à mão ou desarmado fica como está); poço seco (corrente abaixo do limite cadastrado) desliga,
+// espera e tenta de novo, e trava na terceira. Nasce desligado (agua_config rodizio_ativo = 0).
+const AGUA_ROD_POCOS = [2, 3];
+const AGUA_ROD = { st: null, cfg: { ativo: false, fixo: 0 }, erro: null, salvo: '' };
+function aguaRodizioNovo() { return { vez: 0, rodou: false, parado: 0, em: 0, ult: null, p: {} }; }
+function aguaRodizioDesligou(n) { const s = AGUA_ROD.st && AGUA_ROD.st.p ? AGUA_ROD.st.p[n] : null; return !!(s && s.off); }
+// Decisão pura (sem banco nem rede): recebe o estado, a leitura de cada poço e a configuração; devolve
+// o que fazer agora (ou null). lei[n] = { fresca, ligado, amp, manut, limite }.
+function aguaRodizioDecidir(st, lei, cfg, agora) {
+  const P = AGUA_ROD_POCOS;
+  const dt = st.em ? Math.max(0, Math.min(3, (agora - st.em) / 60000)) : 0;
+  st.em = agora;
+  for (const n of P) if (!st.p[n]) st.p[n] = { min: 0, off: null, secoAte: 0, tent: 0, trav: false, baixa: 0, boa: 0 };
+  const L = (n) => lei[n] || {};
+  const roda = (n) => !!L(n).fresca && L(n).ligado === true && L(n).amp != null && L(n).amp > cfg.zero;
+  const outroDe = (n) => (n === 2 ? 3 : 2);
+  for (const n of P) {
+    const s = st.p[n], l = L(n);
+    if (l.fresca && l.ligado === true && s.off) s.off = null; // ligaram à mão: vale a mão
+    if (roda(n)) {
+      s.min = Math.round((s.min + dt) * 100) / 100;
+      if (l.limite != null && l.amp < l.limite) { s.baixa++; s.boa = 0; }
+      else { s.baixa = 0; s.boa++; if (s.boa >= 10 && s.tent && !s.trav) s.tent = 0; }
+    } else s.baixa = 0;
+  }
+  // rodízio desligado: devolve à rede o que ele mesmo desligou pela vez (poço seco segue desligado)
+  if (!cfg.ativo) {
+    for (const n of P) {
+      const l = L(n);
+      if (st.p[n].off === 'vez' && l.fresca && l.ligado === false && !l.manut) return { ligar: n, motivo: 'Rodízio desligado: poço ' + n + ' religado.' };
+    }
+    return null;
+  }
+  // poço seco: rodando abaixo do limite por 3 leituras seguidas
+  for (const n of P) {
+    const s = st.p[n];
+    if (s.baixa < 3) continue;
+    const o = outroDe(n), so = st.p[o], lo = L(o);
+    const outroLigado = !!lo.fresca && lo.ligado === true && !lo.manut; // em manutenção não conta como reserva
+    const outroReliga = !!lo.fresca && lo.ligado === false && so.off === 'vez' && !lo.manut && !so.trav;
+    if (!outroLigado && !outroReliga) return { alarme: 'sem_reserva', n, motivo: 'Poço ' + n + ' com corrente baixa (pode estar seco) e o poço ' + o + ' não pode assumir. Nada foi desligado.' };
+    return { seco: n, ligar: outroReliga ? o : 0, fica: o, desligar: n, tipo: 'seco', vez: o,
+      motivo: 'Poço ' + n + ' com corrente baixa (' + L(n).amp + ' A): desligado, poço ' + o + ' assume.' };
+  }
+  const eleg = (n) => { const l = L(n), s = st.p[n]; return !!l.fresca && !l.manut && !s.trav && s.off !== 'seco' && (l.ligado === true || (l.ligado === false && s.off === 'vez')); };
+  const algum = P.some(roda);
+  if (st.vez && roda(st.vez)) { st.rodou = true; st.parado = 0; } else if (st.rodou) st.parado++;
+  // nova tentativa do poço que secou: passa a vez pra ele, com as bombas paradas
+  if (!algum) {
+    for (const n of P) {
+      const s = st.p[n], l = L(n), o = outroDe(n);
+      if (s.off === 'seco' && !s.trav && agora >= s.secoAte && l.fresca && l.ligado === false && !l.manut) {
+        return { ligar: n, fica: n, desligar: eleg(o) && L(o).ligado === true ? o : 0, tipo: 'vez', vez: n,
+          motivo: 'Poço ' + n + ': nova tentativa depois da espera (tentativa ' + (s.tent + 1) + ').' };
+      }
+    }
+  }
+  const fixo = P.includes(cfg.fixo) && eleg(cfg.fixo) ? cfg.fixo : 0;
+  const vezOk = !!st.vez && eleg(st.vez);
+  const precisa = !vezOk || (fixo ? st.vez !== fixo : (st.rodou && st.parado >= 2));
+  if (algum && vezOk) return null; // bomba rodando: não troca no meio do ciclo
+  let alvo = st.vez;
+  if (precisa) {
+    const cand = P.filter(eleg);
+    if (!cand.length) return null; // sem leitura boa de nenhum: não faz nada
+    alvo = fixo || cand.sort((a, b) => (st.p[a].min - st.p[b].min) || (a === st.vez ? 1 : -1))[0];
+  }
+  const o = outroDe(alvo);
+  const ligar = L(alvo).ligado === false ? alvo : 0;
+  const desligar = eleg(o) && L(o).ligado === true && !roda(o) ? o : 0;
+  if (!ligar && !desligar) {
+    if (alvo !== st.vez) return { vez: alvo, motivo: 'Vez do poço ' + alvo + '.' };
+    if (precisa) { st.rodou = false; st.parado = 0; }
+    return null;
+  }
+  return { vez: alvo, ligar, fica: alvo, desligar, tipo: 'vez',
+    motivo: 'Vez do poço ' + alvo + (desligar ? ': poço ' + desligar + ' desligado.' : '.') };
+}
+// o que muda no estado depois que os comandos de uma decisão deram certo
+function aguaRodizioFeito(st, d, cfg, agora) {
+  if (d.ligar) st.p[d.ligar].off = null;
+  if (d.desligar) st.p[d.desligar].off = d.tipo;
+  if (d.vez) { st.vez = d.vez; st.rodou = false; st.parado = 0; }
+  if (d.seco) {
+    const s = st.p[d.seco];
+    s.tent++; s.baixa = 0; s.boa = 0; s.secoAte = agora + cfg.esperaMs; s.trav = s.tent >= cfg.maxTent;
+  }
+  st.ult = { em: agora, texto: String(d.motivo || '').slice(0, 200) };
+}
+// manda liga/desliga ao disjuntor n pela rede da loja e confere relendo. Só os poços do rodízio.
+// Registra em agua_comandos. A chave local nunca vai pra log nem pra nuvem.
+async function aguaDisjMandar(n, ligar, motivo) {
+  if (!AGUA_ROD_POCOS.includes(n)) throw new Error('disjuntor fora do rodízio');
+  let ok = false, erro = '';
+  try {
+    const a = AGUA_DISJ.ap && AGUA_DISJ.ap.get(n);
+    if (!a || !a.chave) throw new Error('sem a chave local do disjuntor');
+    if (!a.ip) throw new Error('disjuntor não encontrado na rede da loja');
+    const se = await aguaRedeSessao(a.ip, a.chave);
+    try {
+      const corpo = Buffer.from(JSON.stringify({ protocol: 5, t: Math.floor(Date.now() / 1000), data: { dps: { 1: !!ligar } } }));
+      const r = await se.pede(0x0d, Buffer.concat([Buffer.from('3.5'), Buffer.alloc(12), corpo]));
+      const cod = r.dados.length >= 4 ? r.dados.readUInt32BE(0) : -1;
+      if (cod !== 0) throw new Error('o disjuntor recusou o comando (código ' + cod + ')');
+    } finally { se.fecha(); }
+    await aguaEspera(1500);
+    const dps = await aguaDisjLer(n);
+    AGUA_DISJ.lidos.set(n, { ok: true, dps, erro: null, em: Date.now() });
+    if (dps['1'] !== !!ligar) throw new Error('o disjuntor não confirmou o comando');
+    ok = true;
+  } catch (e) { erro = String((e && e.message) || e).replace(/válvula/g, 'disjuntor').slice(0, 160); }
+  await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
+    VALUES (${ligar ? 'disjuntor_ligar' : 'disjuntor_desligar'}, ${n}, 'rodízio', 'loja', now(),
+      ${(ok ? 'feito' : 'falhou: ' + erro) + ' · ' + String(motivo || '').slice(0, 160)}, ${ok})`;
+  if (!ok) throw new Error('poço ' + n + ': ' + erro);
+}
+async function aguaRodizioSalvar() {
+  const R = AGUA_ROD;
+  if (!R.st) return;
+  const t = JSON.stringify(R.st);
+  if (t !== R.salvo) { await cfgSet('agua_rodizio', t); R.salvo = t; }
+}
+async function aguaRodizioCarregar() {
+  const R = AGUA_ROD;
+  if (R.st) return;
+  let st = null;
+  try { st = JSON.parse((await cfgGet('agua_rodizio', '')) || 'null'); } catch { st = null; }
+  if (!st || typeof st !== 'object' || !st.p || typeof st.p !== 'object') st = aguaRodizioNovo();
+  R.st = st; R.salvo = JSON.stringify(st);
+}
+async function aguaRodizioPasso() {
+  if (!aguaTrocaPode() || !aguaPronta) return;
+  const R = AGUA_ROD;
+  try {
+    await aguaRodizioCarregar();
+    const c = await aguaCfg();
+    const cfg = {
+      ativo: c.rodizio_ativo === 1, fixo: Number(c.rodizio_fixo) || 0,
+      zero: Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3,
+      esperaMs: (Number.isFinite(c.espera_poco_seco_min) ? c.espera_poco_seco_min : 30) * 60000,
+      maxTent: Number.isFinite(c.max_tentativas) ? c.max_tentativas : 3,
+    };
+    R.cfg = { ativo: cfg.ativo, fixo: cfg.fixo };
+    const agora = Date.now();
+    const nomes = {}; const lei = {};
+    for (const b of await sql`SELECT id, nome, limite_corrente_baixa, manutencao_desde FROM agua_bombas WHERE id IN (2, 3)`) {
+      const n = Number(b.id); const l = AGUA_DISJ.lidos.get(n);
+      const dps = l && l.ok && l.dps ? l.dps : null;
+      nomes[n] = b.nome;
+      lei[n] = {
+        fresca: !!dps && agora - l.em < 150000 && typeof dps['1'] === 'boolean',
+        ligado: dps && typeof dps['1'] === 'boolean' ? dps['1'] : null,
+        amp: dps && Number.isFinite(Number(dps['18'])) ? Number(dps['18']) / 100 : null,
+        manut: !!b.manutencao_desde,
+        limite: b.limite_corrente_baixa == null ? null : Number(b.limite_corrente_baixa),
+      };
+    }
+    const d = aguaRodizioDecidir(R.st, lei, cfg, agora);
+    if (d && d.alarme) {
+      await aguaAbrir('rodizio_sem_reserva', 'critico', (nomes[d.n] || 'Poço ' + d.n) + ': corrente baixa e sem poço reserva', d.motivo + ' Confira os poços no quadro.', d.n);
+    } else if (d) {
+      if (d.ligar) await aguaDisjMandar(d.ligar, true, d.motivo);
+      if (d.desligar) {
+        // nunca os dois desligados: o que fica tem que estar ligado, conferido agora
+        const dps = await aguaDisjLer(d.fica);
+        AGUA_DISJ.lidos.set(d.fica, { ok: true, dps, erro: null, em: Date.now() });
+        if (dps['1'] !== true) throw new Error('poço ' + d.fica + ' não está ligado: o poço ' + d.desligar + ' não foi desligado');
+        await aguaDisjMandar(d.desligar, false, d.motivo);
+      }
+      aguaRodizioFeito(R.st, d, cfg, Date.now());
+      if (d.seco) {
+        const s = R.st.p[d.seco]; const nm = nomes[d.seco] || 'Poço ' + d.seco;
+        if (s.trav) await aguaAbrir('rodizio_poco_travado', 'critico', nm + ': travado depois de ' + s.tent + ' tentativas', 'O poço rodou com corrente baixa (sinal de poço seco) ' + s.tent + ' vezes seguidas. O rodízio desligou o disjuntor dele e não tenta mais. Depois de conferir o poço, destrave na tela da água.', d.seco);
+        else await aguaAbrir('rodizio_poco_seco', 'aviso', nm + ': corrente baixa, poço desligado', 'O poço rodou com corrente abaixo do limite (sinal de poço seco). O rodízio desligou o disjuntor dele e tenta de novo em ' + Math.round(cfg.esperaMs / 60000) + ' minutos (tentativa ' + s.tent + ' de ' + cfg.maxTent + ').', d.seco);
+      }
+    }
+    for (const n of AGUA_ROD_POCOS) {
+      const s = R.st.p[n];
+      if (s && !s.trav) await aguaFechar('rodizio_poco_travado', n);
+      if (s && !s.tent) await aguaFechar('rodizio_poco_seco', n);
+      if (!(d && d.alarme && d.n === n)) await aguaFechar('rodizio_sem_reserva', n);
+    }
+    await aguaFechar('rodizio_comando');
+    R.erro = null;
+  } catch (e) {
+    R.erro = String((e && e.message) || e).slice(0, 200);
+    console.error('[agua] rodízio:', R.erro);
+    try { await aguaAbrir('rodizio_comando', 'aviso', 'Rodízio dos poços: comando não saiu', R.erro + ' O rodízio tenta de novo no próximo minuto.'); } catch {}
+  } finally { try { await aguaRodizioSalvar(); } catch {} }
+}
+function aguaRodizioRetrato() {
+  if (!aguaTrocaPode()) return null;
+  const R = AGUA_ROD; const st = R.st;
+  return {
+    ativo: !!R.cfg.ativo, fixo: R.cfg.fixo || 0, vez: st ? st.vez || 0 : 0, erro: R.erro || null,
+    ultimo: st && st.ult ? { em: new Date(st.ult.em).toISOString(), texto: st.ult.texto } : null,
+    pocos: AGUA_ROD_POCOS.map((n) => {
+      const s = (st && st.p[n]) || {};
+      return { bomba: n, minutos: Math.round(s.min || 0), desligado_por: s.off || null, tentativas: s.tent || 0, travado: !!s.trav,
+        seco_ate: s.off === 'seco' && s.secoAte ? new Date(s.secoAte).toISOString() : null };
+    }),
+  };
+}
+// liga/desliga o rodízio, fixa um poço ou destrava — só gerente, pela tela da loja. Não manda comando
+// na hora: o passo de um minuto é que age, com as mesmas regras.
+async function apiAguaRodizio(b, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
+  const tem = (k) => Object.prototype.hasOwnProperty.call(b || {}, k);
+  const por = String(quem || '').slice(0, 60);
+  await aguaRodizioCarregar();
+  const feito = [];
+  if (tem('ativo')) {
+    const liga = b.ativo === true || b.ativo === 1 || b.ativo === '1';
+    await sql`UPDATE agua_config SET valor=${liga ? 1 : 0} WHERE chave='rodizio_ativo'`;
+    AGUA_ROD.cfg.ativo = liga; feito.push(liga ? 'rodízio ligado' : 'rodízio desligado');
+  }
+  if (tem('fixo')) {
+    const f = Number(b.fixo);
+    if (f !== 0 && !AGUA_ROD_POCOS.includes(f)) return { ok: false, erro: 'Só dá pra fixar o poço 2 ou o 3.' };
+    await sql`UPDATE agua_config SET valor=${f} WHERE chave='rodizio_fixo'`;
+    AGUA_ROD.cfg.fixo = f; feito.push(f ? 'fixo no poço ' + f : 'revezando');
+  }
+  if (tem('destravar')) {
+    const n = Number(b.destravar);
+    if (!AGUA_ROD_POCOS.includes(n)) return { ok: false, erro: 'Poço fora do rodízio.' };
+    const s = AGUA_ROD.st.p[n];
+    if (s) { s.trav = false; s.tent = 0; s.secoAte = 0; s.baixa = 0; }
+    await aguaRodizioSalvar(); feito.push('poço ' + n + ' destravado');
+  }
+  if (!feito.length) return { ok: false, erro: 'Nada pra mudar.' };
+  await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+    VALUES ('rodizio', ${por}, now(), ${feito.join('; ')}, true)`;
+  return { ok: true, rodizio: aguaRodizioRetrato() };
 }
 function aguaDisjRetrato() {
   if (!AGUA_DISJ.ap) return undefined;
@@ -36180,6 +36433,10 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else{if(!confirm('Tirar a marca de caixa vazia da '+vn+'? Ela volta a usar o volume morto geral.'))return;vo['zero_'+vc]='0'}
    mandar('/api/agua/config',vo,'Nível de caixa vazia da '+vn+' salvo.');return}
   if(a==='salvar-giro'){var gi=document.getElementById('valvula_giro_seg');mandar('/api/agua/config',{valvula_giro_seg:gi?gi.value:''},'Tempo de giro salvo.');return}
+  if(a==='rod-on'){if(!confirm('LIGAR o rodízio dos poços 2 e 3? A partir de agora o sistema liga e desliga os disjuntores desses dois poços sozinho: deixa um ligado por vez e troca quando a bomba para. O poço 1 fica como está.'))return;mandar('/api/agua/rodizio',{ativo:true},'Rodízio ligado.');return}
+  if(a==='rod-off'){if(!confirm('Desligar o rodízio? O sistema religa o disjuntor que ele tinha desligado pela vez e para de comandar.'))return;mandar('/api/agua/rodizio',{ativo:false},'Rodízio desligado.');return}
+  if(a==='rod-fixo'){var rf=Number(b.getAttribute('data-poco'));if(!confirm(rf?'Fixar o poço '+rf+'? O outro fica desligado até você voltar a revezar.':'Voltar a revezar os poços 2 e 3?'))return;mandar('/api/agua/rodizio',{fixo:rf},rf?'Poço '+rf+' fixado.':'Revezando.');return}
+  if(a==='rod-destravar'){var rd=Number(b.getAttribute('data-poco'));if(!confirm('Destravar o poço '+rd+'? O rodízio volta a tentar ligar esse poço. Só destrave depois de conferir o poço.'))return;mandar('/api/agua/rodizio',{destravar:rd},'Poço '+rd+' destravado.');return}
   if(a==='manut-on'){var mb=Number(b.getAttribute('data-bomba')),mn=b.getAttribute('data-nome')||'a bomba';
    var mm=prompt('Desativar '+mn+' (em manutenção)?  O sistema passa a tratar como parada de propósito: o alarme do disjuntor dela fica calado até você tirar a marca.  ATENÇÃO: o sistema não desliga a bomba nem tira do rodízio. No quadro, ponha a chave dela em 0 e desligue o disjuntor.  Motivo (pode deixar em branco):','');
    if(mm===null)return;mandar('/api/agua/manutencao',{bomba:mb,ligar:true,motivo:mm},mn+' marcada em manutenção.');return}
@@ -36295,7 +36552,18 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
    h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
-  h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div></div></div>';
+  h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div>';
+  // rodízio dos poços 2 e 3 pelos disjuntores (dono, 05/12/2026) — nasce desligado
+  if(d.rodizio){var ro=d.rodizio,dz=OCUPADO?' disabled':'';
+   h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Rodízio dos poços 2 e 3</b><span class="tag '+(ro.ativo?'ok':'fraco')+'">'+(ro.ativo?'Ligado':'Desligado')+'</span></div>';
+   h+='<div class="peq">'+(ro.ativo?(ro.fixo?'Fixo no poço '+ro.fixo+'.':'Revezando: fica ligado um poço por vez, e a vez passa pro que trabalhou menos quando a bomba para.')+(ro.vez?' Vez agora: <b>poço '+ro.vez+'</b>.':''):'O sistema não está comandando os disjuntores. Ligado, ele deixa um poço por vez (2 ou 3) e troca sozinho; o poço 1 fica como está.')+'</div>';
+   (ro.pocos||[]).forEach(function(q){h+='<div class="peq">Poço '+q.bomba+': '+Math.floor(q.minutos/60)+' h '+(q.minutos%60)+' min rodados'+(q.travado?' · <b class="critico">travado (corrente baixa '+q.tentativas+' vezes)</b> <button type="button" class="btn2 sec" data-acao="rod-destravar" data-poco="'+q.bomba+'"'+dz+'>Destravar</button>':(q.desligado_por==='seco'?' · desligado por corrente baixa'+(q.seco_ate?', tenta de novo às '+hora(q.seco_ate):''):(q.desligado_por==='vez'?' · desligado pelo rodízio (vez do outro)':'')))+'</div>'});
+   if(ro.ultimo)h+='<div class="peq">Último movimento: '+esc(ro.ultimo.texto)+' ('+hora(ro.ultimo.em)+')</div>';
+   if(ro.erro)h+='<div class="peq"><b class="critico">'+esc(ro.erro)+'</b></div>';
+   h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">'+(ro.ativo?'<button type="button" class="btn2 sec" data-acao="rod-off"'+dz+'>Desligar rodízio</button>':'<button type="button" class="btn2" data-acao="rod-on"'+dz+'>Ligar rodízio</button>');
+   if(ro.ativo)h+=(ro.fixo?'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="0"'+dz+'>Voltar a revezar</button>':'')+(ro.fixo===2?'':'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="2"'+dz+'>Fixar poço 2</button>')+(ro.fixo===3?'':'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="3"'+dz+'>Fixar poço 3</button>');
+   h+='</div><div class="peq" style="margin-top:6px">Poço seco: cadastrando a corrente mínima do poço, o rodízio desliga o que rodar abaixo dela, espera e tenta de novo; na terceira vez, trava e avisa. Sem a corrente mínima cadastrada, essa proteção não age.</div></div>'}
+  h+='</div></div>';
   if(pl.url)h+=cartaoFiltros(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
@@ -37269,6 +37537,14 @@ const server = http.createServer(async (req, res) => {
       const b = (await readBody(req)) || {};
       if (p === '/api/agua/config') return res.end(JSON.stringify(await apiAguaConfig(b, g.nome || g.login)));
       return res.end(JSON.stringify(await aguaPlacaComando(String(b.acao || ''), g.nome || g.login, 'loja')));
+    }
+    // rodízio dos poços pelos disjuntores — só gerente, só POST
+    if (p === '/api/agua/rodizio') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      return res.end(JSON.stringify(await apiAguaRodizio((await readBody(req)) || {}, g.nome || g.login)));
     }
     if (p === '/api/agua/valvula') {
       res.writeHead(200, { 'content-type': 'application/json' });
