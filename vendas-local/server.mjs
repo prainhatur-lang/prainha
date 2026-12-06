@@ -34514,6 +34514,9 @@ async function initAgua() {
     ('rodizio_ativo', 0, 'Rodízio dos poços 2 e 3 pelos disjuntores (1 liga)'),
     ('rodizio_fixo', 0, 'Poço fixo no rodízio (0 reveza; 2 ou 3 fixa o poço)')
     ON CONFLICT (chave) DO NOTHING`;
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('filtro1_lavagem_seg', 180, 'Tempo de lavagem do filtro 1, em segundos')
+    ON CONFLICT (chave) DO NOTHING`;
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
@@ -34727,7 +34730,8 @@ async function aguaPlacaAvaliar() {
   } else await aguaFechar('placa_chip');
   const posicao = aguaPosicaoFiltrar(e);
   const normal = e.reles.every((v, i) => v === posicao[i]);
-  if (e.ciclo.ativo || normal) { aguaPlaca.foraDesde = 0; await aguaFechar('filtros_fora_posicao'); }
+  if (!AGUA_F1.ativo && Date.now() > AGUA_F1.avisoAte) await aguaFechar('filtro1_poco_parou');
+  if (e.ciclo.ativo || normal || AGUA_F1.ativo) { aguaPlaca.foraDesde = 0; await aguaFechar('filtros_fora_posicao'); }
   else {
     if (!aguaPlaca.foraDesde) aguaPlaca.foraDesde = Date.now();
     if (Date.now() - aguaPlaca.foraDesde > 120000) {
@@ -34743,6 +34747,7 @@ async function loopAguaPlaca() {
   try {
     if (aguaPronta) {
       aguaPlaca.url = await aguaPlacaUrl();
+      if (!AGUA_F1.retomado) await aguaF1Retomar().catch((e) => console.error('[agua] filtro 1 não retomou:', e && e.message));
       if (aguaPlaca.url) {
         try { await aguaPlacaLer('/api/estado'); } catch { /* fica registrado em aguaPlaca.erro */ }
         await aguaPlacaAvaliar();
@@ -34751,6 +34756,233 @@ async function loopAguaPlaca() {
     }
   } catch (e) { console.error('[agua] placa:', e && e.message); }
   setTimeout(loopAguaPlaca, prox);
+}
+// ---- FILTRO 1: CONTROLE PROVISÓRIO DAS VÁLVULAS (dono, 06/12/2026) ----
+// As 4 válvulas do filtro 1 (ferro e manganês, entre a V1 e a caixa térrea) estão ligadas direto
+// nos relés da placa até o filtro de carvão ser montado: relé 5 = A1 (entrada normal), relé 6 = B1
+// (saída pra térrea), relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula
+// aberta; o giro leva 15 s. FILTRAR = 5 e 6 ligados, 1 desligado. LAVAR = 1 ligado, 5 e 6 desligados.
+// O relé 4 é a bomba 4 e NUNCA é usado aqui (nem o 2 e o 3). A sequência é desta loja, relé a relé
+// (/api/rele da placa), sempre abrindo o caminho novo antes de fechar o antigo:
+//   1) liga o 1 e espera 20 s  2) desliga 5 e 6  3) conta o tempo de lavagem
+//   4) liga 5 e 6 e espera 20 s  5) desliga o 1.  "Parar" pula direto pros passos 4 e 5.
+// Só começa com poço trabalhando (a água da lavagem vem do poço); poço parou no meio = volta a
+// filtrar e avisa; placa sem resposta no meio = aviso em tela cheia e segue tentando voltar.
+// Servidor reiniciou no meio (atualização, queda de luz) = ao subir, volta a filtrar.
+const AGUA_F1 = { ativo: false, fase: '', faseEm: 0, confEm: 0, lavaSeg: 180, id: null, quem: '', motivo: '', parar: false,
+  semPlacaDesde: 0, pocoEm: 0, pocoOkEm: 0, pocoRuim: 0, poco: null, rodando: false, retomado: false, avisoAte: 0,
+  ultimo: null, iniciadoEm: 0, relogio: null };
+const AGUA_F1_ESPERA_MS = 20000;
+function aguaF1Pode() { return FILIAL_ID === AGUA_FILIAL_BAR; }
+// poço trabalhando = disjuntor ligado e corrente acima do "parado", numa leitura de até idadeMax ms
+function aguaF1PocoTrabalhando(zero, idadeMax) {
+  for (const n of [1, 2, 3]) {
+    const l = AGUA_DISJ.lidos.get(n);
+    if (!l || !l.ok || !l.dps || Date.now() - l.em > idadeMax) continue;
+    const amp = Number.isFinite(Number(l.dps['18'])) ? Number(l.dps['18']) / 100 : null;
+    if (l.dps['1'] === true && amp !== null && amp > zero) return { bomba: n, amp };
+  }
+  return null;
+}
+// lê agora os disjuntores dos poços 2 e 3 pela rede da loja (só leitura). true = leu algum.
+async function aguaF1LerPocos() {
+  if (AGUA_DISJ.rodando || !AGUA_DISJ.ap) return false;
+  let leu = false;
+  for (const n of [2, 3]) {
+    const a = AGUA_DISJ.ap.get(n);
+    if (!a || !a.ip || !a.chave) continue;
+    try { const dps = await aguaDisjLer(n); AGUA_DISJ.lidos.set(n, { ok: true, dps, erro: null, em: Date.now() }); leu = true; }
+    catch { /* a rodada de um minuto registra o erro */ }
+  }
+  return leu;
+}
+// põe UM relé do filtro 1 no estado pedido e confere pela resposta da placa. Só 1, 5 e 6.
+async function aguaF1Rele(n, v) {
+  if (n !== 1 && n !== 5 && n !== 6) throw new Error('relé fora do filtro 1');
+  const e = aguaPlaca.estado;
+  if (e && e.reles[n - 1] === v) return true;
+  const r = await aguaPlacaLer('/api/rele?n=' + n + '&v=' + v);
+  return r.reles[n - 1] === v;
+}
+function aguaF1Voltar(motivo) {
+  const F = AGUA_F1;
+  if (motivo && !F.motivo) F.motivo = motivo;
+  if (F.fase !== 'voltando' && F.fase !== 'fim') { F.fase = 'voltando'; F.faseEm = Date.now(); F.confEm = 0; }
+}
+async function aguaF1Terminar() {
+  const F = AGUA_F1;
+  const res = ('filtro 1: ' + (F.motivo ? 'interrompida — ' + F.motivo : 'lavagem concluída (' + F.lavaSeg + ' s)')).slice(0, 200);
+  F.ativo = false; F.fase = ''; F.parar = false; F.semPlacaDesde = 0;
+  F.ultimo = { em: new Date().toISOString(), resultado: res, por: F.quem || null };
+  if (F.relogio) { clearInterval(F.relogio); F.relogio = null; }
+  await cfgSet('agua_f1_lavando', '').catch(() => {});
+  if (F.id) await sql`UPDATE agua_retrolavagens SET terminado_em=now(), resultado=${res} WHERE id=${F.id}`;
+  await aguaFechar('filtro1_sem_placa');
+  aguaPlaca.avaliadoEm = 0;
+}
+function aguaF1Ligar() {
+  const F = AGUA_F1;
+  if (!F.relogio) F.relogio = setInterval(() => { aguaF1Passo().catch((e) => console.error('[agua] filtro 1:', e && e.message)); }, 2000);
+}
+async function aguaF1Passo() {
+  const F = AGUA_F1;
+  if (!F.ativo || F.rodando) return;
+  F.rodando = true;
+  try {
+    let e = null;
+    try { e = await aguaPlacaLer('/api/estado'); } catch { e = null; }
+    let limpo = !!e;
+    if (e) {
+      if (F.parar) aguaF1Voltar('');
+      // o poço: confere de 10 em 10 s enquanto a água da lavagem depende dele
+      if ((F.fase === 'abrindo' || F.fase === 'fechando' || F.fase === 'lavando') && Date.now() - F.pocoEm > 10000) {
+        F.pocoEm = Date.now();
+        const leu = await aguaF1LerPocos();
+        const c = await aguaCfg();
+        const p = aguaF1PocoTrabalhando(Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3, 15000);
+        if (p) { F.pocoOkEm = Date.now(); F.pocoRuim = 0; F.poco = p; }
+        else if (leu) F.pocoRuim++;
+        if (F.pocoRuim >= 2 || Date.now() - F.pocoOkEm > 90000) {
+          const m = F.pocoRuim >= 2 ? 'o poço parou no meio da lavagem' : 'não deu pra ler o disjuntor do poço';
+          F.avisoAte = Date.now() + 30 * 60000;
+          await aguaAbrir('filtro1_poco_parou', 'aviso', 'Lavagem do filtro 1 interrompida: ' + m,
+            'A água da lavagem vem do poço. O sistema voltou o filtro 1 pra posição de filtrar. Lave de novo quando um poço estiver trabalhando.');
+          aguaF1Voltar(m);
+        }
+      }
+      try {
+        const r = () => aguaPlaca.estado.reles;
+        if (F.fase === 'abrindo') {
+          if (await aguaF1Rele(1, 1)) {
+            if (!F.confEm) F.confEm = Date.now();
+            if (Date.now() - F.confEm >= AGUA_F1_ESPERA_MS) { F.fase = 'fechando'; F.faseEm = Date.now(); }
+          } else {
+            F.confEm = 0;
+            if (Date.now() - F.faseEm > 60000) aguaF1Voltar('a placa não ligou o relé 1');
+          }
+        } else if (F.fase === 'fechando') {
+          // só fecha o caminho normal com a lavagem confirmada aberta
+          if (r()[0] !== 1) { F.fase = 'abrindo'; F.faseEm = Date.now(); F.confEm = 0; }
+          else {
+            const a = await aguaF1Rele(5, 0); const b = await aguaF1Rele(6, 0);
+            if (a && b) { F.fase = 'lavando'; F.faseEm = Date.now(); }
+          }
+        } else if (F.fase === 'lavando') {
+          if (Date.now() - F.faseEm >= F.lavaSeg * 1000) aguaF1Voltar('');
+        } else if (F.fase === 'voltando') {
+          const a = await aguaF1Rele(5, 1); const b = await aguaF1Rele(6, 1);
+          if (a && b) {
+            if (!F.confEm) F.confEm = Date.now();
+            if (Date.now() - F.confEm >= AGUA_F1_ESPERA_MS) { F.fase = 'fim'; F.faseEm = Date.now(); }
+          } else F.confEm = 0;
+        } else if (F.fase === 'fim') {
+          // só fecha a lavagem com o caminho normal confirmado aberto
+          if (r()[4] !== 1 || r()[5] !== 1) { F.fase = 'voltando'; F.faseEm = Date.now(); F.confEm = 0; }
+          else if (await aguaF1Rele(1, 0)) await aguaF1Terminar();
+        }
+      } catch { limpo = false; }
+    }
+    if (!F.ativo) return;
+    if (limpo) {
+      if (F.semPlacaDesde) { F.semPlacaDesde = 0; await aguaFechar('filtro1_sem_placa'); }
+    } else {
+      if (!F.semPlacaDesde) F.semPlacaDesde = Date.now();
+      if (Date.now() - F.semPlacaDesde > 20000) {
+        await aguaAbrir('filtro1_sem_placa', 'critico', 'Filtro 1 em lavagem e a placa não responde',
+          'A placa dos filtros parou de responder no meio da lavagem do filtro 1. As válvulas ficaram onde estavam: a água do poço pode estar indo pro descarte. O sistema segue tentando voltar a filtrar. Vá ao quadro das bombas: confira a alimentação de 24 V e o Wi-Fi da placa; se precisar, desligue o poço.');
+        aguaF1Voltar('a placa parou de responder');
+      }
+    }
+  } finally { F.rodando = false; }
+}
+// servidor subiu com lavagem marcada em andamento: volta a filtrar (passos 4 e 5)
+async function aguaF1Retomar() {
+  const F = AGUA_F1;
+  F.retomado = true;
+  if (!aguaF1Pode()) return;
+  const t = await cfgGet('agua_f1_lavando', '');
+  if (!t) return;
+  let j = {};
+  try { j = JSON.parse(t) || {}; } catch { j = {}; }
+  F.id = Number(j.id) || null; F.quem = String(j.quem || '').slice(0, 60); F.lavaSeg = Number(j.seg) || 180;
+  F.iniciadoEm = Number(j.em) || Date.now(); F.motivo = 'o servidor da loja reiniciou no meio';
+  F.parar = false; F.semPlacaDesde = 0; F.confEm = 0; F.fase = 'voltando'; F.faseEm = Date.now(); F.ativo = true;
+  aguaF1Ligar();
+}
+function aguaF1Retrato(c) {
+  if (!aguaF1Pode()) return null;
+  const F = AGUA_F1;
+  const e = aguaPlaca.estado && Date.now() - aguaPlaca.lidoEm < 90000 ? aguaPlaca.estado : null;
+  let posicao = null;
+  if (e) {
+    const r = e.reles;
+    posicao = r[0] === 0 && r[4] === 1 && r[5] === 1 ? 'filtrar'
+      : r[0] === 1 && r[4] === 0 && r[5] === 0 ? 'lavar'
+        : r[0] === 0 && r[4] === 0 && r[5] === 0 ? 'fechado' : 'transicao';
+  }
+  const p = aguaF1PocoTrabalhando(Number.isFinite(c && c.corrente_zero) ? c.corrente_zero : 0.3, 150000);
+  const seg = Math.min(900, Math.max(30, Math.round(Number(c && c.filtro1_lavagem_seg) || 180)));
+  let resta = null;
+  if (F.ativo && F.fase === 'lavando') resta = Math.max(0, Math.round(F.lavaSeg - (Date.now() - F.faseEm) / 1000));
+  else if (F.ativo && (F.fase === 'abrindo' || F.fase === 'voltando') && F.confEm) resta = Math.max(0, Math.round((AGUA_F1_ESPERA_MS - (Date.now() - F.confEm)) / 1000));
+  return {
+    posicao, ativo: F.ativo, fase: F.ativo ? F.fase : null, resta, lavaSeg: F.ativo ? F.lavaSeg : seg, tempoCadastrado: seg,
+    poco: p ? p.bomba : null, pocoAmp: p ? p.amp : null, motivo: F.ativo ? F.motivo || null : null,
+    por: F.ativo ? F.quem || null : null, iniciadoEm: F.ativo && F.iniciadoEm ? new Date(F.iniciadoEm).toISOString() : null,
+    semPlaca: F.ativo && !!F.semPlacaDesde, ultimo: F.ultimo,
+  };
+}
+// POST /api/agua/filtro1 {acao:'lavar'|'parar'} — só gerente, só na tela da loja
+async function apiAguaFiltro1(b, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  if (!aguaF1Pode()) return { ok: false, erro: 'Esta loja não tem o filtro 1.' };
+  const F = AGUA_F1;
+  const acao = String((b && b.acao) || '');
+  const por = String(quem || '').slice(0, 60);
+  if (acao !== 'lavar' && acao !== 'parar') return { ok: false, erro: 'ação desconhecida' };
+  let erro = '';
+  let c = null;
+  if (acao === 'parar') {
+    if (!F.ativo) erro = 'Não há lavagem do filtro 1 em andamento. Pra pôr os relés na posição de filtrar, use "Voltar a filtrar".';
+    else { if (!F.motivo) F.motivo = 'parada por ' + (por || 'gerente'); F.parar = true; }
+  } else {
+    aguaPlaca.url = await aguaPlacaUrl();
+    let e = null;
+    if (F.ativo) erro = 'A lavagem do filtro 1 já está em andamento.';
+    else if (!aguaPlaca.url) erro = 'Esta loja não tem placa dos filtros configurada.';
+    else if (typeof aguaTroca !== 'undefined' && aguaTroca) erro = 'Há uma troca das válvulas V1 e V2 em andamento. Espere terminar.';
+    else {
+      try { e = await aguaPlacaLer('/api/estado'); } catch { erro = 'A placa dos filtros não respondeu agora. Nada foi enviado.'; }
+    }
+    if (!erro) {
+      c = await aguaCfg();
+      const r = e.reles;
+      if (e.chip === false) erro = 'A placa acusa falha no acionamento dos relés. Lavagem não iniciada.';
+      else if (e.ciclo.ativo) erro = 'A placa está rodando um ciclo próprio. Pare esse ciclo antes.';
+      else if (!AGUA_FILTRAR.every((v, i) => r[i] === v)) erro = 'Os relés não estão na posição de filtrar (só 5 e 6 ligados). Use "Voltar a filtrar" e tente de novo.';
+      else {
+        await aguaF1LerPocos();
+        const p = aguaF1PocoTrabalhando(Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3, 150000);
+        if (!p) erro = 'Nenhum poço está trabalhando agora, e a água da lavagem vem do poço. Espere um poço ligar e tente de novo.';
+        else F.poco = p;
+      }
+    }
+    if (!erro) {
+      F.lavaSeg = Math.min(900, Math.max(30, Math.round(Number(c.filtro1_lavagem_seg) || 180)));
+      F.id = Number((await sql`INSERT INTO agua_retrolavagens (teste, origem, solicitado_por) VALUES (false, 'loja', ${por}) RETURNING id`)[0].id);
+      F.quem = por; F.motivo = ''; F.parar = false; F.semPlacaDesde = 0; F.confEm = 0;
+      F.pocoEm = Date.now(); F.pocoOkEm = Date.now(); F.pocoRuim = 0; F.iniciadoEm = Date.now();
+      F.fase = 'abrindo'; F.faseEm = Date.now(); F.ativo = true;
+      aguaPlaca.orfasFechadas = true;
+      await cfgSet('agua_f1_lavando', JSON.stringify({ id: F.id, quem: por, seg: F.lavaSeg, em: F.iniciadoEm })).catch(() => {});
+      await aguaFechar('filtro1_poco_parou');
+      aguaF1Ligar();
+      aguaF1Passo().catch(() => {});
+    }
+  }
+  await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+    VALUES (${acao === 'lavar' ? 'f1_lavar' : 'f1_parar'}, ${por}, 'loja', now(), ${erro ? erro.slice(0, 200) : (acao === 'lavar' ? 'lavagem do filtro 1 iniciada (' + F.lavaSeg + ' s)' : 'voltando a filtrar')}, ${!erro})`;
+  return erro ? { ok: false, erro } : { ok: true, filtro1: aguaF1Retrato(c || (await aguaCfg())) };
 }
 // Manda uma ação pra placa e registra em agua_comandos. origem: 'loja' (tela
 // /agua, gerente) ou 'nuvem' (pedido no Concilia online, buscado pelo
@@ -34768,6 +35000,7 @@ async function aguaPlacaComando(acao, quem, origem, idNuvem = null) {
   let estado = null;
   if (!aguaPlaca.url) erro = 'Esta loja não tem placa dos filtros configurada.';
   else if (AGUA_RETRO_ANTIGA_BLOQUEADA && (acao === 'retrolavar' || acao === 'retro_teste')) erro = 'A retrolavagem antiga (filtros em série) está bloqueada: o projeto mudou em 06/12/2026 e essa sequência não serve pra instalação real. Parar e voltar a filtrar continuam valendo.';
+  else if (AGUA_F1.ativo && acao === 'filtrar') erro = 'A lavagem do filtro 1 está em andamento. Use "Parar / voltar a filtrar" no cartão do Filtro 1, na tela da loja: ele abre o caminho normal antes de fechar a lavagem.';
   else if (acao === 'retro_teste' && origem !== 'loja') erro = 'O teste rápido só pode ser pedido na tela da loja.';
   else if (acao === 'retrolavar' || acao === 'retro_teste') {
     // iniciar exige a placa respondendo AGORA e em condição de rodar
@@ -34815,6 +35048,14 @@ async function apiAguaConfig(b, quem) {
     await sql`UPDATE agua_config SET valor=${v} WHERE chave='filtros_instalados'`;
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
       VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'válvulas dos filtros instaladas: ' + (v ? 'sim' : 'não')}, true)`;
+  }
+  if (tem('filtro1_lavagem_seg')) {
+    const v = aguaNum(b.filtro1_lavagem_seg, 30, 900);
+    if (v === null) return { ok: false, erro: 'Tempo de lavagem do filtro 1: informe em segundos, de 30 a 900.' };
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('filtro1_lavagem_seg', ${Math.round(v)}, 'Tempo de lavagem do filtro 1, em segundos')
+      ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+      VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'tempo de lavagem do filtro 1: ' + Math.round(v) + ' s'}, true)`;
   }
   // altura de água de cada caixa cheia (m) — é dela que sai o percentual
   for (const [k, nome] of [['altura_terrea', 'térrea'], ['altura_intermediaria', 'intermediária'], ['altura_superior', 'superior']]) {
@@ -35177,6 +35418,7 @@ async function apiAguaEstado() {
       estado: aguaPlaca.estado && Date.now() - aguaPlaca.lidoEm < 90000 ? aguaPlaca.estado : null,
     },
     filtros: { instalados: config.filtros_instalados === 1 },
+    filtro1: aguaF1Retrato(config),
     retrolavagens: retro.map((r) => ({ id: Number(r.id), iniciadoEm: new Date(r.iniciado_em).toISOString(),
       terminadoEm: r.terminado_em ? new Date(r.terminado_em).toISOString() : null, resultado: r.resultado,
       teste: !!r.teste, origem: r.origem, por: r.solicitado_por })),
@@ -36382,9 +36624,29 @@ h1{color:#0b4f63;letter-spacing:.2px}
  var RELES=['Lavar filtro 1 (válvulas C1 e D1)','Lavar filtro 2 (válvulas C2 e D2)','Descarte do enxágue (válvula E)','Bomba 4 em modo retrolavagem','Entrada do filtro 1 (válvula A)','Saída pra caixa superior (válvula B)'];
  function posFiltrar(pe){var n=pe.nomes||[],r=[],i;if(n.length<6)return '000011';for(i=0;i<6;i++)r.push(String(n[i]).toUpperCase().indexOf('NORMAL: LIGADO')>=0?'1':'0');return r.join('')}
  function nomeRele(pe,i){var n=(pe.nomes||[])[i];if(!n)return RELES[i];n=String(n);var k=n.indexOf(' - ');return k>=0&&k<4?n.substring(k+3):n}
- var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',config:'Configuração',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1'};
+ var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',f1_lavar:'Lavar filtro 1',f1_parar:'Filtro 1: parar e voltar a filtrar',config:'Configuração',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1'};
  var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
+ function cartaoFiltro1(d){
+  var f=d.filtro1;if(!f)return '';
+  var POS={filtrar:['FILTRAR (normal)','ok'],lavar:['LAVAR','aviso'],transicao:['Em transição (válvulas girando)','aviso'],fechado:['Fora de posição: as quatro válvulas fechadas','critico']};
+  var FASE={abrindo:'Abrindo a lavagem (C1 e D1)',fechando:'Fechando a entrada e a saída normais (A1 e B1)',lavando:'Lavando',voltando:'Voltando a filtrar: abrindo A1 e B1',fim:'Fechando a lavagem (C1 e D1)'};
+  var po=f.posicao?POS[f.posicao]:null,h='<div class="card"><h2>Filtro 1 (ferro e manganês) · controle provisório</h2>';
+  h+='<div class="geral '+(po?po[1]:'fraco')+'">Posição: '+(po?po[0]:'sem leitura da placa')+'</div>';
+  if(f.ativo){
+   h+='<div style="font-size:14px;margin-top:6px"><b>Lavagem em andamento</b> · '+esc(FASE[f.fase]||f.fase||'')+(f.resta!=null?' · faltam '+tempo(f.resta):'')+(f.por?' <span class="fraco">· pedida por '+esc(f.por)+'</span>':'')+'</div>';
+   if(f.fase==='lavando'&&f.lavaSeg){h+='<div class="barra"><i style="width:'+Math.round(100*Math.max(0,f.lavaSeg-(f.resta||0))/f.lavaSeg)+'%"></i></div>'}
+   if(f.motivo)h+='<div style="font-size:14px;margin-top:4px"><b class="aviso">Voltando a filtrar: '+esc(f.motivo)+'.</b></div>';
+   if(f.semPlaca)h+='<div style="font-size:14px;margin-top:4px"><b class="critico">A placa não está respondendo. O sistema segue tentando.</b></div>';
+  }
+  h+='<div style="font-size:14px;margin-top:6px">'+(f.poco?'Poço '+f.poco+' trabalhando'+(f.pocoAmp!=null?' ('+String(f.pocoAmp.toFixed(2)).replace('.',',')+' A)':'')+'.':'<b class="fraco">Nenhum poço trabalhando agora.</b> A lavagem só começa com um poço ligado: a água da lavagem vem do poço.')+'</div>';
+  h+='<div class="acoes"><button type="button" data-acao="f1-lavar"'+(f.ativo||!f.poco||f.posicao!=='filtrar'?' disabled':'')+'>Lavar filtro 1 ('+tempo(f.tempoCadastrado)+')</button>';
+  h+='<button type="button" data-acao="f1-parar"'+(f.ativo?'':' disabled')+'>Parar / voltar a filtrar</button>';
+  h+='<button type="button" class="sec" data-acao="f1-seg" data-seg="'+f.tempoCadastrado+'"'+(f.ativo?' disabled':'')+'>Mudar o tempo de lavagem</button></div>';
+  if(f.ultimo)h+='<div class="peq" style="margin-top:8px">Última: '+hora(f.ultimo.em)+' · '+esc(f.ultimo.resultado)+(f.ultimo.por?' · '+esc(f.ultimo.por):'')+'</div>';
+  h+='<div class="peq" style="margin-top:8px">Relé 5 = válvula A1 (entrada normal) · relé 6 = B1 (saída pra térrea) · relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula aberta. A lavagem abre o caminho novo, espera 20 s e só então fecha o antigo. O relé 4 (bomba 4) não é usado aqui.</div>';
+  return h+'</div>';
+ }
  function cartaoFiltros(d){
   var pl=d.placa||{},pe=pl.estado,fi=d.filtros||{},h='<div class="card"><h2>Filtros e retrolavagem</h2>';
   var roda=!!(pe&&pe.ciclo&&pe.ciclo.ativo);
@@ -36449,6 +36711,9 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(a==='manut-off'){var ob=Number(b.getAttribute('data-bomba')),on=b.getAttribute('data-nome')||'a bomba';
    if(!confirm('Tirar '+on+' da manutenção? O alarme do disjuntor dela volta a valer.'))return;
    mandar('/api/agua/manutencao',{bomba:ob,ligar:false},on+' fora da manutenção.');return}
+  if(a==='f1-lavar'){if(!confirm('Lavar o filtro 1 agora? O sistema abre a lavagem (C1 e D1), espera 20 segundos, fecha a entrada e a saída normais (A1 e B1), lava pelo tempo cadastrado e volta a filtrar sozinho. A água da lavagem vai pro descarte.'))return;mandar('/api/agua/filtro1',{acao:'lavar'},'Lavagem do filtro 1 iniciada.');return}
+  if(a==='f1-parar'){if(!confirm('Parar a lavagem e voltar a filtrar? O sistema abre A1 e B1, espera 20 segundos e fecha C1 e D1.'))return;mandar('/api/agua/filtro1',{acao:'parar'},'Voltando a filtrar.');return}
+  if(a==='f1-seg'){var fs=prompt('Tempo de lavagem do filtro 1, em segundos (de 30 a 900):',b.getAttribute('data-seg')||'180');if(fs===null)return;mandar('/api/agua/config',{filtro1_lavagem_seg:fs},'Tempo de lavagem salvo.');return}
   if(a==='retrolavar'&&!confirm('Iniciar a retrolavagem dos filtros agora? Dura 9 minutos; a bomba 4 roda 8 min 20 s sem as boias da caixa superior e a dosadora fica cortada.'))return;
   if(a==='retro_teste'&&!confirm('Rodar o teste rápido (43 segundos)? Os relés vão estalar na sequência da retrolavagem, inclusive o da bomba 4 em modo retrolavagem.'))return;
   if(a==='retro_parar'&&!confirm('Parar a retrolavagem e voltar a filtrar?'))return;
@@ -36570,7 +36835,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(ro.ativo)h+=(ro.fixo?'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="0"'+dz+'>Voltar a revezar</button>':'')+(ro.fixo===2?'':'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="2"'+dz+'>Fixar poço 2</button>')+(ro.fixo===3?'':'<button type="button" class="btn2 sec" data-acao="rod-fixo" data-poco="3"'+dz+'>Fixar poço 3</button>');
    h+='</div><div class="peq" style="margin-top:6px">Poço seco: cadastrando a corrente mínima do poço, o rodízio desliga o que rodar abaixo dela, espera e tenta de novo; na terceira vez, trava e avisa. Sem a corrente mínima cadastrada, essa proteção não age.</div></div>'}
   h+='</div></div>';
-  if(pl.url)h+=cartaoFiltros(d);
+  if(pl.url)h+=cartaoFiltro1(d)+cartaoFiltros(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
    ['Válvulas V1 e V2 (pelo menos uma aberta)',vE(1)==null&&vE(2)==null?null:!!(vE(1)||vE(2))],
@@ -36594,7 +36859,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(af){ALTS.forEach(function(k,n){var i=document.getElementById(k);if(i&&av[n]!=null)i.value=av[n]});var fi=document.getElementById(af);if(fi)fi.focus()}
   // durante a retrolavagem acompanha passo a passo
   if(RAPIDO){clearTimeout(RAPIDO);RAPIDO=null}
-  if((pe&&pe.ciclo&&pe.ciclo.ativo)||(d.troca&&d.troca.ativa))RAPIDO=setTimeout(carregar,3000);
+  if((pe&&pe.ciclo&&pe.ciclo.ativo)||(d.troca&&d.troca.ativa)||(d.filtro1&&d.filtro1.ativo))RAPIDO=setTimeout(carregar,3000);
   var av=d.alarmes.filter(function(a){return a.avisar});
   document.getElementById('reaviso').textContent=c.reaviso_min==null?30:c.reaviso_min;
   if(av.length){document.getElementById('alerta-itens').innerHTML=av.map(function(a){return '<div class="it"><b>'+esc(a.titulo)+'</b>'+esc(a.detalhe)+'<div class="peq">Desde '+hora(a.abertoEm)+'</div></div>'}).join('');AL.style.display='flex';AL.setAttribute('data-ids',av.map(function(a){return a.id}).join(','))}
@@ -37551,6 +37816,14 @@ const server = http.createServer(async (req, res) => {
       if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
       if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
       return res.end(JSON.stringify(await apiAguaRodizio((await readBody(req)) || {}, g.nome || g.login)));
+    }
+    // filtro 1 (controle provisório): lavar e parar — só gerente, só POST
+    if (p === '/api/agua/filtro1') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      return res.end(JSON.stringify(await apiAguaFiltro1((await readBody(req)) || {}, g.nome || g.login)));
     }
     if (p === '/api/agua/valvula') {
       res.writeHead(200, { 'content-type': 'application/json' });
