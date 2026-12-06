@@ -742,11 +742,11 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
         </div>
         {/* dono, 06/12/2026: o filtro de ferro e manganês fica antes da térrea e o de carvão depois dela */}
         <div className="mt-2 text-[13px] text-[#5b6f75]">
-          Caminho da água: poço 1, 2 ou 3 → barrilete (saída 5) → filtro de ferro e manganês → caixa térrea (cloro e decantação) → filtro de carvão ativado (tira o cloro) → dosador de cloro → caixa superior.
+          Caminho da água: poço 1, 2 ou 3 → barrilete (saída 5) → filtro 1 (ferro e manganês) → caixa térrea (cloro e decantação) → bomba 4 → filtro 2 (carvão ativado, tira o cloro) → dosadora de cloro → caixa superior.
         </div>
         <div className="mt-2 text-[13px] text-[#5b6f75]">
-          Pressão nos filtros:{' '}
-          {pressao(leitura?.pressao1)} / {pressao(leitura?.pressao2)} / {pressao(leitura?.pressao3)} bar
+          Pressão: antes do filtro 1 {pressao(leitura?.pressao1)} · antes do filtro 2 {pressao(leitura?.pressao2)} · depois do
+          filtro 2 {pressao(leitura?.pressao3)} bar
         </div>
       </div>
 
