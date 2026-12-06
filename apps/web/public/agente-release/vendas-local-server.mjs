@@ -34515,6 +34515,12 @@ async function initAgua() {
     await sql`UPDATE agua_config SET valor = 8 WHERE chave = 'valvula_giro_seg' AND valor > 8`;
     await cfgSet('agua_giro_rapido_0612', '1');
   }
+  // dono, 06/12/2026 (depois): "4 para abrir e já fecha a outra", a troca inteira não passa de 9 s.
+  // O giro cai pra 4 s e passa a contar do comando de abrir (uma vez só; na tela, de 3 a 300 s).
+  if ((await cfgGet('agua_giro_4s_0612', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 4 WHERE chave = 'valvula_giro_seg' AND valor > 4`;
+    await cfgSet('agua_giro_4s_0612', '1');
+  }
   // rodízio dos poços pelos disjuntores (dono, 05/12/2026): nasce DESLIGADO; só liga pela tela, por gerente
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('rodizio_ativo', 0, 'Rodízio dos poços 2 e 3 pelos disjuntores (1 liga)'),
@@ -35117,8 +35123,8 @@ async function apiAguaConfig(b, quem) {
   }
   // tempo de giro da válvula: quanto a troca espera antes de fechar a outra
   if (tem('valvula_giro_seg')) {
-    const v = aguaNum(b.valvula_giro_seg, 5, 300);
-    if (v === null) return { ok: false, erro: 'Tempo de giro: informe de 5 a 300 segundos.' };
+    const v = aguaNum(b.valvula_giro_seg, 3, 300);
+    if (v === null) return { ok: false, erro: 'Tempo de giro: informe de 3 a 300 segundos.' };
     await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('valvula_giro_seg', ${v}, 'Segundos de espera pro giro da válvula antes de fechar a outra')
       ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
@@ -36443,7 +36449,9 @@ async function aguaTrocaPassos(t) {
   // 2) abrir a de destino (reenvia; abrir nunca faz mal)
   t.fase = 'abrir';
   let abriu = false;
+  let abrirEm = Date.now();
   for (let i = 0; i < 3 && !abriu; i++) {
+    abrirEm = Date.now(); // o giro conta do comando de abrir que foi confirmado
     r = await aguaValvula('abrir', d);
     abriu = r.ok === true && aguaValvulaEstado(r, d) === true;
     if (!abriu) t.erro = r.erro || '';
@@ -36453,10 +36461,10 @@ async function aguaTrocaPassos(t) {
   if (!abriu) return { ok: false, texto: D + ' não confirmou a abertura (' + (r.erro || 'sem confirmação') + '). ' + O + ' não foi fechada.' };
   // 3) esperar o giro
   const c = await aguaCfg();
-  const giro = Math.min(300, Math.max(5, Number(c.valvula_giro_seg) || 120));
+  const giro = Math.min(300, Math.max(3, Number(c.valvula_giro_seg) || 120));
   t.fase = 'girar';
   t.erro = '';
-  t.giroAte = Date.now() + giro * 1000;
+  t.giroAte = abrirEm + giro * 1000;
   while (Date.now() < t.giroAte) await aguaEspera(Math.min(1000, Math.max(50, t.giroAte - Date.now())));
   // 4) fechar a outra (a nuvem confere de novo que a de destino está aberta)
   t.fase = 'fechar';
@@ -36780,7 +36788,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
     if(pode)q+='<button type="button" class="btn2'+(ja?' sec':'')+'" data-acao="abrir-v'+n+'"'+(OCUPADO||tr||ja?' disabled':'')+'>'+(ja?'Em uso':'Abrir '+NM[n]+' e fechar V'+(3-n))+'</button>';
     q+='</div>'});
    q+='</div>';
-   if(tr){var nd=NM[tr.destino],no=NM[3-tr.destino],ps={ler:0,abrir:0,girar:1,fechar:2}[tr.fase]||0,gt=Math.max(5,Number(c.valvula_giro_seg)||120);
+   if(tr){var nd=NM[tr.destino],no=NM[3-tr.destino],ps={ler:0,abrir:0,girar:1,fechar:2}[tr.fase]||0,gt=Math.max(3,Number(c.valvula_giro_seg)||120);
     q+='<div class="troca"><div class="geral aviso">'+(tr.fase==='girar'?'Faltam '+tr.faltaSeg+' s de giro da '+nd:(tr.fase==='fechar'?'Fechando a '+no:(tr.fase==='abrir'?'Abrindo a '+nd:'Lendo as válvulas')))+'</div>';
     if(tr.fase==='girar')q+='<div class="barra"><i style="width:'+Math.max(0,Math.min(100,Math.round(100*(1-tr.faltaSeg/gt))))+'%"></i></div>';
     q+='<div class="passos">'+['1. Abrir a '+nd,'2. Esperar o giro','3. Fechar a '+no].map(function(x,i){return '<div class="'+(i<ps?'ft':(i===ps?'ag':''))+'">'+x+'</div>'}).join('')+'</div>';
