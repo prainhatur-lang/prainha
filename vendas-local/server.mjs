@@ -34507,6 +34507,12 @@ async function initAgua() {
     ON CONFLICT (chave) DO NOTHING`;
   aguaPlaca.vistaEm = Number(await cfgGet('agua_placa_vista_em', '0')) || 0;
   try { await aguaMovIniciar(); } catch (e) { console.error('[agua] histórico das válvulas não iniciou:', e && e.message); }
+  try { await aguaRegIniciar(); } catch (e) { console.error('[agua] registro para estudos não iniciou:', e && e.message); }
+  // dono, 07/12/2026: lavagem do filtro 1 todo dia, na primeira vez que um poço trabalhar depois das 05:30
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('filtro1_auto_ativa', 1, 'Lavagem automática do filtro 1 na primeira bomba do dia (1 liga)'),
+    ('filtro1_auto_hora', 530, 'Lavagem automática do filtro 1: vale a primeira bomba a partir desta hora (HHMM)')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('valvula_giro_seg', 120, 'Segundos de espera pro giro da válvula antes de fechar a outra')
     ON CONFLICT (chave) DO NOTHING`;
@@ -34558,7 +34564,8 @@ async function initAgua() {
     ('caixa_cheia_pct', 98, 'Nível (%) a partir do qual a caixa conta como cheia'),
     ('minutos_caixa_cheia', 3, 'Minutos de caixa cheia com a bomba ligada até avisar'),
     ('caixa_cheia_religa_pct', 90, 'Nível (%) abaixo do qual o poço desligado por caixa cheia religa'),
-    ('cheia_desliga_ativa', 0, 'Desligar o poço pelo disjuntor com a caixa cheia (1 liga)')
+    ('cheia_desliga_ativa', 0, 'Desligar o poço pelo disjuntor com a caixa cheia (1 liga)'),
+    ('cheia_troca_ativa', 1, 'Trocar a água de caixa sozinho (V1/V2) quando a térrea ou a intermediária enche (1 liga)')
     ON CONFLICT (chave) DO NOTHING`;
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
@@ -34619,6 +34626,243 @@ const AGUA_ACOES = {
 // mudar entre duas leituras) | 'visto' (posição encontrada depois de um tempo sem
 // leitura: servidor reiniciado ou placa muda) | 'comando' (comando sem efeito).
 const AGUA_MOV = { tabela: false, caixa: new Map(), caixaVista: {}, caixaEm: 0, filtro: new Map(), fila: Promise.resolve() };
+// ---- REGISTRO DE TUDO, PARA ESTUDO (dono, 07/12/2026: "nós temos que ter no banco de dados tudo o que
+// estiver acontecendo, até para a gente poder fazer estudos") ----
+// O que já ficava no banco da loja: níveis e pressão (agua_leituras), válvulas (agua_valvula_mov),
+// comandos (agua_comandos), avisos (agua_alarmes) e lavagens (agua_retrolavagens). Faltava:
+//   agua_bomba_leituras  cada leitura de cada disjuntor, de minuto em minuto: ligado, corrente, potência e
+//                        TUDO o que o disjuntor informa, bruto (dados) — temperatura, tensão, o que vier.
+//   agua_eventos         o que aconteceu, um por linha, pra contar: bomba_ligou, bomba_parou (com os minutos
+//                        que trabalhou), disjuntor_ligou, disjuntor_desligou, poco_seco (qual poço, com
+//                        quantos A e W, se o sistema desligou ou só avisou), poco_seco_religou,
+//                        poco_seco_travou, lavagem_inicio, lavagem_fim (filtro, segundos, concluída ou não).
+//   agua_placa_leituras  o estado inteiro da placa dos filtros, bruto, de 5 em 5 minutos.
+// Só registro: não comanda nada. Nada é apagado.
+const AGUA_REG = { tabela: false, fila: Promise.resolve(), st: new Map(), redeEm: new Map(), tuyaEm: '', placaEm: 0 };
+async function aguaRegIniciar() {
+  await sql`CREATE TABLE IF NOT EXISTS agua_bomba_leituras (id bigserial PRIMARY KEY,
+    criado_em timestamptz NOT NULL DEFAULT now(), bomba int NOT NULL, fonte text NOT NULL,
+    ligado boolean, corrente_a numeric, potencia_w numeric, dados jsonb)`;
+  await sql`CREATE INDEX IF NOT EXISTS agua_bomba_leituras_em ON agua_bomba_leituras (criado_em)`;
+  await sql`CREATE TABLE IF NOT EXISTS agua_eventos (id bigserial PRIMARY KEY,
+    criado_em timestamptz NOT NULL DEFAULT now(), tipo text NOT NULL, bomba int, filtro int,
+    valor numeric, valor2 numeric, por text, detalhe text, dados jsonb)`;
+  await sql`CREATE INDEX IF NOT EXISTS agua_eventos_tipo_em ON agua_eventos (tipo, criado_em)`;
+  await sql`CREATE TABLE IF NOT EXISTS agua_placa_leituras (id bigserial PRIMARY KEY,
+    criado_em timestamptz NOT NULL DEFAULT now(), dados jsonb)`;
+  // o último estado gravado de cada bomba: a contagem continua certa depois de o servidor reiniciar
+  for (const r of await sql`SELECT DISTINCT ON (bomba) bomba, tipo, criado_em FROM agua_eventos
+    WHERE tipo IN ('bomba_ligou', 'bomba_parou') AND bomba IS NOT NULL ORDER BY bomba, id DESC`) {
+    const s = aguaRegEstado(Number(r.bomba)); s.trab = r.tipo === 'bomba_ligou'; s.desde = s.trab ? new Date(r.criado_em).getTime() : 0;
+  }
+  for (const r of await sql`SELECT DISTINCT ON (bomba) bomba, tipo FROM agua_eventos
+    WHERE tipo IN ('disjuntor_ligou', 'disjuntor_desligou') AND bomba IS NOT NULL ORDER BY bomba, id DESC`) {
+    aguaRegEstado(Number(r.bomba)).lig = r.tipo === 'disjuntor_ligou';
+  }
+  AGUA_REG.tabela = true;
+}
+function aguaRegEstado(n) {
+  let s = AGUA_REG.st.get(n);
+  if (!s) { s = { lig: undefined, trab: undefined, desde: 0, visto: false }; AGUA_REG.st.set(n, s); }
+  return s;
+}
+// tira do que vai pro banco qualquer campo com cara de senha ou chave
+function aguaRegLimpo(o) {
+  if (!o || typeof o !== 'object') return null;
+  const r = {};
+  for (const k of Object.keys(o)) if (!/chave|key|senha|pass|token|secret/i.test(k)) r[k] = o[k];
+  return r;
+}
+function aguaEvento(m) {
+  if (!AGUA_REG.tabela || !m || !m.tipo) return;
+  const t = (v, n) => (v == null || v === '' ? null : String(v).slice(0, n));
+  const i = (v) => (v != null && Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
+  const f = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+  AGUA_REG.fila = AGUA_REG.fila.then(() => sql`INSERT INTO agua_eventos (tipo, bomba, filtro, valor, valor2, por, detalhe, dados)
+    VALUES (${String(m.tipo).slice(0, 40)}, ${i(m.bomba)}, ${i(m.filtro)}, ${f(m.valor)}, ${f(m.valor2)}, ${t(m.por, 80)}, ${t(m.detalhe, 300)}, ${m.dados ? sql.json(m.dados) : null})`)
+    .catch((e) => console.error('[agua] evento não gravou:', e && e.message));
+}
+// Uma leitura nova de uma bomba: devolve os eventos que ela gera e atualiza o estado s.
+// lig = disjuntor ligado (true/false; null = não deu pra ler). trab = bomba trabalhando (corrente acima
+// do "parado"; null = não deu pra ler). Sem leitura, nada muda.
+function aguaRegTransicao(s, lig, trab, agora) {
+  const evs = [];
+  const boot = !s.visto;
+  if (lig === true || lig === false) {
+    if (s.lig !== undefined && s.lig !== lig) evs.push({ tipo: lig ? 'disjuntor_ligou' : 'disjuntor_desligou', boot });
+    s.lig = lig;
+  }
+  if (trab === true || trab === false) {
+    if (trab && s.trab !== true) {
+      evs.push({ tipo: 'bomba_ligou', boot, primeira: s.trab === undefined });
+      s.desde = agora;
+    } else if (!trab && s.trab === true) {
+      evs.push({ tipo: 'bomba_parou', boot, minutos: s.desde ? Math.round((agora - s.desde) / 6000) / 10 : null });
+      s.desde = 0;
+    }
+    s.trab = trab;
+  }
+  if (lig !== null || trab !== null) s.visto = true;
+  return evs;
+}
+// De minuto em minuto, depois de ler os disjuntores: grava as leituras e os eventos de liga/desliga.
+async function aguaRegRodada() {
+  if (!AGUA_REG.tabela) return;
+  const R = AGUA_REG; const agora = Date.now();
+  const c = await aguaCfg();
+  const zero = Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3;
+  const num = (v, d) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) / d : null);
+  const t = aguaTuya;
+  const tEm = t && !t.erro && t.lidoEm && Array.isArray(t.bombas) ? Date.parse(t.lidoEm) || 0 : 0;
+  const tNova = !!tEm && String(t.lidoEm) !== R.tuyaEm;
+  const linhas = [];
+  for (const [n] of AGUA_TUYA_BOMBAS) {
+    const l = AGUA_DISJ.lidos.get(n);
+    const dps = l && l.ok && l.dps ? l.dps : null;
+    const pt = aguaDisjPonto(n);
+    const rLig = dps && typeof dps[pt] === 'boolean' ? dps[pt] : null;
+    // corrente e potência pela rede da loja: só os disjuntores 2 e 3 informam (o 1 e o 4 são outro modelo)
+    const mede = n === 2 || n === 3;
+    if (dps && l.em !== R.redeEm.get(n)) {
+      R.redeEm.set(n, l.em);
+      linhas.push({ bomba: n, fonte: 'rede', ligado: rLig, a: mede ? num(dps['18'], 100) : null, w: mede ? num(dps['19'], 10) : null, dados: aguaRegLimpo(dps) });
+    }
+    const x = tEm ? t.bombas.find((y) => Number(y.id) === n) : null;
+    const xOk = !!x && !x.erro && x.online !== false;
+    if (tNova && x) linhas.push({ bomba: n, fonte: 'internet', ligado: typeof x.ligado === 'boolean' ? x.ligado : null,
+      a: num(x.correnteA, 1), w: num(x.potenciaW, 1), dados: aguaRegLimpo(x) });
+    const redeFresca = !!dps && agora - l.em < 150000;
+    const netFresca = xOk && agora - tEm < 200000;
+    const lig = redeFresca && rLig !== null ? rLig : (netFresca && typeof x.ligado === 'boolean' ? x.ligado : null);
+    let amp = null; let w = null;
+    if (mede && redeFresca && num(dps['18'], 100) !== null) { amp = num(dps['18'], 100); w = num(dps['19'], 10); }
+    else if (netFresca) { amp = num(x.correnteA, 1); w = num(x.potenciaW, 1); }
+    const trab = lig === false ? false : (amp === null ? null : amp > zero);
+    for (const ev of aguaRegTransicao(aguaRegEstado(n), lig, trab, agora)) {
+      const det = (ev.primeira ? 'Já estava trabalhando quando o registro começou. ' : '') + (ev.boot && !ev.primeira ? 'Visto quando o servidor da loja ligou: mudou com ele parado. ' : '');
+      if (ev.tipo === 'bomba_parou') aguaEvento({ tipo: ev.tipo, bomba: n, valor: ev.minutos, detalhe: det + (ev.minutos != null ? 'Trabalhou ' + String(ev.minutos).replace('.', ',') + ' min.' : ''), dados: { minutos: ev.minutos, disjuntor: lig } });
+      else aguaEvento({ tipo: ev.tipo, bomba: n, valor: amp, valor2: w, detalhe: det || null, dados: { corrente_a: amp, potencia_w: w } });
+    }
+  }
+  if (tNova) R.tuyaEm = String(t.lidoEm);
+  for (const x of linhas) {
+    R.fila = R.fila.then(() => sql`INSERT INTO agua_bomba_leituras (bomba, fonte, ligado, corrente_a, potencia_w, dados)
+      VALUES (${x.bomba}, ${x.fonte}, ${x.ligado}, ${x.a}, ${x.w}, ${x.dados ? sql.json(x.dados) : null})`)
+      .catch((e) => console.error('[agua] leitura de bomba não gravou:', e && e.message));
+  }
+  // a placa dos filtros, inteira, de 5 em 5 minutos (o que ela informar: relés, sensores, sinal do Wi-Fi)
+  if (aguaPlaca.estado && aguaPlaca.lidoEm && agora - aguaPlaca.lidoEm < 90000 && agora - R.placaEm >= 5 * 60000) {
+    R.placaEm = agora;
+    const d = aguaRegLimpo(aguaPlaca.estado);
+    R.fila = R.fila.then(() => sql`INSERT INTO agua_placa_leituras (dados) VALUES (${sql.json(d)})`)
+      .catch((e) => console.error('[agua] leitura da placa não gravou:', e && e.message));
+  }
+}
+// contagem pra tela: hoje, 7 dias e 30 dias, por tipo e por bomba
+async function aguaRegResumo() {
+  if (!AGUA_REG.tabela) return null;
+  const rs = await sql`SELECT tipo, coalesce(bomba, 0) AS bomba, coalesce(dados->>'concluida', '') AS conc,
+      count(*) FILTER (WHERE criado_em >= date_trunc('day', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo') AS hoje,
+      count(*) FILTER (WHERE criado_em >= now() - interval '7 days') AS d7, count(*) AS d30,
+      coalesce(sum(valor) FILTER (WHERE tipo = 'bomba_parou' AND criado_em >= date_trunc('day', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'), 0) AS min_hoje,
+      coalesce(sum(valor) FILTER (WHERE tipo = 'bomba_parou' AND criado_em >= now() - interval '7 days'), 0) AS min7,
+      coalesce(sum(valor) FILTER (WHERE tipo = 'bomba_parou'), 0) AS min30
+    FROM agua_eventos WHERE criado_em >= now() - interval '30 days' GROUP BY 1, 2, 3`;
+  const d = await sql`SELECT min(criado_em) AS desde FROM agua_eventos`;
+  // tempo de cada vez da bomba 4 (dono, 07/12/2026: "o tempo que a bomba demora para encher a caixa lá de cima")
+  const b4 = await sql`SELECT valor, criado_em FROM agua_eventos WHERE tipo = 'bomba_parou' AND bomba = 4 AND valor IS NOT NULL
+      AND criado_em >= now() - interval '30 days' ORDER BY id DESC LIMIT 60`;
+  return { desde: d[0] && d[0].desde ? new Date(d[0].desde).toISOString() : null,
+    b4: b4.map((r) => ({ min: Number(r.valor), em: new Date(r.criado_em).toISOString() })),
+    linhas: rs.map((r) => ({ tipo: r.tipo, bomba: Number(r.bomba), conc: r.conc, hoje: Number(r.hoje), d7: Number(r.d7), d30: Number(r.d30),
+      minHoje: Number(r.min_hoje), min7: Number(r.min7), min30: Number(r.min30) })) };
+}
+// ---- LAVAGEM AUTOMÁTICA DO FILTRO 1 (dono, 07/12/2026: "ao começar o dia, a primeira vez que, depois das
+// 5h30 da manhã, a bomba ativar, a gente vai fazer a retrolavagem... como só tem o filtro 1, vamos fazer do
+// filtro 1. A partir de quando tiver os outros 2 filtros, vamos fazer filtro 1, 2 e 3") ----
+// Todo dia, a partir das 05:30, na primeira vez que um poço estiver trabalhando, o sistema faz a MESMA
+// lavagem do botão "Lavar filtro 1" (mesmas conferências, mesma sequência dos relés 1, 5 e 6). Uma por dia.
+// Foi interrompida (poço parou, placa caiu)? Tenta de novo depois de 10 min, até 3 vezes no dia. Não
+// conseguiu começar (placa sem resposta, relés fora de posição)? Tenta de 10 em 10 min, até 6 vezes, e
+// avisa. Lavagem feita à mão no mesmo dia, depois da hora, conta. Os filtros 2 e 3 ainda não existem.
+const AGUA_F1_AUTO_QUEM = 'automática (primeira bomba do dia)';
+const AGUA_F1_AUTO = { carregado: false, dia: '', feito: false, feitoEm: null, tent: 0, recusas: 0, ultEm: 0, id: null, res: '', ativa: true, hora: 530 };
+function aguaF1AutoMin(hora) {
+  const h = Math.round(Number(hora));
+  return Number.isFinite(h) && h >= 0 && h <= 2359 && h % 100 < 60 ? Math.floor(h / 100) * 60 + (h % 100) : 330;
+}
+// x = { ativa, minInicio, ymd, min, ocupado, poco, agora }. Vira o dia só depois da hora.
+function aguaF1AutoDecidir(A, x) {
+  if (!x.ativa || x.min < x.minInicio) return { lavar: false, virou: false };
+  let virou = false;
+  if (A.dia !== x.ymd) {
+    A.dia = x.ymd; A.feito = false; A.feitoEm = null; A.tent = 0; A.recusas = 0; A.ultEm = 0; A.id = null; A.res = '';
+    virou = true;
+  }
+  if (A.feito || A.tent >= 3 || A.recusas >= 6 || x.ocupado || !x.poco) return { lavar: false, virou };
+  if (x.agora - A.ultEm < 10 * 60000) return { lavar: false, virou };
+  return { lavar: true, virou };
+}
+async function aguaF1AutoCarregar() {
+  const A = AGUA_F1_AUTO;
+  if (A.carregado) return;
+  let j = {};
+  try { j = JSON.parse(await cfgGet('agua_f1_auto', '')) || {}; } catch { j = {}; }
+  A.dia = String(j.dia || ''); A.feito = j.feito === true; A.feitoEm = j.feitoEm || null; A.tent = Number(j.tent) || 0;
+  A.recusas = Number(j.recusas) || 0; A.ultEm = Number(j.ultEm) || 0; A.id = Number(j.id) || null; A.res = String(j.res || '');
+  A.carregado = true;
+}
+async function aguaF1AutoSalvar() {
+  const A = AGUA_F1_AUTO;
+  await cfgSet('agua_f1_auto', JSON.stringify({ dia: A.dia, feito: A.feito, feitoEm: A.feitoEm, tent: A.tent, recusas: A.recusas, ultEm: A.ultEm, id: A.id, res: A.res })).catch(() => {});
+}
+async function aguaF1AutoPasso() {
+  if (!aguaF1Pode() || !aguaPronta) return;
+  const A = AGUA_F1_AUTO;
+  await aguaF1AutoCarregar();
+  const c = await aguaCfg();
+  A.ativa = c.filtro1_auto_ativa === 1; A.hora = Number.isFinite(c.filtro1_auto_hora) ? c.filtro1_auto_hora : 530;
+  const ag = agoraAracaju();
+  const zero = Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3;
+  const d = aguaF1AutoDecidir(A, { ativa: A.ativa, minInicio: aguaF1AutoMin(A.hora), ymd: ag.ymd, min: ag.min,
+    ocupado: AGUA_F1.ativo || (typeof aguaTroca !== 'undefined' && !!aguaTroca), poco: !!aguaF1PocoTrabalhando(zero, 150000), agora: Date.now() });
+  if (d.virou) { await aguaFechar('filtro1_auto_falhou'); await aguaF1AutoSalvar(); }
+  if (!d.lavar) return;
+  A.ultEm = Date.now();
+  const r = await apiAguaFiltro1({ acao: 'lavar' }, AGUA_F1_AUTO_QUEM);
+  if (r && r.ok) { A.tent += 1; A.id = AGUA_F1.id; A.res = 'em andamento'; }
+  else {
+    A.recusas += 1; A.res = String((r && r.erro) || 'não começou').slice(0, 200);
+    if (A.recusas >= 6) await aguaAbrir('filtro1_auto_falhou', 'aviso', 'Filtro 1: a lavagem automática de hoje não saiu',
+      'O sistema tentou começar 6 vezes e não conseguiu: ' + A.res + ' Não tenta mais hoje. Resolva e lave pelo botão "Lavar filtro 1".');
+  }
+  await aguaF1AutoSalvar();
+}
+// uma lavagem do filtro 1 terminou (automática ou pelo botão)
+async function aguaF1AutoFim(id, concluida, res) {
+  const A = AGUA_F1_AUTO;
+  await aguaF1AutoCarregar();
+  const minha = !!id && id === A.id;
+  if (concluida && A.dia === agoraAracaju().ymd) {
+    A.feito = true; A.feitoEm = new Date().toISOString(); A.res = String(res || '').slice(0, 200);
+    await aguaFechar('filtro1_auto_falhou');
+  } else if (minha) {
+    A.res = String(res || '').slice(0, 200);
+    if (A.tent >= 3) await aguaAbrir('filtro1_auto_falhou', 'aviso', 'Filtro 1: a lavagem automática de hoje não terminou',
+      'Começou 3 vezes e foi interrompida nas três. Última: ' + A.res + ' Não tenta mais hoje. Confira e lave pelo botão "Lavar filtro 1".');
+  } else return;
+  await aguaF1AutoSalvar();
+}
+function aguaF1AutoRetrato(c) {
+  const A = AGUA_F1_AUTO;
+  const hora = c && Number.isFinite(c.filtro1_auto_hora) ? c.filtro1_auto_hora : A.hora;
+  const m = aguaF1AutoMin(hora);
+  const ag = agoraAracaju();
+  const hoje = A.dia === ag.ymd;
+  return { ativa: c && c.filtro1_auto_ativa != null ? c.filtro1_auto_ativa === 1 : A.ativa,
+    hora: String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'), passou: ag.min >= m,
+    feito: hoje && A.feito, feitoEm: hoje ? A.feitoEm : null, tent: hoje ? A.tent : 0, recusas: hoje ? A.recusas : 0, res: hoje ? A.res : '' };
+}
 async function aguaMovIniciar() {
   await sql`CREATE TABLE IF NOT EXISTS agua_valvula_mov (id bigserial PRIMARY KEY,
     em timestamptz NOT NULL DEFAULT now(), grupo text NOT NULL, valvula int NOT NULL, nome text,
@@ -34975,6 +35219,9 @@ async function aguaF1Terminar() {
   const res = ('filtro 1: ' + (F.motivo ? 'interrompida — ' + F.motivo : 'lavagem concluída (' + F.lavaSeg + ' s)')).slice(0, 200);
   F.ativo = false; F.fase = ''; F.parar = false; F.semPlacaDesde = 0;
   F.ultimo = { em: new Date().toISOString(), resultado: res, por: F.quem || null };
+  aguaEvento({ tipo: 'lavagem_fim', filtro: 1, bomba: F.poco ? F.poco.bomba : null, valor: F.iniciadoEm ? Math.round((Date.now() - F.iniciadoEm) / 1000) : null, valor2: F.lavaSeg, por: F.quem || null, detalhe: res,
+    dados: { concluida: !F.motivo, automatica: F.quem === AGUA_F1_AUTO_QUEM, motivo: F.motivo || null, lavagem_seg: F.lavaSeg, id: F.id } });
+  aguaF1AutoFim(F.id, !F.motivo, res).catch((e) => console.error('[agua] lavagem automática do filtro 1:', e && e.message));
   if (F.relogio) { clearInterval(F.relogio); F.relogio = null; }
   await cfgSet('agua_f1_lavando', '').catch(() => {});
   if (F.id) await sql`UPDATE agua_retrolavagens SET terminado_em=now(), resultado=${res} WHERE id=${F.id}`;
@@ -35086,12 +35333,22 @@ function aguaF1Retrato(c) {
   let resta = null;
   if (F.ativo && F.fase === 'lavando') resta = Math.max(0, Math.round(F.lavaSeg - (Date.now() - F.faseEm) / 1000));
   else if (F.ativo && (F.fase === 'abrindo' || F.fase === 'voltando') && F.confEm) resta = Math.max(0, Math.round((AGUA_F1_ESPERA_MS - (Date.now() - F.confEm)) / 1000));
+  if (!F.ultimo && !F.ultimoLido && typeof aguaF1UltimoLer === 'function') { F.ultimoLido = true; aguaF1UltimoLer().catch(() => { F.ultimoLido = false; }); }
   return {
     posicao, ativo: F.ativo, fase: F.ativo ? F.fase : null, resta, lavaSeg: F.ativo ? F.lavaSeg : seg, tempoCadastrado: seg,
     poco: p ? p.bomba : null, pocoAmp: p ? p.amp : null, motivo: F.ativo ? F.motivo || null : null,
     por: F.ativo ? F.quem || null : null, iniciadoEm: F.ativo && F.iniciadoEm ? new Date(F.iniciadoEm).toISOString() : null,
     semPlaca: F.ativo && !!F.semPlacaDesde, ultimo: F.ultimo,
+    reles: e ? { a1: e.reles[4], b1: e.reles[5], cd1: e.reles[0] } : null, lidoEm: e && aguaPlaca.lidoEm ? new Date(aguaPlaca.lidoEm).toISOString() : null,
+    auto: aguaF1AutoRetrato(c),
   };
+}
+// a última lavagem do filtro 1 fica na memória; depois de reiniciar, busca no banco (dono, 07/12/2026:
+// "ele não devolve para mim nenhuma informação")
+async function aguaF1UltimoLer() {
+  const r = (await sql`SELECT terminado_em, resultado, solicitado_por FROM agua_retrolavagens
+    WHERE terminado_em IS NOT NULL AND resultado LIKE 'filtro 1:%' ORDER BY id DESC LIMIT 1`)[0];
+  if (r && !AGUA_F1.ultimo) AGUA_F1.ultimo = { em: new Date(r.terminado_em).toISOString(), resultado: String(r.resultado), por: r.solicitado_por || null };
 }
 // POST /api/agua/filtro1 {acao:'lavar'|'parar'} — só gerente, só na tela da loja
 async function apiAguaFiltro1(b, quem) {
@@ -35137,6 +35394,8 @@ async function apiAguaFiltro1(b, quem) {
       aguaPlaca.orfasFechadas = true;
       await cfgSet('agua_f1_lavando', JSON.stringify({ id: F.id, quem: por, seg: F.lavaSeg, em: F.iniciadoEm })).catch(() => {});
       await aguaFechar('filtro1_poco_parou');
+      aguaEvento({ tipo: 'lavagem_inicio', filtro: 1, bomba: F.poco ? F.poco.bomba : null, valor: F.lavaSeg, por, detalhe: 'Lavagem do filtro 1 iniciada (' + F.lavaSeg + ' s) com o poço ' + (F.poco ? F.poco.bomba : '?') + '.',
+        dados: { automatica: por === AGUA_F1_AUTO_QUEM, lavagem_seg: F.lavaSeg, poco: F.poco ? F.poco.bomba : null, corrente_a: F.poco ? F.poco.amp : null, id: F.id } });
       aguaF1Ligar();
       aguaF1Passo().catch(() => {});
     }
@@ -35217,6 +35476,13 @@ async function apiAguaConfig(b, quem) {
       ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
     await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
       VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'tempo de lavagem do filtro 1: ' + Math.round(v) + ' s'}, true)`;
+  }
+  if (tem('filtro1_auto_ativa')) {
+    const v = b.filtro1_auto_ativa === true || b.filtro1_auto_ativa === 1 || b.filtro1_auto_ativa === '1' ? 1 : 0;
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('filtro1_auto_ativa', ${v}, 'Lavagem automática do filtro 1 na primeira bomba do dia (1 liga)')
+      ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+      VALUES ('config', ${String(quem || '').slice(0, 60)}, now(), ${'lavagem automática do filtro 1: ' + (v ? 'ligada' : 'desligada')}, true)`;
   }
   // altura de água de cada caixa cheia (m) — é dela que sai o percentual
   for (const [k, nome] of [['altura_terrea', 'térrea'], ['altura_intermediaria', 'intermediária'], ['altura_superior', 'superior']]) {
@@ -35589,6 +35855,7 @@ async function apiAguaEstado() {
     comandos: cmds.map((r) => ({ id: Number(r.id), em: new Date(r.criado_em).toISOString(), tipo: r.tipo,
       por: r.solicitado_por, origem: r.origem, resultado: r.resultado, ok: r.ok })),
     movimentos: await aguaMovUltimos(80),
+    registro: await aguaRegResumo().catch(() => null),
   };
 }
 // POST /api/agua/manutencao {bomba, ligar, motivo?} — marca/desmarca um poço como "em manutenção"
@@ -36283,9 +36550,11 @@ async function aguaDisjRodada() {
         else if (e && e.semConexao) { const a = AGUA_DISJ.ap.get(n); if (a) a.ip = ''; }
       }
     }
+    await aguaRegRodada().catch((e) => console.error('[agua] registro para estudos:', e && e.message));
     await aguaManConferir().catch(() => {});
     await aguaSecoPasso();
     await aguaRodizioPasso();
+    await aguaF1AutoPasso().catch((e) => console.error('[agua] lavagem automática do filtro 1:', e && e.message));
   } catch (e) { console.error('[agua] leitura dos disjuntores pela rede falhou:', e && e.message); }
   finally { AGUA_DISJ.rodando = false; }
 }
@@ -36655,6 +36924,8 @@ async function aguaSecoPasso() {
         if (a.seco && a.desligar) {
           await aguaDisjMandar(n, false, 'Rodando sem água (' + medida(a) + ', abaixo do limite por ' + Math.round(cfg.segMs / 1000) + ' s): disjuntor desligado.', 'proteção a seco');
           aguaSecoFeito(S.st, a, cfg, Date.now()); mexeu = true;
+          aguaEvento({ tipo: 'poco_seco', bomba: n, valor: a.amp, valor2: a.w, por: 'proteção a seco', detalhe: 'Rodou sem água (' + medida(a) + '): o sistema desligou o disjuntor. Tentativa ' + s.tent + ' de ' + cfg.maxTent + '.', dados: { corrente_a: a.amp, potencia_w: a.w, desligou: true, tentativa: s.tent, travou: !!s.trav } });
+          if (s.trav) aguaEvento({ tipo: 'poco_seco_travou', bomba: n, valor: s.tent, por: 'proteção a seco', detalhe: 'Rodou sem água ' + s.tent + ' vezes seguidas: travado, não liga mais sozinho.' });
           await aguaFechar('seco_comando', n); await aguaFechar('seco_tentativa', n);
           if (s.trav) await aguaAbrir('seco_travado', 'critico', nm + ': TRAVADO — rodou sem água ' + s.tent + ' vezes seguidas',
             'A bomba rodou com ' + medida(a) + ', abaixo do limite (sinal de poço sem água). O sistema desligou o disjuntor e não liga mais sozinho. Depois de conferir o poço, libere na tela da água (Bombas > Proteção de bomba a seco).', n);
@@ -36665,11 +36936,13 @@ async function aguaSecoPasso() {
           aguaSecoFeito(S.st, a, cfg, Date.now());
           await aguaAbrir('seco_sem_comando', 'critico', nm + ': rodando sem água — DESLIGUE AGORA',
             'A bomba está rodando com ' + medida(a) + ', abaixo do limite (sinal de poço sem água). Neste poço o sistema só avisa, não desliga sozinho: aperte o botão Desligar dele em Bombas, ou desligue no quadro, agora.', n);
+          if (novo) aguaEvento({ tipo: 'poco_seco', bomba: n, valor: a.amp, valor2: a.w, por: 'proteção a seco', detalhe: 'Rodando sem água (' + medida(a) + '): só aviso, o sistema não desliga este poço.', dados: { corrente_a: a.amp, potencia_w: a.w, desligou: false } });
           if (novo) await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
             VALUES ('protecao_seco', ${n}, 'proteção a seco', 'loja', now(), ${'só aviso (sem comando): rodando com ' + medida(a)}, true)`;
         } else if (a.religar) {
           await aguaDisjMandar(n, true, 'Nova tentativa depois da espera (já desligou ' + s.tent + ' de ' + cfg.maxTent + ').', 'proteção a seco');
           aguaSecoFeito(S.st, a, cfg, Date.now()); mexeu = true;
+          aguaEvento({ tipo: 'poco_seco_religou', bomba: n, valor: s.tent, por: 'proteção a seco', detalhe: 'Religado depois da espera pra tentar de novo (já desligou ' + s.tent + ' de ' + cfg.maxTent + ').' });
           await aguaFechar('seco_comando', n); await aguaFechar('seco_poco', n);
           await aguaAbrir('seco_tentativa', 'aviso', nm + ': religado depois de rodar sem água',
             'O sistema religou o disjuntor pra tentar de novo (já desligou ' + s.tent + ' de ' + cfg.maxTent + '). Se a bomba rodar sem água outra vez, desliga de novo.', n);
@@ -36825,8 +37098,19 @@ function aguaCheiaDecidir(st, lei, cfg, agora) {
       if (cheia && bombas.length) {
         if (!s.desde) s.desde = lei.em;
         if (lei.em - s.desde >= cfg.janMs) {
-          acts.push({ alarme: k, bombas, nivel: cx.nivel, valv: k === 'superior' ? true : cx.valv });
-          if (cfg.ativo && k !== 'superior' && cx.valv === true) {
+          const al = { alarme: k, bombas, nivel: cx.nivel, valv: k === 'superior' ? true : cx.valv };
+          // troca automática (dono, 07/12/2026): caixa cheia recebendo água = manda para a outra, se ela tem espaço
+          const tr = cfg.troca && k !== 'superior' && !acts.some((a) => a.troca) ? aguaCheiaTrocaQuer(st, lei, cfg, agora, k) : null;
+          if (tr) al.vaiPara = tr.para;
+          else if (cfg.troca && k !== 'superior' && cx.valv === true) {
+            const o = (lei.caixas && lei.caixas[k === 'terrea' ? 'intermediaria' : 'terrea']) || {};
+            if (o.nivel != null && o.nivel >= cfg.trocaAte) al.outraCheia = o.nivel;
+          }
+          acts.push(al);
+          if (tr) acts.push(tr);
+          // troca pedida há menos de 3 min: a válvula ainda está girando, não desliga o poço por cima dela
+          const emTroca = !!tr || (!!cfg.trocaLigada && !!st.t && agora - st.t.em < 180000);
+          if (!emTroca && cfg.ativo && k !== 'superior' && cx.valv === true) {
             for (const n of cfg.manda) {
               const l = pocos[n];
               if (bombas.includes(n) && l.manda && l.fresca && l.ligado === true && !l.manut && !(st.p[n] && st.p[n].off)
@@ -36858,12 +37142,25 @@ function aguaCheiaDecidir(st, lei, cfg, agora) {
   }
   return acts;
 }
+// Caixa k cheia, recebendo água: dá para mandar a água para a outra? Só com a válvula desta aberta de
+// certeza, a outra com nível lido e abaixo de cfg.trocaAte (folga contra o vai e vem) e nenhuma troca
+// automática nos últimos cfg.trocaGapMs. Devolve { troca: válvula de destino (1 térrea, 2 intermediária), ... }.
+function aguaCheiaTrocaQuer(st, lei, cfg, agora, k) {
+  if (k !== 'terrea' && k !== 'intermediaria') return null;
+  const ok = k === 'terrea' ? 'intermediaria' : 'terrea';
+  const cx = (lei.caixas && lei.caixas[k]) || {}, o = (lei.caixas && lei.caixas[ok]) || {};
+  if (cx.valv !== true) return null;
+  if (o.nivel == null || !(o.nivel < cfg.trocaAte)) return null;
+  if (st.t && agora - st.t.em < cfg.trocaGapMs) return null;
+  return { troca: ok === 'terrea' ? 1 : 2, caixa: k, nivel: cx.nivel, para: ok, nivelPara: o.nivel };
+}
 // o que muda no estado depois que a ação deu certo
 function aguaCheiaFeito(st, a, agora) {
   if (a.alarme) st.c[a.alarme].al = true;
   if (a.fecha) st.c[a.fecha].al = false;
   if (a.desligar) st.p[a.desligar] = { off: true, caixa: a.caixa, em: agora };
   if (a.religar) st.p[a.religar] = { off: false, caixa: a.caixa, em: agora };
+  if (a.troca) st.t = { em: agora, de: a.caixa, para: a.para, nivel: a.nivel, nivelPara: a.nivelPara };
 }
 // ---- fim da decisão pura da caixa cheia ----
 async function aguaCheiaCarregar() {
@@ -36887,6 +37184,7 @@ function aguaCheiaCfg(c) {
     ativo: c.cheia_desliga_ativa === 1, pct, religaPct: Math.min(pct - 2, Math.max(20, num(c.caixa_cheia_religa_pct, 90))),
     janMs: Math.max(1, num(c.minutos_caixa_cheia, 3)) * 60000, gapMs: 300000, minOffMs: 300000,
     zero: num(c.corrente_zero, 0.3), manda: AGUA_ROD_POCOS.slice(),
+    trocaLigada: c.cheia_troca_ativa === 1, trocaAte: Math.max(20, pct - 5), trocaGapMs: 600000, troca: false,
   };
 }
 // a bomba n está rodando? true / false / null (sem leitura). Poços 2 e 3: disjuntor pela rede da loja;
@@ -36922,6 +37220,9 @@ async function aguaCheiaPasso(podeMandar) {
     const cfg = aguaCheiaCfg(c);
     if (!aguaTrocaPode()) cfg.ativo = false;
     S.ativo = cfg.ativo; S.cfg = cfg;
+    // a troca automática usa a TROCA de sempre (abre o destino, espera girar, fecha a outra); não entra com
+    // outra troca em andamento nem com o filtro 1 lavando
+    cfg.troca = cfg.trocaLigada && aguaTrocaPode() && !aguaTroca && !AGUA_F1.ativo;
     const agora = Date.now();
     const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, nivel_superior, corrente_1, corrente_2, corrente_3, corrente_4,
         extract(epoch FROM criado_em) * 1000 AS em_ms, extract(epoch FROM now() - criado_em) / 60 AS idade_min
@@ -36965,7 +37266,9 @@ async function aguaCheiaPasso(podeMandar) {
             const v = k === 'terrea' ? 'V1' : 'V2';
             det += a.valv === true ? 'A ' + v + ' está aberta, a água está indo para esta caixa. ' : 'Não deu para conferir se a ' + v + ' está aberta. ';
             const cmd = a.bombas.filter((n) => cfg.manda.includes(n)), resto = a.bombas.filter((n) => !cfg.manda.includes(n));
-            if (cfg.ativo && a.valv === true && cmd.length) det += 'O sistema vai desligar o disjuntor de ' + cmd.map((n) => nomes[n] || 'Poço ' + n).join(' e ') + ' e religar quando a caixa baixar de ' + pc(cfg.religaPct) + '. ';
+            if (a.outraCheia != null) det += 'A outra caixa também está cheia (' + pc(a.outraCheia) + '): não há para onde mandar a água. ';
+            if (a.vaiPara) det += 'O sistema vai mandar a água para a caixa ' + nomeCx(a.vaiPara) + ' sozinho: abre a ' + (k === 'terrea' ? 'V2' : 'V1') + ', espera girar e só então fecha a ' + v + '. Se a troca não der certo, este aviso continua aberto. ';
+            else if (cfg.ativo && a.valv === true && cmd.length) det += 'O sistema vai desligar o disjuntor de ' + cmd.map((n) => nomes[n] || 'Poço ' + n).join(' e ') + ' e religar quando a caixa baixar de ' + pc(cfg.religaPct) + '. ';
             else det += 'O sistema NÃO desliga sozinho' + (cfg.ativo ? '' : ' (desligar pelo disjuntor com a caixa cheia está desativado)') + ': desligue pelo botão Desligar da bomba, aqui na tela, ou no quadro. ';
             if (resto.length && cfg.ativo && a.valv === true && cmd.length) det += (nomes[resto[0]] || 'Poço ' + resto[0]) + ' o sistema não desliga sozinho: use o botão Desligar dele ou o quadro. ';
             det += 'Se a chave do poço estiver em Manual na porta do quadro, volte para Automático. Confira a boia desta caixa.';
@@ -36976,6 +37279,12 @@ async function aguaCheiaPasso(podeMandar) {
         } else if (a.desligar) {
           if (!podeMandar) continue;
           await aguaDisjMandar(a.desligar, false, 'caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + ') e a bomba ainda ligada', 'caixa cheia');
+        } else if (a.troca) {
+          const rt = await aguaTrocaPedir(a.troca, 'automático: caixa ' + nomeCx(a.caixa) + ' cheia', 'loja');
+          if (!rt || !rt.ok) throw new Error('troca automática para a caixa ' + nomeCx(a.para) + ': ' + ((rt && rt.erro) || 'não foi possível'));
+          aguaEvento({ tipo: 'troca_auto', valor: a.nivel, valor2: a.nivelPara, por: 'sistema',
+            detalhe: ('caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + '): água mandada para a ' + nomeCx(a.para) + ' (' + pc(a.nivelPara) + ')').slice(0, 200),
+            dados: { de: a.caixa, para: a.para, valvula: a.troca } });
         } else if (a.religar) {
           if (!podeMandar) continue;
           await aguaDisjMandar(a.religar, true, a.motivo === 'baixou' ? 'caixa ' + nomeCx(a.caixa) + ' baixou de ' + pc(cfg.religaPct) : 'água desviada da caixa ' + nomeCx(a.caixa) + ' para a outra', 'caixa cheia');
@@ -37005,6 +37314,8 @@ function aguaCheiaRetrato() {
   return {
     pode: aguaTrocaPode(), ativa: !!S.ativo, pct: cfg ? cfg.pct : 98, religaPct: cfg ? cfg.religaPct : 90,
     min: cfg ? Math.round(cfg.janMs / 60000) : 3, erro: S.erro || null, avaliou: !!lei,
+    troca: { ativa: !!(cfg && cfg.trocaLigada), ate: cfg ? cfg.trocaAte : 93,
+      ultima: st && st.t ? { em: new Date(st.t.em).toISOString(), de: st.t.de, para: st.t.para, nivel: st.t.nivel, nivelPara: st.t.nivelPara } : null },
     caixas: AGUA_CHEIA_CAIXAS.map(([k, nome, v]) => {
       const cx = (lei && lei.caixas[k]) || {}; const s = (st && st.c[k]) || {};
       return { caixa: k, nome, nivel: cx.nivel == null ? null : cx.nivel, valvula: v || null, aberta: v ? (cx.valv == null ? null : cx.valv) : null,
@@ -37021,6 +37332,15 @@ function aguaCheiaRetrato() {
 async function apiAguaCheia(b, quem) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
+  if (Object.prototype.hasOwnProperty.call(b || {}, 'troca')) {
+    const lt = b.troca === true || b.troca === 1 || b.troca === '1';
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('cheia_troca_ativa', ${lt ? 1 : 0}, 'Trocar a água de caixa sozinho (V1/V2) quando a térrea ou a intermediária enche (1 liga)')
+      ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor`;
+    if (AGUA_CHEIA.cfg) { AGUA_CHEIA.cfg.trocaLigada = lt; if (!lt) AGUA_CHEIA.cfg.troca = false; }
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('caixa_cheia', ${String(quem || '').slice(0, 60)}, 'loja', now(), ${'trocar a água de caixa sozinho (V1/V2): ' + (lt ? 'LIGADO' : 'DESLIGADO')}, true)`;
+    return { ok: true, cheia: aguaCheiaRetrato() };
+  }
   if (!Object.prototype.hasOwnProperty.call(b || {}, 'ativo')) return { ok: false, erro: 'Nada pra mudar.' };
   const por = String(quem || '').slice(0, 60);
   const liga = b.ativo === true || b.ativo === 1 || b.ativo === '1';
@@ -37397,7 +37717,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
  function posFiltrar(pe){var n=pe.nomes||[],r=[],i;if(n.length<6)return '000011';for(i=0;i<6;i++)r.push(String(n[i]).toUpperCase().indexOf('NORMAL: LIGADO')>=0?'1':'0');return r.join('')}
  function nomeRele(pe,i){var n=(pe.nomes||[])[i];if(!n)return RELES[i];n=String(n);var k=n.indexOf(' - ');return k>=0&&k<4?n.substring(k+3):n}
  var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',f1_lavar:'Lavar filtro 1',f1_parar:'Filtro 1: parar e voltar a filtrar',config:'Configuração',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1',protecao_seco:'Proteção a seco',caixa_cheia:'Desligar com a caixa cheia',disjuntor_desligar:'Disjuntor desligado',disjuntor_ligar:'Disjuntor ligado',rodizio:'Rodízio'};
- var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;
+ var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;var MSGROTA='';
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
  function cartaoFiltro1(d){
   var f=d.filtro1;if(!f)return '';
@@ -37415,8 +37735,29 @@ h1{color:#0b4f63;letter-spacing:.2px}
   h+='<div class="acoes"><button type="button" data-acao="f1-lavar"'+(f.ativo||!f.poco||f.posicao!=='filtrar'?' disabled':'')+'>Lavar filtro 1 ('+tempo(f.tempoCadastrado)+')</button>';
   h+='<button type="button" data-acao="f1-parar"'+(f.ativo?'':' disabled')+'>Parar / voltar a filtrar</button>';
   h+='<button type="button" class="sec" data-acao="f1-seg" data-seg="'+f.tempoCadastrado+'"'+(f.ativo?' disabled':'')+'>Mudar o tempo de lavagem</button></div>';
+  h+='<div style="font-size:14px;margin-top:6px">'+(f.ativo?'<b>O botão Lavar fica travado enquanto a lavagem está em andamento.</b> Ele volta quando ela terminar.':(!f.posicao?'<b class="critico">O botão Lavar está travado: a placa dos filtros não respondeu no último minuto e meio.</b> Sem a placa o sistema não comanda as válvulas. O botão volta sozinho quando ela responder.':(f.posicao!=='filtrar'?'<b class="aviso">O botão Lavar está travado: o filtro não está na posição de filtrar.</b> Veja os relés logo abaixo.':(!f.poco?'<b class="aviso">O botão Lavar está travado: nenhum poço trabalhando agora.</b> A água da lavagem vem do poço.':'<b class="ok">Pronto para lavar.</b> Apertou, a resposta aparece aqui embaixo.'))))+'</div>';
+  if(MSG&&MSGROTA==='/api/agua/filtro1')h+='<div style="margin-top:8px;font-size:15px;padding:8px 10px;border:1px solid #cfd8dc;border-radius:8px">Resposta: <b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
+  if(f.reles){var rl=function(v){return v?'ligado (aberta)':'desligado (fechada)'};h+='<div class="peq" style="margin-top:6px">Relés da placa'+(f.lidoEm?' lidos às '+hora(f.lidoEm):'')+': A1, fio 614: <b>'+rl(f.reles.a1)+'</b> · B1, fio 615: <b>'+rl(f.reles.b1)+'</b> · C1 e D1, fio 611: <b>'+rl(f.reles.cd1)+'</b></div>'}
   if(f.ultimo)h+='<div class="peq" style="margin-top:8px">Última: '+hora(f.ultimo.em)+' · '+esc(f.ultimo.resultado)+(f.ultimo.por?' · '+esc(f.ultimo.por):'')+'</div>';
-  h+='<div class="peq" style="margin-top:8px">Relé 5 = válvula A1 (entrada normal) · relé 6 = B1 (saída pra térrea) · relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula aberta. A lavagem abre o caminho novo, espera 20 s e só então fecha o antigo. O relé 4 (bomba 4) não é usado aqui.</div>';
+  var au=f.auto;
+  if(au){
+   var st='';
+   if(!au.ativa)st='<b class="fraco">desligada.</b> O filtro só é lavado pelo botão.';
+   else{
+    st='<b class="ok">ligada</b> · todo dia, na primeira vez que um poço trabalhar depois das '+esc(au.hora)+'. ';
+    if(au.feito)st+='Hoje: <b>feita'+(au.feitoEm?' às '+hora(au.feitoEm):'')+'</b>.';
+    else if(!au.passou)st+='Hoje: ainda não deu a hora.';
+    else if(au.tent>=3)st+='Hoje: <b class="aviso">começou 3 vezes e foi interrompida; não tenta mais hoje.</b> '+esc(au.res||'');
+    else if(au.recusas>=6)st+='Hoje: <b class="aviso">não conseguiu começar; não tenta mais hoje.</b> '+esc(au.res||'');
+    else if(f.ativo&&au.res==='em andamento')st+='Hoje: em andamento agora (tentativa '+au.tent+' de 3).';
+    else if(au.tent>0)st+='Hoje: a tentativa '+au.tent+' foi interrompida ('+esc(au.res||'')+'); tenta de novo em até 10 minutos, com um poço trabalhando.';
+    else if(au.recusas>0)st+='Hoje: ainda não começou ('+esc(au.res||'')+'); tenta de novo em até 10 minutos.';
+    else st+='Hoje: esperando o primeiro poço trabalhar.';
+   }
+   h+='<div style="font-size:14px;margin-top:8px">Lavagem automática: '+st+'</div>';
+   h+='<div class="acoes"><button type="button" class="sec" data-acao="f1-auto" data-ligar="'+(au.ativa?'0':'1')+'">'+(au.ativa?'Desligar a lavagem automática':'Ligar a lavagem automática')+'</button></div>';
+  }
+  h+='<div class="peq" style="margin-top:8px">Relé 5 = válvula A1 (entrada normal) · relé 6 = B1 (saída pra térrea) · relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula aberta. A lavagem abre o caminho novo, espera 20 s e só então fecha o antigo. O relé 4 (bomba 4) não é usado aqui. O sistema lê o relé da placa (ligado ou desligado), não a posição real da válvula: as válvulas não têm sensor de fim de curso. Se o relé ligar e a válvula não girar, a tela não acusa; na dúvida, confira no local.</div>';
   return h+'</div>';
  }
  function cartaoFiltros(d){
@@ -37459,6 +37800,36 @@ h1{color:#0b4f63;letter-spacing:.2px}
   var quem=m.origem==='sistema'?'Concilia':(m.origem==='placa'?'placa dos filtros':(m.origem==='fora'?'fora do Concilia':'leitura'));
   return '<div class="hist"><b>'+movHora(m.em)+'</b> · '+nome+': '+meio+' <span class="tag '+(m.tipo==='comando'||m.origem==='fora'?'aviso':'fraco')+'">'+quem+'</span>'+(m.por?' <span class="fraco">por '+esc(m.por)+'</span>':'')+(m.detalhe?'<div class="peq">'+esc(m.detalhe)+'</div>':'')+'</div>';
  }
+ function cartaoReg(d){
+  var g=d.registro;if(!g)return '';
+  var ls=g.linhas||[];
+  function pega(tipo,bomba,conc){var r={hoje:0,d7:0,d30:0,minHoje:0,min7:0,min30:0};ls.forEach(function(x){if(x.tipo!==tipo)return;if(bomba!=null&&x.bomba!==bomba)return;if(conc!=null&&x.conc!==conc)return;r.hoje+=x.hoje;r.d7+=x.d7;r.d30+=x.d30;r.minHoje+=x.minHoje;r.min7+=x.min7;r.min30+=x.min30});return r}
+  function tres(r){return '<b>'+r.hoje+'</b> hoje · <b>'+r.d7+'</b> em 7 dias · <b>'+r.d30+'</b> em 30 dias'}
+  function horas(m){m=Math.round(m||0);return Math.floor(m/60)+' h '+(m%60)+' min'}
+  var h='<div class="card"><h2>Registro para estudo</h2><div class="sub" style="font-size:14px">Tudo o que acontece fica gravado no banco da loja'+(g.desde?' (contagem desde '+hora(g.desde)+')':' (começa a contar a partir de agora)')+'. Nada é apagado.</div>';
+  (d.bombas||[]).forEach(function(b){
+   var li=pega('bomba_ligou',b.id),pa=pega('bomba_parou',b.id),se=pega('poco_seco',b.id),dl=pega('disjuntor_desligou',b.id);
+   h+='<div style="font-size:14px;margin-top:10px"><b>'+esc(b.nome)+'</b></div>';
+   h+='<div class="peq">Ligou: '+tres(li)+'</div>';
+   h+='<div class="peq">Parou: '+tres(pa)+' · trabalhou '+horas(pa.minHoje)+' hoje, '+horas(pa.min7)+' em 7 dias, '+horas(pa.min30)+' em 30 dias</div>';
+   h+='<div class="peq">Disjuntor desligado: '+tres(dl)+'</div>';
+   if(b.id<=3)h+='<div class="peq">Faltou água (rodou a seco): '+(se.d30?'<b class="critico">'+tres(se)+'</b>':tres(se))+'</div>';
+  });
+  var b4=g.b4||[];
+  h+='<div style="font-size:14px;margin-top:10px"><b>Tempo da bomba 4 para encher a caixa superior</b></div>';
+  if(!b4.length)h+='<div class="peq">Ainda sem nenhuma vez completa gravada. Cada vez que a bomba 4 ligar e parar, o tempo aparece aqui.</div>';
+  else{var sm=0,mx=0;b4.forEach(function(x){sm+=x.min;if(x.min>mx)mx=x.min});
+   h+='<div class="peq">Última vez: <b>'+horas(b4[0].min)+'</b> (parou '+hora(b4[0].em)+') · média das últimas '+b4.length+': <b>'+horas(sm/b4.length)+'</b> · a mais longa: <b>'+horas(mx)+'</b></div>';
+   h+='<div class="peq">'+b4.slice(0,8).map(function(x){return hora(x.em)+': '+horas(x.min)}).join(' · ')+'</div>'}
+  h+='<div class="peq">É o tempo que a bomba 4 fica ligada de cada vez (quem liga e desliga é a boia). Enquanto a sonda de nível da caixa superior estiver sem sinal, não dá para dizer de quanto por cento ela partiu.</div>';
+  var lc=pega('lavagem_fim',null,'true'),lx=pega('lavagem_fim',null,'false');
+  h+='<div style="font-size:14px;margin-top:10px"><b>Filtro 1</b></div>';
+  h+='<div class="peq">Lavagens concluídas: '+tres(lc)+'</div>';
+  h+='<div class="peq">Lavagens interrompidas: '+tres(lx)+'</div>';
+  h+='<div class="peq">Enxágue: o filtro 1 não tem etapa de enxágue hoje (a lavagem volta direto a filtrar). Quando tiver, é contado aqui.</div>';
+  h+='<div class="peq" style="margin-top:10px">Também fica gravado, de minuto em minuto: nível das caixas e pressão dos filtros (quando o medidor informa), corrente, potência e tudo o que cada disjuntor informa; a placa dos filtros inteira de 5 em 5 minutos; toda válvula que muda, todo comando e todo aviso.</div>';
+  return h+'</div>';
+ }
  function cartaoMov(d){
   var ms=d.movimentos||[];
   var h='<div class="card"><h2>Movimentação das válvulas</h2><div class="sub" style="font-size:14px">Cada vez que uma válvula das caixas (V1, V2) ou um relé dos filtros muda de posição, fica gravado aqui com a hora e quem mandou. "Fora do Concilia" = mudou sem comando deste sistema.</div>';
@@ -37468,7 +37839,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   return h+'</div>';
  }
  function mandar(rota,corpo,certo){
-  if(OCUPADO)return;OCUPADO=true;MSG='Enviando…';MSGTOM='fraco';if(ULT)desenhar(ULT);
+  if(OCUPADO)return;OCUPADO=true;MSG='Enviando…';MSGTOM='fraco';MSGROTA=rota;if(ULT)desenhar(ULT);
   fetch(rota,{method:'POST',headers:{'content-type':'application/json','x-garcom':TOK||''},body:JSON.stringify(corpo)}).then(function(r){return r.json()}).then(function(d){
    OCUPADO=false;if(d&&d.sem_sessao){telaEntrar();return}
    if(d&&d.ok){MSG=certo;MSGTOM='ok'}else{MSG=(d&&d.erro)||'Não foi possível.';MSGTOM='critico'}
@@ -37500,6 +37871,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(a==='disj-on'){var kn=Number(b.getAttribute('data-bomba')),km=b.getAttribute('data-nome')||('bomba '+kn);if(!confirm('RELIGAR o disjuntor de '+km+'?\\n\\nCom o disjuntor ligado a bomba volta a obedecer à boia e pode partir na hora. Confira antes por que ela foi desligada.'))return;mandar('/api/agua/disjuntor',{bomba:kn,acao:'ligar'},km+': disjuntor religado.');return}
   if(a==='cheia-on'){if(!confirm('LIGAR o desligamento com a caixa cheia? A partir de agora, com a térrea ou a intermediária cheia, a válvula dela aberta e o poço 2 ou 3 ainda rodando, o sistema DESLIGA o disjuntor desse poço e religa quando a caixa baixar. O poço 1 e a bomba 4 continuam só com aviso.'))return;mandar('/api/agua/cheia',{ativo:true},'Desligar com a caixa cheia: ligado.');return}
   if(a==='cheia-off'){if(!confirm('DESLIGAR o desligamento com a caixa cheia? O sistema volta a só avisar. Poço que ele desligou NÃO é religado: religue à mão.'))return;mandar('/api/agua/cheia',{ativo:false},'Desligar com a caixa cheia: desligado.');return}
+  if(a==='troca-on'){if(!confirm('LIGAR a troca automática? Com a térrea ou a intermediária cheia e ainda recebendo água, o sistema manda a água para a outra caixa sozinho: abre a válvula de destino, espera girar e só então fecha a outra.'))return;mandar('/api/agua/cheia',{troca:true},'Troca automática de caixa: ligada.');return}
+  if(a==='troca-off'){if(!confirm('DESLIGAR a troca automática? Com a caixa cheia o sistema volta a só avisar; a troca fica pelo botão.'))return;mandar('/api/agua/cheia',{troca:false},'Troca automática de caixa: desligada.');return}
   if(a==='rod-on'){if(!confirm('LIGAR o rodízio dos poços 2 e 3? A partir de agora o sistema liga e desliga os disjuntores desses dois poços sozinho: deixa um ligado por vez e troca quando a bomba para. O poço 1 fica como está.'))return;mandar('/api/agua/rodizio',{ativo:true},'Rodízio ligado.');return}
   if(a==='rod-off'){if(!confirm('Desligar o rodízio? O sistema religa o disjuntor que ele tinha desligado pela vez e para de comandar.'))return;mandar('/api/agua/rodizio',{ativo:false},'Rodízio desligado.');return}
   if(a==='rod-fixo'){var rf=Number(b.getAttribute('data-poco'));if(!confirm(rf?'Fixar o poço '+rf+'? O outro fica desligado até você voltar a revezar.':'Voltar a revezar os poços 2 e 3?'))return;mandar('/api/agua/rodizio',{fixo:rf},rf?'Poço '+rf+' fixado.':'Revezando.');return}
@@ -37511,6 +37884,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(!confirm('Tirar '+on+' da manutenção? O alarme do disjuntor dela volta a valer.'))return;
    mandar('/api/agua/manutencao',{bomba:ob,ligar:false},on+' fora da manutenção.');return}
   if(a==='f1-lavar'){if(!confirm('Lavar o filtro 1 agora? O sistema abre a lavagem (C1 e D1), espera 20 segundos, fecha a entrada e a saída normais (A1 e B1), lava pelo tempo cadastrado e volta a filtrar sozinho. A água da lavagem vai pro descarte.'))return;mandar('/api/agua/filtro1',{acao:'lavar'},'Lavagem do filtro 1 iniciada.');return}
+  if(a==='f1-auto'){var fl=b.getAttribute('data-ligar')==='1';if(!confirm(fl?'Ligar a lavagem automática do filtro 1? Todo dia, na primeira vez que um poço trabalhar depois das 05:30, o sistema lava o filtro 1 sozinho.':'Desligar a lavagem automática do filtro 1? O filtro passa a ser lavado só pelo botão.'))return;mandar('/api/agua/config',{filtro1_auto_ativa:fl?1:0},fl?'Lavagem automática ligada.':'Lavagem automática desligada.');return}
   if(a==='f1-parar'){if(!confirm('Parar a lavagem e voltar a filtrar? O sistema abre A1 e B1, espera 20 segundos e fecha C1 e D1.'))return;mandar('/api/agua/filtro1',{acao:'parar'},'Voltando a filtrar.');return}
   if(a==='f1-seg'){var fs=prompt('Tempo de lavagem do filtro 1, em segundos (de 30 a 900):',b.getAttribute('data-seg')||'180');if(fs===null)return;mandar('/api/agua/config',{filtro1_lavagem_seg:fs},'Tempo de lavagem salvo.');return}
   if(a==='retrolavar'&&!confirm('Iniciar a retrolavagem dos filtros agora? Dura 9 minutos; a bomba 4 roda 8 min 20 s sem as boias da caixa superior e a dosadora fica cortada.'))return;
@@ -37633,10 +38007,15 @@ h1{color:#0b4f63;letter-spacing:.2px}
     czh+='<div class="peq" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="min-width:150px"><b>'+k[1]+'</b>: '+(z>0?'vazia em '+n2(z)+' m (marcado)':(vm&&al>0?'vazia em '+n2(al*vm/100)+' m (volume morto)':'vazia só no fundo'))+(tem?' · agora '+n2(q.valor)+' m':'')+'</span><button type="button" class="btn2 sec" data-acao="vazia-agora" data-caixa="'+k[0]+'" data-nome="'+k[1]+'"'+(tem?'':' disabled')+'>Está vazia agora</button><button type="button" class="btn2 sec" data-acao="vazia-mao" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Informar à mão</button>'+(z>0?'<button type="button" class="btn2 sec" data-acao="vazia-tirar" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Tirar</button>':'')+'</div>'});
    var iz=h.lastIndexOf('</div></details>');if(iz>=0)h=h.slice(0,iz)+czh+'</div>'+h.slice(iz)}
   h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):!(tu.bombas&&tu.bombas.length)?'Aguardando a leitura dos disjuntores: o sistema acabou de reiniciar, chega em até 2 minutos.':'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Cada bomba tem o botão Desligar, que age no disjuntor dela pela rede da loja.')+'</div>':'')+'<div class="bombas">';
+  // poço que a proteção a seco desligou ou travou: faixa vermelha no cartão da bomba (dono, 07/12/2026)
+  function semAgua(b){var q=null;((d.seco&&d.seco.pocos)||[]).forEach(function(x){if(x.bomba===b.id)q=x});
+   if(!q||!(q.travado||q.desligado||q.alerta))return '';
+   var e=q.travado?'O sistema desligou este poço '+q.tentativas+' vezes seguidas e travou. Só volta com o botão Liberar, depois de conferir o poço.':(q.desligado?'O sistema desligou o disjuntor'+(q.religa_em?' e tenta de novo às '+hora(q.religa_em):'')+' (tentativa '+q.tentativas+' de '+d.seco.maxTent+').':'Está rodando sem água agora. Desligue pelo botão Desligar ou no quadro.');
+   return '<div style="background:#b3261e;color:#fff;font-weight:800;font-size:15px;padding:8px 10px;border-radius:8px;margin:6px 0">POÇO SEM ÁGUA · CHAMAR MANUTENÇÃO<div style="font-weight:600;font-size:13px;margin-top:2px">'+e+'</div></div>'}
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tbRede(b,tuB(b.id)),tv=!!tb&&!tb.erro&&(!tuVelha||!!tb._rede)&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(tb&&tb._rede&&tb.ligado===true){amp=null;t='ok';r='Disjuntor ligado'}else if(!l&&!tv){r=tu&&!tu.erro&&!(tu.bombas&&tu.bombas.length)?'Aguardando leitura':'Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+botDisj(b,tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+semAgua(b)+disj(tb)+manut(b)+botDisj(b,tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
   h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div>';
   // rodízio dos poços 2 e 3 pelos disjuntores (dono, 05/12/2026) — nasce desligado
   if(d.rodizio){var ro=d.rodizio,dz=OCUPADO?' disabled':'';
@@ -37688,6 +38067,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
     h+='<div class="peq" style="margin-top:4px"><b>'+esc(q.nome.charAt(0).toUpperCase()+q.nome.slice(1))+'</b>: '+(q.nivel==null?'<b class="critico">sem leitura do nível: não dá para avisar</b>':Math.round(q.nivel)+'%'+(q.nivel>=ch.pct?' (cheia)':''))+ax+(q.alarme?' · <b class="critico">CHEIA E RECEBENDO ÁGUA</b>':(q.cheia_desde?' · cheia e recebendo água desde '+hora(q.cheia_desde):''))+'</div>'});
    h+='<div class="peq" style="margin-top:4px">Bombas agora: '+(ch.bombas||[]).map(function(q){return (q.bomba===4?'bomba 4':'poço '+q.bomba)+' '+(q.roda===true?'rodando':(q.roda===false?'parada':'sem leitura'))}).join(' · ')+'</div>';
    if(ch.pode){
+    if(ch.troca){var tq=ch.troca,nc=function(k){return k==='terrea'?'térrea':'intermediária'};
+     h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid #e3e8ea"><div class="linha"><b>Trocar a água de caixa sozinho (V1 e V2)</b><span class="tag '+(tq.ativa?'ok':'fraco')+'">'+(tq.ativa?'Ligado':'Desligado')+'</span></div>';
+     h+='<div class="peq">'+(tq.ativa?'Térrea cheia, com poço rodando e a V1 aberta: o sistema manda a água para a intermediária (abre a V2, espera girar e só então fecha a V1). Intermediária cheia: manda para a térrea, do mesmo jeito. Só troca se a outra caixa estiver abaixo de '+Math.round(tq.ate)+'%; com as duas cheias, fica o aviso.':'<b>Desligado: com a caixa cheia o sistema só avisa. A troca é pelo botão.</b>')+'</div>';
+     if(tq.ultima)h+='<div class="peq">Última troca automática: '+hora(tq.ultima.em)+' · '+nc(tq.ultima.de)+' cheia ('+Math.round(tq.ultima.nivel)+'%), água mandada para a '+nc(tq.ultima.para)+' ('+Math.round(tq.ultima.nivelPara)+'%).</div>';
+     h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+(tq.ativa?'<button type="button" class="btn2 sec" data-acao="troca-off"'+dc+'>Não trocar mais sozinho</button>':'<button type="button" class="btn2" data-acao="troca-on"'+dc+'>Ligar a troca automática</button>')+'</div></div>'}
     h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid #e3e8ea"><div class="linha"><b>Desligar pelo disjuntor com a caixa cheia (poços 2 e 3)</b><span class="tag '+(ch.ativa?'ok':'fraco')+'">'+(ch.ativa?'Ligado':'Desligado')+'</span></div>';
     h+='<div class="peq">'+(ch.ativa?'Térrea ou intermediária cheia, com a válvula dela aberta e o poço 2 ou 3 ainda rodando: o sistema desliga o disjuntor do poço e religa quando a caixa baixar de '+Math.round(ch.religaPct)+'%.':'<b>Desligado: hoje o sistema só avisa, não desliga bomba com a caixa cheia.</b>')+' O poço 1 e a bomba 4 não recebem comando: só aviso.</div>';
     (ch.pocos||[]).forEach(function(q){if(q.desligado)h+='<div class="peq"><b class="critico">Poço '+q.bomba+' desligado pelo sistema (caixa '+(q.caixa==='terrea'?'térrea':'intermediária')+' cheia)'+(q.em?' às '+hora(q.em):'')+'. Religa sozinho quando a caixa baixar.</b></div>'});
@@ -37697,6 +38081,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   h+='</div></div>';
   if(pl.url)h+=cartaoFiltro1(d)+cartaoFiltros(d);
   h+=cartaoMov(d);
+  h+=cartaoReg(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
    ['Válvulas V1 e V2 (pelo menos uma aberta)',vE(1)==null&&vE(2)==null?null:!!(vE(1)||vE(2))],
