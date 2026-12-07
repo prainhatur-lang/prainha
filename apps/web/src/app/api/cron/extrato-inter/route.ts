@@ -18,6 +18,7 @@ import { contasConfiguradas } from '@/lib/inter';
 import { rodarConciliacaoBanco } from '@/lib/conciliacao-banco';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import { extratoEmpresaConfigurado, sincronizarExtratoEmpresa } from '@/lib/extrato-empresa';
+import { baixarArquivosSalarioPeloExtrato } from '@/lib/rh/folha-salario-baixa';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -64,5 +65,13 @@ export async function GET(req: Request) {
     }
   }
 
-  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), resultados, empresaEb });
+  // Extrato novo pode trazer o débito de um arquivo de salário do Inter: baixa automática.
+  let folhaSalario;
+  try {
+    folhaSalario = await baixarArquivosSalarioPeloExtrato();
+  } catch (e) {
+    folhaSalario = { erro: (e as Error).message };
+  }
+
+  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), resultados, empresaEb, folhaSalario });
 }
