@@ -37505,10 +37505,26 @@ h1{color:#0b4f63;letter-spacing:.2px}
    h+='<div class="peq" style="margin-top:6px">Vale o que acontecer primeiro: corrente ou potência abaixo do limite. A potência separa melhor a bomba com água da bomba a seco. A bomba 4 não entra (não é poço).</div></div>'}
   // caixa cheia com bomba ainda ligada (dono, 06/12/2026) — aviso sempre; desligar pelo disjuntor nasce desligado
   if(d.cheia){var ch=d.cheia,dc=OCUPADO?' disabled':'';
-   h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Caixa cheia com bomba ligada</b><span class="tag ok">Aviso ligado</span></div>';
-   h+='<div class="peq">Caixa em '+Math.round(ch.pct)+'% ou mais e a bomba que enche ela ainda ligada por '+ch.min+' min: aviso em tela cheia. Térrea: poços com a V1 aberta. Intermediária: poços com a V2 aberta. Superior: bomba 4.</div>';
+   h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Vigia: caixa cheia recebendo água</b>'+(function(){var i,a=ch.caixas||[];for(i=0;i<a.length;i++)if(a[i].alarme)return '<span class="tag critico">Caixa cheia recebendo água</span>';return '<span class="tag ok">Vigiando</span>'})()+'</div>';
+   // o que está acontecendo agora, em uma frase (dono, 06/12/2026: o título antigo parecia acusar caixa cheia com bomba ligada)
+   h+=(function(){var cx=ch.caixas||[],bs=ch.bombas||[],P=[],b4=null,i,x=[],ruim=false,duv=false;
+    for(i=0;i<bs.length;i++){if(bs[i].bomba===4)b4=bs[i].roda;else if(bs[i].roda===true)P.push(bs[i].bomba)}
+    var np=P.length?(P.length>1?'Poços ':'Poço ')+P.join(' e ')+' rodando':'',dest=[],semV=false;
+    for(i=0;i<cx.length;i++)if(cx[i].valvula){if(cx[i].aberta===true)dest.push('a '+cx[i].nome+(cx[i].nivel==null?'':' ('+Math.round(cx[i].nivel)+'%)'));else if(cx[i].aberta==null)semV=true}
+    if(np)x.push(np+(dest.length?', mandando água para '+dest.join(' e '):(semV?', sem leitura das válvulas: não dá para dizer qual caixa recebe':''))+'.');else x.push('Nenhum poço rodando.');
+    if(b4===true)x.push('Bomba 4 rodando, enchendo a superior.');
+    for(i=0;i<cx.length;i++){var q=cx[i],N=q.nome.charAt(0).toUpperCase()+q.nome.slice(1);if(q.nivel==null||q.nivel<ch.pct)continue;
+     if(!q.valvula){if(b4===true){ruim=true;x.push('<b class="critico">'+N+' cheia e a bomba 4 ainda enchendo.</b>')}else if(b4===false)x.push(N+' cheia, bomba 4 parada.');else{duv=true;x.push(N+' cheia, bomba 4 sem leitura.')}}
+     else if(q.aberta===false)x.push(N+' cheia, mas com a V'+q.valvula+' fechada: não entra água nela.');
+     else if(q.aberta===true&&P.length){ruim=true;x.push('<b class="critico">'+N+' cheia e recebendo água (V'+q.valvula+' aberta).</b>')}
+     else if(q.aberta===true)x.push(N+' cheia, V'+q.valvula+' aberta, mas nenhum poço rodando.');
+     else{duv=true;x.push(N+' cheia, V'+q.valvula+' sem leitura: não dá para saber se entra água nela.')}}
+    if(!ch.avaliou)return '<div class="peq" style="margin:4px 0">Agora: aguardando a primeira conferência.</div>';
+    if(!ruim&&!duv)x.push('<b>Nenhuma caixa cheia está recebendo água.</b>');
+    return '<div class="peq" style="margin:4px 0"><b>Agora:</b> '+x.join(' ')+'</div>'})();
+   h+='<div class="peq">Só avisa (em tela cheia) quando uma caixa em '+Math.round(ch.pct)+'% ou mais continua recebendo água por '+ch.min+' min. Bomba ligada enchendo outra caixa não é aviso. Térrea: poços com a V1 aberta. Intermediária: poços com a V2 aberta. Superior: bomba 4.</div>';
    (ch.caixas||[]).forEach(function(q){var ax=q.valvula?(q.aberta===true?' · V'+q.valvula+' aberta':(q.aberta===false?' · V'+q.valvula+' fechada':' · V'+q.valvula+' sem leitura')):'';
-    h+='<div class="peq" style="margin-top:4px"><b>'+esc(q.nome.charAt(0).toUpperCase()+q.nome.slice(1))+'</b>: '+(q.nivel==null?'<b class="critico">sem leitura do nível: não dá para avisar</b>':Math.round(q.nivel)+'%'+(q.nivel>=ch.pct?' (cheia)':''))+ax+(q.alarme?' · <b class="critico">CHEIA E BOMBA LIGADA</b>':(q.cheia_desde?' · cheia com bomba ligada desde '+hora(q.cheia_desde):''))+'</div>'});
+    h+='<div class="peq" style="margin-top:4px"><b>'+esc(q.nome.charAt(0).toUpperCase()+q.nome.slice(1))+'</b>: '+(q.nivel==null?'<b class="critico">sem leitura do nível: não dá para avisar</b>':Math.round(q.nivel)+'%'+(q.nivel>=ch.pct?' (cheia)':''))+ax+(q.alarme?' · <b class="critico">CHEIA E RECEBENDO ÁGUA</b>':(q.cheia_desde?' · cheia e recebendo água desde '+hora(q.cheia_desde):''))+'</div>'});
    h+='<div class="peq" style="margin-top:4px">Bombas agora: '+(ch.bombas||[]).map(function(q){return (q.bomba===4?'bomba 4':'poço '+q.bomba)+' '+(q.roda===true?'rodando':(q.roda===false?'parada':'sem leitura'))}).join(' · ')+'</div>';
    if(ch.pode){
     h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid #e3e8ea"><div class="linha"><b>Desligar pelo disjuntor com a caixa cheia (poços 2 e 3)</b><span class="tag '+(ch.ativa?'ok':'fraco')+'">'+(ch.ativa?'Ligado':'Desligado')+'</span></div>';
