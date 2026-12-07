@@ -36936,7 +36936,7 @@ function aguaManRetrato() {
     bombas: AGUA_TUYA_BOMBAS.map(([n]) => {
       const s = (AGUA_MAN.st && AGUA_MAN.st[n]) || null; const a = (AGUA_DISJ.ap && AGUA_DISJ.ap.get(n)) || null;
       const l = AGUA_DISJ.lidos.get(n) || null;
-      return { bomba: n, na_rede: !!(a && a.ip && a.chave), ligado: aguaManLido(n), tentou: !!l, leu: !!(l && l.ok),
+      return { bomba: n, na_rede: !!(a && a.ip && a.chave), ligado: aguaManLido(n), tentou: !!l, leu: !!(l && l.ok), lido_em: l && l.ok && l.em ? new Date(l.em).toISOString() : null,
         desligado_por: s && s.off ? (s.por || null) : null, desligado_em: s && s.off && s.em ? new Date(s.em).toISOString() : null };
     }),
   };
@@ -37449,14 +37449,19 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else if(lg===false)x+='<button type="button" class="btn2 sec" data-acao="disj-on"'+at+oc+'>Religar disjuntor</button>';
    else x+='<button type="button" class="btn2" data-acao="disj-off"'+at+oc+'>Desligar</button>';
    return '<div style="margin:8px 0">'+x+'</div>'}
+  // o disjuntor lido pela rede da loja depois da leitura da internet, e diferente dela (acabaram de apertar Desligar ou Religar): vale o da rede (dono, 06/12/2026)
+  function tbRede(b,tb){var dj=d.disjuntor,i,q=null;if(!dj||!dj.bombas)return tb;for(i=0;i<dj.bombas.length;i++)if(dj.bombas[i].bomba===b.id)q=dj.bombas[i];
+   if(!q||typeof q.ligado!=='boolean'||!q.lido_em)return tb;var nu=tu&&tu.lidoEm&&!tu.erro?new Date(tu.lidoEm).getTime():0,temNu=!!tb&&!tb.erro&&!tuVelha&&typeof tb.ligado==='boolean';
+   if(temNu&&(tb.ligado===q.ligado||!(new Date(q.lido_em).getTime()>nu)))return tb;
+   var o={},k;if(tb&&!tb.erro)for(k in tb)o[k]=tb[k];o.id=b.id;o.erro=null;o.online=true;o.ligado=q.ligado;o.correnteA=q.ligado?null:0;o.potenciaW=q.ligado?null:0;o._rede=q.lido_em;return o}
   function emManut(id){var i,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===id)return true;return false}
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
   // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026). Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura de até 5 min).
   function vE(n){var lv=l?(n===1?l.v1Aberta:l.v2Aberta):null;if(lv!=null)return lv;var t=d.tuya,i,v=null;if(!t||!t.valvulas||(new Date(d.agora).getTime()-new Date(t.lidoEm).getTime())>5*60000)return null;for(i=0;i<t.valvulas.length;i++)if(t.valvulas[i].id===n)v=t.valvulas[i];return !v||v.erro||v.online===false||v.comando==null?null:!!v.comando}
   function disj(t){if(!t)return '';if(t.erro)return '<div class="peq">Disjuntor: sem leitura ('+esc(t.erro)+')</div>';
-   if(tuVelha)return '<div class="peq">Disjuntor: sem leitura nova desde '+hora(tu.lidoEm)+'</div>';
-   return '<div class="peq">Disjuntor <b>'+(t.ligado==null?'—':(t.ligado?'ligado':'desligado'))+'</b>'+(t.online===false?' · <b class="critico">fora do ar (sem Wi-Fi)</b>':'')+'</div><div class="peq">'+n1(t.tensaoV)+' V · '+(t.potenciaW==null?'—':Math.round(t.potenciaW).toLocaleString('pt-BR'))+' W · '+n2(t.energiaKwh)+' kWh</div><div class="peq">'+(t.temperaturaC==null?'':Math.round(t.temperaturaC)+' °C · ')+(t.fugaMa==null?'':'fuga '+Math.round(t.fugaMa)+' mA · ')+(t.falha?'<b class="critico">disjuntor acusa falha (código '+esc(t.falha)+')</b>':'sem falha no disjuntor')+'</div>'}
+   if(tuVelha&&!t._rede)return '<div class="peq">Disjuntor: sem leitura nova desde '+hora(tu.lidoEm)+'</div>';
+   return (t._rede?'<div class="peq">Estado do disjuntor lido agora pela rede da loja ('+hora(t._rede)+')'+(t.ligado?': corrente e consumo aparecem na próxima leitura.':'.')+'</div>':'')+'<div class="peq">Disjuntor <b>'+(t.ligado==null?'—':(t.ligado?'ligado':'desligado'))+'</b>'+(t.online===false?' · <b class="critico">fora do ar (sem Wi-Fi)</b>':'')+'</div><div class="peq">'+n1(t.tensaoV)+' V · '+(t.potenciaW==null?'—':Math.round(t.potenciaW).toLocaleString('pt-BR'))+' W · '+n2(t.energiaKwh)+' kWh</div><div class="peq">'+(t.temperaturaC==null?'':Math.round(t.temperaturaC)+' °C · ')+(t.fugaMa==null?'':'fuga '+Math.round(t.fugaMa)+' mA · ')+(t.falha?'<b class="critico">disjuntor acusa falha (código '+esc(t.falha)+')</b>':'sem falha no disjuntor')+'</div>'}
   if(pe&&pe.adam){h+='<div class="peq" style="margin-top:6px">Medidor (ADAM): '+(ad?'conversando com a placa':'sem comunicação com a placa')+(pe.versao?' · programa da placa '+esc(pe.versao):'')+'</div>'+(pe.rssi==null?'':(function(r){var n=r>=-60?4:r>=-70?3:r>=-80?2:1,t=['','muito fraco','fraco','bom','ótimo'][n],c=n>=3?'#1f8a4c':n==2?'#b45309':'#b3261e',b='';for(var i=1;i<=4;i++)b+='<i style="display:inline-block;width:5px;height:'+(4+i*3)+'px;margin-right:2px;border-radius:1px;background:'+(i<=n?c:'#cfd8dc')+'"></i>';return '<div class="peq" style="margin-top:4px">Sinal Wi-Fi da placa: '+b+' <b style="color:'+c+'">'+t+'</b> ('+r+' dBm)</div>'})(pe.rssi));
    h+='<details class="mais" id="det-alt"><summary>Altura das caixas cheias</summary><div>Altura de água com a caixa cheia, em metros (é dela que sai o percentual)<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;align-items:center">';
    [['altura_terrea','Térrea'],['altura_intermediaria','Intermediária'],['altura_superior','Superior']].forEach(function(k){h+='<label class="peq">'+k[1]+' <input class="campo" style="width:90px" id="'+k[0]+'" inputmode="decimal" placeholder="ex.: 1,80" value="'+(c[k[0]]>0?String(c[k[0]]).replace('.',','):'')+'"></label>'});
@@ -37468,8 +37473,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var iz=h.lastIndexOf('</div></details>');if(iz>=0)h=h.slice(0,iz)+czh+'</div>'+h.slice(iz)}
   h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):!(tu.bombas&&tu.bombas.length)?'Aguardando a leitura dos disjuntores: o sistema acabou de reiniciar, chega em até 2 minutos.':'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Cada bomba tem o botão Desligar, que age no disjuntor dela pela rede da loja.')+'</div>':'')+'<div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
-   var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
-   if(!l&&!tv){r=tu&&!tu.erro&&!(tu.bombas&&tu.bombas.length)?'Aguardando leitura':'Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
+   var tb=tbRede(b,tuB(b.id)),tv=!!tb&&!tb.erro&&(!tuVelha||!!tb._rede)&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
+   if(tb&&tb._rede&&tb.ligado===true){amp=null;t='ok';r='Disjuntor ligado'}else if(!l&&!tv){r=tu&&!tu.erro&&!(tu.bombas&&tu.bombas.length)?'Aguardando leitura':'Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
    h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+botDisj(b,tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
   h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div>';
   // rodízio dos poços 2 e 3 pelos disjuntores (dono, 05/12/2026) — nasce desligado
