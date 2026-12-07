@@ -208,7 +208,13 @@ export function calcularFolhaMensal(input: {
   /** Faltas do ponto (lib/rh/folha-faltas, `faltasDoMesPorCpf`), só CLT mensal: dia de
    *  trabalho da escala sem batida e sem atestado, já descontada a folga trabalhada na
    *  mesma semana. Desconta o dia + 1 DSR por semana que ficou com falta (04/12/2026). */
-  faltas?: { faltas: string[]; dsr: string[]; compensadas?: { falta: string; folga: string }[] } | null;
+  faltas?: {
+    faltas: string[];
+    dsr: string[];
+    compensadas?: { falta: string; folga: string; porHoras?: boolean }[];
+    /** Horas que faltaram e as horas a mais não cobriram (07/12/2026): sai salário/220 por hora. */
+    descontoMin?: number;
+  } | null;
 }): FolhaCalc {
   if (input.troca) {
     const dividido = calcularComTroca(input, input.troca);
@@ -284,7 +290,11 @@ export function calcularFolhaMensal(input: {
       const vDsr = r2(r2((salario / 30) * (nFaltas + nDsr)) - vFaltas);
       D('FALTAS', 'FALTAS (PONTO)', nFaltas, vFaltas);
       D('DSRFALTA', 'DSR DA SEMANA COM FALTA', nDsr, vDsr);
-      descontoFaltas = r2(vFaltas + vDsr);
+      // Horas que faltaram depois de compensar a falta com as horas a mais (07/12/2026).
+      const hFalta = r2(Math.max(0, input.faltas.descontoMin ?? 0) / 60);
+      const vHorasFalta = hFalta > 0 ? r2(Math.min(hFalta * r2(salario / 220), (salario / 30) * Math.max(0, diasPagos - nFaltas - nDsr))) : 0;
+      if (vHorasFalta > 0) D('HORASFALTA', 'HORAS NÃO TRABALHADAS', hFalta, vHorasFalta);
+      descontoFaltas = r2(vFaltas + vDsr + vHorasFalta);
       baseInss = r2(Math.max(0, baseInss - descontoFaltas));
       const br = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
       if (nFaltas > 0) {
@@ -292,7 +302,13 @@ export function calcularFolhaMensal(input: {
           `Faltas pelo ponto: ${datas.map(br).join(', ')} (${nFaltas} dia${nFaltas > 1 ? 's' : ''}) + DSR de ${nDsr} semana${nDsr === 1 ? '' : 's'} = ${nFaltas + nDsr} dia(s) descontado(s). Foi folga trocada ou atestado? Corrija no ponto do dia.`,
         );
       }
-      const comp = (input.faltas.compensadas ?? []).filter((c) => noPeriodo(c.falta));
+      const compHoras = (input.faltas.compensadas ?? []).filter((c) => noPeriodo(c.falta) && c.porHoras);
+      if (compHoras.length > 0 || vHorasFalta > 0) {
+        avisos.push(
+          `Falta compensada com as horas a mais do mês (banco de horas)${compHoras.length > 0 ? `: ${compHoras.map((c) => br(c.falta)).join(', ')}` : ''}${vHorasFalta > 0 ? `; o que as horas não cobriram sai como ${hFalta.toFixed(2).replace('.', ',')} h não trabalhadas` : ''}.`,
+        );
+      }
+      const comp = (input.faltas.compensadas ?? []).filter((c) => noPeriodo(c.falta) && !c.porHoras);
       if (comp.length > 0) {
         avisos.push(`Falta compensada por folga trabalhada na semana ou no mês (sem desconto): ${comp.map((c) => `${br(c.falta)} (trabalhou a folga de ${br(c.folga)})`).join(', ')}.`);
       }

@@ -56,6 +56,8 @@ const LANCAMENTO_LABEL: Record<string, string> = {
   ajuste: 'Acerto',
   pagamento: 'Horas pagas',
   folga: 'Folga compensada',
+  compensa_falta: 'Falta paga com horas a mais',
+  desconto_folha: 'Horas descontadas na folha',
 };
 const STELANTO_STATUS: Record<string, string> = { ACTIVE: 'ativo', DISABLED: 'desativado' };
 

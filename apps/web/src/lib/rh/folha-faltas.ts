@@ -13,6 +13,13 @@
 // Dia sem linha na escala não vira falta. Quem não bateu ponto nenhum no mês fica
 // de fora (não usa ponto: o salário sai inteiro, como antes). Só conta até ontem.
 //
+// Falta compensada com HORAS a mais (dono 07/12/2026, caso Arleide nov/26: "Sim,
+// compensa"): linha `compensa_falta` no banco de horas (minutos 0, não mexe no saldo,
+// porque o banco já tira o dia sem batida e soma a hora a mais) no dia da falta — o
+// dia não desconta e, sem outra falta na semana, o DSR fica. Linha `desconto_folha`
+// (minutos POSITIVOS, devolve ao banco o que a folha cobrou) com dia dentro do mês:
+// as horas que as horas a mais não cobriram saem como horas na folha (`descontoMin`).
+//
 // O TRCT segue com a conta dele (lib/rh/trct-faltas.ts) — aqui é só a folha mensal.
 
 import { db, schema } from '@concilia/db';
@@ -26,8 +33,14 @@ export interface FaltasFolha {
   /** Um dia por semana que ficou com falta: a data da primeira falta que sobrou. */
   dsr: string[];
   /** Faltas compensadas por folga trabalhada (da mesma semana ou, sobrando, de outra semana do mês). */
-  compensadas: { falta: string; folga: string }[];
+  compensadas: { falta: string; folga: string; porHoras?: boolean }[];
+  /** Minutos que faltaram e saem como horas na folha (linhas `desconto_folha` do banco). */
+  descontoMin?: number;
 }
+
+/** Tipos do banco de horas usados aqui (07/12/2026). */
+export const BANCO_TIPO_COMPENSA_FALTA = 'compensa_falta';
+export const BANCO_TIPO_DESCONTO_FOLHA = 'desconto_folha';
 
 function mais(data: string, n: number): string {
   const [a, m, d] = data.split('-').map(Number);
@@ -58,7 +71,7 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
   const ids = [...cpfDoFunc.keys()];
   if (ids.length === 0) return saida;
 
-  const [batidas, escala, atestados, trocas] = await Promise.all([
+  const [batidas, escala, atestados, trocas, acertos] = await Promise.all([
     db
       .selectDistinct({ funcionarioId: schema.pontoBatida.funcionarioId, dia: schema.pontoBatida.diaOperacional })
       .from(schema.pontoBatida)
@@ -95,7 +108,32 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
       console.error('[folha-faltas] trocas de folga:', e);
       return new Map<string, Map<string, boolean>>();
     }),
+    db
+      .select({
+        funcionarioId: schema.bancoHorasLancamento.funcionarioId,
+        dia: schema.bancoHorasLancamento.dia,
+        minutos: schema.bancoHorasLancamento.minutos,
+        tipo: schema.bancoHorasLancamento.tipo,
+      })
+      .from(schema.bancoHorasLancamento)
+      .where(
+        and(
+          inArray(schema.bancoHorasLancamento.funcionarioId, ids),
+          inArray(schema.bancoHorasLancamento.tipo, [BANCO_TIPO_COMPENSA_FALTA, BANCO_TIPO_DESCONTO_FOLHA]),
+          gte(schema.bancoHorasLancamento.dia, de < ini ? de : ini),
+          lte(schema.bancoHorasLancamento.dia, fim),
+        ),
+      ),
   ]);
+  const compensaHoras = new Set<string>();
+  const descontoMin = new Map<string, number>();
+  for (const a of acertos) {
+    const cpf = cpfDoFunc.get(a.funcionarioId);
+    if (!cpf) continue;
+    const dia = String(a.dia);
+    if (a.tipo === BANCO_TIPO_COMPENSA_FALTA) compensaHoras.add(`${cpf}|${dia}`);
+    else if (dia >= ini && dia <= fim && a.minutos > 0) descontoMin.set(cpf, (descontoMin.get(cpf) ?? 0) + a.minutos);
+  }
 
   // Casa sem batida nenhuma no dia: o dia de trabalho daquela escala não conta.
   const casas = [...new Set(escala.map((e) => e.filialId).filter((x): x is string => !!x))];
@@ -184,6 +222,7 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
     for (const f of sobras) {
       const folgaDoMes = noMes(f) ? folgasDoMes.shift() : undefined;
       if (folgaDoMes) r.compensadas.push({ falta: f, folga: folgaDoMes });
+      else if (compensaHoras.has(`${cpf}|${f}`)) r.compensadas.push({ falta: f, folga: f, porHoras: true });
       else restam.push(f);
     }
     // O que sobra desconta o dia; cada semana que ficou com falta perde 1 DSR.
@@ -200,7 +239,9 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
     r.faltas = r.faltas.filter((d) => d >= ini && d <= fim);
     r.dsr = r.dsr.filter((d) => d >= ini && d <= fim);
     r.compensadas = r.compensadas.filter((c) => c.falta >= ini && c.falta <= fim);
-    if (r.faltas.length > 0 || r.compensadas.length > 0) saida.set(cpf, r);
+    const dMin = descontoMin.get(cpf) ?? 0;
+    if (dMin > 0) r.descontoMin = dMin;
+    if (r.faltas.length > 0 || r.compensadas.length > 0 || dMin > 0) saida.set(cpf, r);
   }
   return saida;
 }
