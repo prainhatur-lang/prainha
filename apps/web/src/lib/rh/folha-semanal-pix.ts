@@ -204,3 +204,54 @@ export async function folhaPessoaContaInterDasContas(contaIds: string[]): Promis
   }
   return out;
 }
+
+/**
+ * Rescisão paga na CONTA Inter da pessoa (dono 07/12/2026, Cauã da Mar: "Sim,
+ * na conta Inter"). A conta da rescisão aparecia em Pagar por Pix sem chave
+ * (a E.B. não tinha chave do Cauã) e a conta Inter da folha não valia porque a
+ * pessoa já saiu (as outras exigem funcionário ATIVO). Sem chave Pix no
+ * cadastro, o destino é a CONTA Inter do arquivo de folha — nunca o CPF como
+ * chave. Só vale pra:
+ *   1. conta ligada a um termo de rescisão não cancelado, como a conta que paga
+ *      a PESSOA: a da E.B. (conta_pagar_empregador_id) ou, sem E.B., a da casa
+ *      (conta_pagar_id) — repasse das casas pra E.B. não entra;
+ *   2. em aberto, não excluída e fora de borderô;
+ *   3. fornecedor com o mesmo CPF do funcionário do termo; e
+ *   4. uma única conta Inter em conta_inter_folha pra esse CPF.
+ * Um Pix por conta. Quem tem chave no cadastro continua indo pela chave.
+ */
+export async function rescisaoContaInterDasContas(contaIds: string[]): Promise<Map<string, FolhaSemanalPix>> {
+  const out = new Map<string, FolhaSemanalPix>();
+  if (contaIds.length === 0) return out;
+  const lista = sql.join(
+    contaIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const rows = (await db.execute(sql`
+    SELECT cp.id::text AS id, ci.cpf AS cpf,
+           min(ci.nome) AS nome,
+           min(ci.conta) AS conta,
+           count(DISTINCT regexp_replace(ci.conta, '[^0-9]', '', 'g'))::int AS contas
+      FROM conta_pagar cp
+      JOIN funcionario_documento d
+        ON d.cancelado_em IS NULL
+       AND (d.conta_pagar_empregador_id = cp.id
+            OR (d.conta_pagar_id = cp.id AND d.conta_pagar_empregador_id IS NULL))
+      JOIN funcionario fu ON fu.id = d.funcionario_id
+      JOIN fornecedor fo ON fo.id = cp.fornecedor_id
+      JOIN conta_inter_folha ci ON ci.cpf = regexp_replace(coalesce(fu.cpf, ''), '[^0-9]', '', 'g')
+     WHERE cp.id IN (${lista})
+       AND cp.bordero_id IS NULL
+       AND cp.data_pagamento IS NULL
+       AND cp.data_delete IS NULL
+       AND regexp_replace(coalesce(fo.cnpj_ou_cpf, ''), '[^0-9]', '', 'g') = ci.cpf
+     GROUP BY cp.id, ci.cpf
+  `)) as unknown as Array<{ id: string; cpf: string; nome: string; conta: string; contas: number }>;
+  for (const r of rows) {
+    if (Number(r.contas) !== 1) continue;
+    const digitos = r.conta.replace(/\D/g, '');
+    if (!/^\d{11}$/.test(r.cpf) || digitos.length < 3) continue;
+    out.set(r.id, { contaId: r.id, cpf: r.cpf, nome: r.nome, conta: digitos, contaFmt: r.conta });
+  }
+  return out;
+}

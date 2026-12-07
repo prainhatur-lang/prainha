@@ -55,7 +55,7 @@ import { urlFotoPedido } from '@/lib/pedido-sem-nota';
 import { recebedorBate } from '@/lib/pix-titular';
 import { rescisoesDasContas, sqlEhRescisao } from '@/lib/rh/rescisao-pix';
 import { folhaMensalDasContas, sqlEhFolhaMensal } from '@/lib/rh/folha-mensal-pix';
-import { destinoContaInter, folhaSemanalChavePixDasContas, folhaPessoaContaInterDasContas, folhaSemanalPixDasContas, funcionarioContaInterDasContas, sqlEhFolhaSemanalPix } from '@/lib/rh/folha-semanal-pix';
+import { destinoContaInter, folhaSemanalChavePixDasContas, folhaPessoaContaInterDasContas, folhaSemanalPixDasContas, funcionarioContaInterDasContas, rescisaoContaInterDasContas, sqlEhFolhaSemanalPix } from '@/lib/rh/folha-semanal-pix';
 import { consumerParado, FORNECEDORES_CONSUMER_NO_PIX } from '@/lib/consumer-contas';
 import { formaEfetiva, gemeasDasContas } from '@/lib/conta-mesma-divida';
 import { sqlAguardaMercadoria } from '@/lib/conta-aguarda-mercadoria';
@@ -435,6 +435,8 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
   const manuaisInter = await funcionarioContaInterDasContas(linhas.map((l) => l.id)).catch(() => new Map<string, { contaFmt: string; nome: string }>());
   // Folha mensal e 13º da pessoa (30/11/2026, "todo mês isso"): sem chave Pix, a conta Inter do cadastro é o destino.
   const folhaPessoaInter = await folhaPessoaContaInterDasContas(linhas.map((l) => l.id)).catch(() => new Map<string, { contaFmt: string; nome: string }>());
+  // Rescisão de quem já saiu (07/12/2026, Cauã: "na conta Inter"): sem chave Pix, a conta Inter do arquivo de folha.
+  const rescisaoInter = await rescisaoContaInterDasContas(linhas.map((l) => l.id)).catch(() => new Map<string, { contaFmt: string; nome: string }>());
   // 13º que vai no arquivo de folha do Inter (dono 30/11/2026, "vai pagar 2 vezes"): sem Pix individual aqui.
   // Se a consulta falhar, trava todas as contas de 13º da tela (melhor sem botão do que pagar em dobro).
   const noArquivo13 = await decimoNoArquivoDasContas(linhas.map((l) => l.id)).catch(
@@ -526,7 +528,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
     if (semanal && !g.contaInterFolha) g.contaInterFolha = { destino: destinoContaInter(semanal.contaFmt), nome: semanal.nome, contaIds: [] };
     if (semanal) g.contaInterFolha?.contaIds?.push(l.id);
     // Conta à mão: mostra a conta Inter como destino, sem juntar lançamentos (contaIds vazio).
-    const manualInter = manuaisInter.get(l.id) ?? folhaPessoaInter.get(l.id);
+    const manualInter = manuaisInter.get(l.id) ?? folhaPessoaInter.get(l.id) ?? rescisaoInter.get(l.id);
     if (manualInter && !g.contaInterFolha) g.contaInterFolha = { destino: destinoContaInter(manualInter.contaFmt), nome: manualInter.nome, contaIds: [] };
     g.contas.push({
       id: l.id,
