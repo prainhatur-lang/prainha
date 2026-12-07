@@ -35313,7 +35313,7 @@ async function aguaAvaliarDisjuntores() {
       continue;
     }
     // desligado pelo próprio rodízio (vez do outro poço, ou poço seco em espera): não é desarme
-    if (desligado && !falha && !fuga && (aguaRodizioDesligou(b.id) || aguaSecoDesligou(b.id) || aguaCheiaDesligou(b.id))) {
+    if (desligado && !falha && !fuga && (aguaRodizioDesligou(b.id) || aguaSecoDesligou(b.id) || aguaCheiaDesligou(b.id) || aguaManDesligou(b.id))) {
       await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
       continue;
     }
@@ -35432,6 +35432,7 @@ async function apiAguaEstado() {
     rodizio: aguaRodizioRetrato(),
     seco: aguaSecoRetrato(),
     cheia: aguaCheiaRetrato(),
+    disjuntor: aguaManRetrato(),
     troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por, erro: aguaTroca.erro || null,
       faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
     nuvem: { ligada: !!(FILIAL_ID && PAGAR_MESA_SECRET), ultimoEnvio: (await cfgGet('agua_nuvem_em', '')) || null, pendentes: pend },
@@ -36139,6 +36140,7 @@ async function aguaDisjRodada() {
         else if (e && e.semConexao) { const a = AGUA_DISJ.ap.get(n); if (a) a.ip = ''; }
       }
     }
+    await aguaManConferir().catch(() => {});
     await aguaSecoPasso();
     await aguaRodizioPasso();
   } catch (e) { console.error('[agua] leitura dos disjuntores pela rede falhou:', e && e.message); }
@@ -36240,8 +36242,10 @@ function aguaRodizioFeito(st, d, cfg, agora) {
 }
 // manda liga/desliga ao disjuntor n pela rede da loja e confere relendo. Só os poços do rodízio.
 // Registra em agua_comandos. A chave local nunca vai pra log nem pra nuvem.
-async function aguaDisjMandar(n, ligar, motivo, por = 'rodízio') {
-  if (!AGUA_ROD_POCOS.includes(n)) throw new Error('disjuntor fora do rodízio');
+async function aguaDisjMandar(n, ligar, motivo, por = 'rodízio', botao = false) {
+  // automação (rodízio, a seco, caixa cheia) segue só nos poços 2 e 3; o botão da tela (gerente) vale pros quatro
+  if (botao ? !AGUA_TUYA_BOMBAS.some(([id]) => id === n) : !AGUA_ROD_POCOS.includes(n)) throw new Error('disjuntor fora do rodízio');
+  const ponto = aguaDisjPonto(n);
   let ok = false, erro = '';
   try {
     const a = AGUA_DISJ.ap && AGUA_DISJ.ap.get(n);
@@ -36249,7 +36253,7 @@ async function aguaDisjMandar(n, ligar, motivo, por = 'rodízio') {
     if (!a.ip) throw new Error('disjuntor não encontrado na rede da loja');
     const se = await aguaRedeSessao(a.ip, a.chave);
     try {
-      const corpo = Buffer.from(JSON.stringify({ protocol: 5, t: Math.floor(Date.now() / 1000), data: { dps: { 1: !!ligar } } }));
+      const corpo = Buffer.from(JSON.stringify({ protocol: 5, t: Math.floor(Date.now() / 1000), data: { dps: { [ponto]: !!ligar } } }));
       const r = await se.pede(0x0d, Buffer.concat([Buffer.from('3.5'), Buffer.alloc(12), corpo]));
       const cod = r.dados.length >= 4 ? r.dados.readUInt32BE(0) : -1;
       if (cod !== 0) throw new Error('o disjuntor recusou o comando (código ' + cod + ')');
@@ -36257,13 +36261,13 @@ async function aguaDisjMandar(n, ligar, motivo, por = 'rodízio') {
     await aguaEspera(1500);
     const dps = await aguaDisjLer(n);
     AGUA_DISJ.lidos.set(n, { ok: true, dps, erro: null, em: Date.now() });
-    if (dps['1'] !== !!ligar) throw new Error('o disjuntor não confirmou o comando');
+    if (dps[ponto] !== !!ligar) throw new Error('o disjuntor não confirmou o comando');
     ok = true;
   } catch (e) { erro = String((e && e.message) || e).replace(/válvula/g, 'disjuntor').slice(0, 160); }
   await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
     VALUES (${ligar ? 'disjuntor_ligar' : 'disjuntor_desligar'}, ${n}, ${por}, 'loja', now(),
       ${(ok ? 'feito' : 'falhou: ' + erro) + ' · ' + String(motivo || '').slice(0, 160)}, ${ok})`;
-  if (!ok) throw new Error('poço ' + n + ': ' + erro);
+  if (!ok) throw new Error((n === 4 ? 'bomba 4' : 'poço ' + n) + ': ' + erro);
 }
 async function aguaRodizioSalvar() {
   const R = AGUA_ROD;
@@ -36304,7 +36308,7 @@ async function aguaRodizioPasso() {
         amp: dps && Number.isFinite(Number(dps['18'])) ? Number(dps['18']) / 100 : null,
         manut: !!b.manutencao_desde,
         limite: AGUA_SECO.ativo || b.limite_corrente_baixa == null ? null : Number(b.limite_corrente_baixa),
-        fora: aguaSecoFora(n) || aguaCheiaDesligou(n),
+        fora: aguaSecoFora(n) || aguaCheiaDesligou(n) || aguaManDesligou(n),
       };
     }
     const d = aguaRodizioDecidir(R.st, lei, cfg, agora);
@@ -36891,6 +36895,89 @@ async function apiAguaCheia(b, quem) {
     VALUES ('caixa_cheia', ${por}, 'loja', now(), ${txt.slice(0, 300)}, true)`;
   return { ok: true, cheia: aguaCheiaRetrato() };
 }
+// ---- BOTÃO DESLIGAR / RELIGAR EM CADA BOMBA (dono, 06/12/2026) ----------------
+// "Se tem como desligar no da Tuya, tem como desligar também no Concilia. Botar um botão em cada um."
+// Vale pros quatro disjuntores (poços 1, 2, 3 e bomba 4), pela rede da loja, só por gerente, na tela da loja.
+// É só o botão: nenhuma automação passa a comandar o poço 1 nem a bomba 4. O que o botão desligou fica
+// desligado até alguém religar: rodízio, proteção a seco e caixa cheia largam esse disjuntor.
+// Ponto de liga/desliga: 1 nos "Reclosing Protector" (bombas 2, 3 e 4) e 16 no "Breaker" (poço 1).
+const AGUA_MAN = { st: null, salvo: '' };
+function aguaDisjPonto(n) { return n === 1 ? '16' : '1'; }
+function aguaManDesligou(n) { const s = AGUA_MAN.st ? AGUA_MAN.st[n] : null; return !!(s && s.off); }
+async function aguaManCarregar() {
+  if (AGUA_MAN.st) return;
+  let st = null;
+  try { st = JSON.parse((await cfgGet('agua_disj_botao', '')) || 'null'); } catch { st = null; }
+  if (!st || typeof st !== 'object' || Array.isArray(st)) st = {};
+  AGUA_MAN.st = st; AGUA_MAN.salvo = JSON.stringify(st);
+}
+async function aguaManSalvar() {
+  if (!AGUA_MAN.st) return;
+  const t = JSON.stringify(AGUA_MAN.st);
+  if (t !== AGUA_MAN.salvo) { await cfgSet('agua_disj_botao', t); AGUA_MAN.salvo = t; }
+}
+// o que a rede da loja leu do disjuntor n: true ligado, false desligado, null sem leitura boa (2 min)
+function aguaManLido(n) {
+  const l = AGUA_DISJ.lidos.get(n);
+  if (!l || !l.ok || !l.dps || Date.now() - l.em > 120000) return null;
+  const v = l.dps[aguaDisjPonto(n)];
+  return typeof v === 'boolean' ? v : null;
+}
+// religaram por fora (aplicativo da Tuya, ou à mão no quadro): a marca do botão sai
+async function aguaManConferir() {
+  await aguaManCarregar();
+  for (const [n] of AGUA_TUYA_BOMBAS) if (aguaManDesligou(n) && aguaManLido(n) === true) delete AGUA_MAN.st[n];
+  await aguaManSalvar();
+}
+function aguaManRetrato() {
+  return {
+    pode: aguaTrocaPode(),
+    bombas: AGUA_TUYA_BOMBAS.map(([n]) => {
+      const s = (AGUA_MAN.st && AGUA_MAN.st[n]) || null; const a = (AGUA_DISJ.ap && AGUA_DISJ.ap.get(n)) || null;
+      return { bomba: n, na_rede: !!(a && a.ip && a.chave), ligado: aguaManLido(n),
+        desligado_por: s && s.off ? (s.por || null) : null, desligado_em: s && s.off && s.em ? new Date(s.em).toISOString() : null };
+    }),
+  };
+}
+async function apiAguaDisjuntor(b, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
+  const n = Number(b && b.bomba);
+  if (!AGUA_TUYA_BOMBAS.some(([id]) => id === n)) return { ok: false, erro: 'Bomba inválida.' };
+  const acao = String((b && b.acao) || '');
+  if (acao !== 'desligar' && acao !== 'ligar') return { ok: false, erro: 'Ação inválida.' };
+  const ligar = acao === 'ligar';
+  const por = String(quem || '').slice(0, 60);
+  const nome = n === 4 ? 'bomba 4' : 'poço ' + n;
+  await aguaManCarregar(); await aguaRodizioCarregar(); await aguaSecoCarregar(); await aguaCheiaCarregar();
+  if (ligar) {
+    const r = await sql`SELECT manutencao_desde FROM agua_bombas WHERE id=${n}`;
+    if (r[0] && r[0].manutencao_desde) return { ok: false, erro: 'O ' + nome + ' está em manutenção. Tire da manutenção antes de religar.' };
+    if (aguaSecoFora(n)) return { ok: false, erro: 'O ' + nome + ' foi desligado pela proteção de bomba a seco. Confira o poço e use o botão Liberar.' };
+    if (aguaCheiaDesligou(n)) return { ok: false, erro: 'O ' + nome + ' foi desligado porque a caixa está cheia: religa sozinho quando a caixa baixar.' };
+  }
+  // os disjuntores aceitam uma conversa por vez: espera a leitura da rede terminar (até 20 s)
+  for (let i = 0; i < 8 && AGUA_DISJ.rodando; i++) await aguaEspera(2500);
+  if (AGUA_DISJ.rodando) return { ok: false, erro: 'Os disjuntores estão ocupados com outra leitura. Tente de novo em instantes.' };
+  AGUA_DISJ.rodando = true;
+  try {
+    await aguaDisjCarregar();
+    await aguaDisjMandar(n, ligar, 'botão da tela', por || 'gerente', true);
+  } catch (e) {
+    return { ok: false, erro: 'Não ' + (ligar ? 'ligou' : 'desligou') + ' — ' + String((e && e.message) || e).slice(0, 200), disjuntor: aguaManRetrato() };
+  } finally { AGUA_DISJ.rodando = false; }
+  if (ligar) delete AGUA_MAN.st[n];
+  else {
+    AGUA_MAN.st[n] = { off: true, por, em: Date.now() };
+    // desligado no botão: as automações largam esse disjuntor (não religam sozinhas)
+    const rp = AGUA_ROD.st && AGUA_ROD.st.p ? AGUA_ROD.st.p[n] : null; if (rp && rp.off) rp.off = null;
+    const sp = AGUA_SECO.st && AGUA_SECO.st.p ? AGUA_SECO.st.p[n] : null; if (sp && sp.off) { sp.off = false; sp.ate = 0; }
+    const cp = AGUA_CHEIA.st && AGUA_CHEIA.st.p ? AGUA_CHEIA.st.p[n] : null; if (cp && cp.off) cp.off = false;
+    await aguaRodizioSalvar(); await aguaSecoSalvar(); await aguaCheiaSalvar();
+  }
+  await aguaManSalvar();
+  return { ok: true, disjuntor: aguaManRetrato() };
+}
 function aguaDisjRetrato() {
   if (!AGUA_DISJ.ap) return undefined;
   return AGUA_TUYA_BOMBAS.map(([n]) => {
@@ -36909,6 +36996,7 @@ function aguaDisjIniciar() {
   if (!aguaTrocaPode() || AGUA_DISJ.relogio) return;
   AGUA_DISJ.relogio = setInterval(() => { aguaDisjRodada().catch(() => {}); }, 60000);
   setTimeout(() => { aguaDisjRodada().catch(() => {}); }, 20000);
+  aguaManCarregar().catch(() => {});
   setInterval(() => { aguaSecoRapido().catch(() => {}); }, 10000);
 }
 async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
@@ -37245,6 +37333,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var sv=prompt(st==='a'?'Poço '+sp+': corrente MÍNIMA com a bomba puxando água, em ampères. Abaixo dela a bomba é tratada como rodando sem água. Ponha um valor entre a corrente normal e a corrente a seco. Em branco tira o limite.':'Poço '+sp+': potência MÍNIMA com a bomba puxando água, em watts. Abaixo dela a bomba é tratada como rodando sem água. Ponha um valor entre a potência normal e a potência a seco. Em branco tira o limite.',b.getAttribute('data-atual')||'');
    if(sv===null)return;mandar('/api/agua/seco',{limite:{bomba:sp,tipo:st,valor:sv}},'Limite do poço '+sp+' salvo.');return}
   if(a==='seco-liberar'){var sl=Number(b.getAttribute('data-poco'));if(!confirm('Liberar o poço '+sl+'? O sistema zera as tentativas e, com a proteção ligada, religa o disjuntor dele. Só libere depois de conferir o poço.'))return;mandar('/api/agua/seco',{liberar:sl},'Poço '+sl+' liberado.');return}
+  if(a==='disj-off'){var jn=Number(b.getAttribute('data-bomba')),jm=b.getAttribute('data-nome')||('bomba '+jn);if(!confirm('DESLIGAR o disjuntor de '+jm+'?\\n\\nA bomba para na hora e fica parada até alguém religar por aqui, pelo aplicativo da Tuya ou no quadro. Nada religa sozinho.'+(jn===4?'\\n\\nSem a bomba 4 a caixa superior deixa de receber água.':'')))return;mandar('/api/agua/disjuntor',{bomba:jn,acao:'desligar'},jm+': disjuntor desligado.');return}
+  if(a==='disj-on'){var kn=Number(b.getAttribute('data-bomba')),km=b.getAttribute('data-nome')||('bomba '+kn);if(!confirm('RELIGAR o disjuntor de '+km+'?\\n\\nCom o disjuntor ligado a bomba volta a obedecer à boia e pode partir na hora. Confira antes por que ela foi desligada.'))return;mandar('/api/agua/disjuntor',{bomba:kn,acao:'ligar'},km+': disjuntor religado.');return}
   if(a==='cheia-on'){if(!confirm('LIGAR o desligamento com a caixa cheia? A partir de agora, com a térrea ou a intermediária cheia, a válvula dela aberta e o poço 2 ou 3 ainda rodando, o sistema DESLIGA o disjuntor desse poço e religa quando a caixa baixar. O poço 1 e a bomba 4 continuam só com aviso.'))return;mandar('/api/agua/cheia',{ativo:true},'Desligar com a caixa cheia: ligado.');return}
   if(a==='cheia-off'){if(!confirm('DESLIGAR o desligamento com a caixa cheia? O sistema volta a só avisar. Poço que ele desligou NÃO é religado: religue à mão.'))return;mandar('/api/agua/cheia',{ativo:false},'Desligar com a caixa cheia: desligado.');return}
   if(a==='rod-on'){if(!confirm('LIGAR o rodízio dos poços 2 e 3? A partir de agora o sistema liga e desliga os disjuntores desses dois poços sozinho: deixa um ligado por vez e troca quando a bomba para. O poço 1 fica como está.'))return;mandar('/api/agua/rodizio',{ativo:true},'Rodízio ligado.');return}
@@ -37348,6 +37438,14 @@ h1{color:#0b4f63;letter-spacing:.2px}
   function manut(b){var i,m=null,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===b.id)m=a[i];
    if(m)return '<div class="peq" style="margin:6px 0"><span class="tag aviso">Desativada · em manutenção</span> desde '+hora(m.desde)+(m.por?', por '+esc(m.por):'')+(m.motivo?' · '+esc(m.motivo):'')+'. Alarme do disjuntor calado. O rodízio do quadro não muda: chave em 0.</div><button type="button" class="btn2 sec" data-acao="manut-off" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Reativar (tirar da manutenção)</button>';
    return '<button type="button" class="btn2 sec" data-acao="manut-on" data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'')+'>Desativar (em manutenção)</button>'}
+  function botDisj(b,tb){var dj=d.disjuntor;if(!dj||!dj.pode)return '';var i,q=null;for(i=0;i<dj.bombas.length;i++)if(dj.bombas[i].bomba===b.id)q=dj.bombas[i];if(!q)return '';
+   var lg=q.ligado;if(lg==null&&tb&&!tb.erro&&!tuVelha&&typeof tb.ligado==='boolean')lg=tb.ligado;
+   var oc=OCUPADO?' disabled':'',at=' data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"',x='';
+   if(q.desligado_por||q.desligado_em)x+='<div class="peq"><b>Desligada pelo botão</b>'+(q.desligado_por?' por '+esc(q.desligado_por):'')+(q.desligado_em?' às '+hora(q.desligado_em):'')+'. Fica parada até religar.</div>';
+   if(!q.na_rede)x+='<div class="peq">Disjuntor não encontrado na rede da loja agora: o botão pode falhar.</div>';
+   if(lg===false)x+='<button type="button" class="btn2 sec" data-acao="disj-on"'+at+oc+'>Religar disjuntor</button>';
+   else x+='<button type="button" class="btn2" data-acao="disj-off"'+at+oc+'>Desligar</button>';
+   return '<div style="margin:8px 0">'+x+'</div>'}
   function tuB(id){var i,a=tu?tu.bombas:[];for(i=0;i<a.length;i++)if(a[i].id===id)return a[i];return null}
   function tuV(id){var i,a=tu?tu.valvulas:[],v=null;for(i=0;i<a.length;i++)if(a[i].id===id)v=a[i];if(!v)return '—';if(v.erro||tuVelha)return 'sem leitura';if(v.online===false)return 'fora do ar';return v.comando==null?'—':(v.comando?'comando ligado':'comando desligado')}
   // V1 (térrea) = Válvula 01, V2 (irrigação) = Válvula 02; ligada = aberta (dono, 28/11/2026). Vale a leitura do quadro; sem ela, o último comando da válvula inteligente (leitura de até 5 min).
@@ -37364,11 +37462,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
    [['terrea','Térrea',0],['intermediaria','Intermediária',1],['superior','Superior',2]].forEach(function(k){var z=c['zero_'+k[0]],al=c['altura_'+k[0]],q=ad?ad.canais[k[2]]:null,tem=q&&q.estado==='ok'&&q.valor!=null;
     czh+='<div class="peq" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="min-width:150px"><b>'+k[1]+'</b>: '+(z>0?'vazia em '+n2(z)+' m (marcado)':(vm&&al>0?'vazia em '+n2(al*vm/100)+' m (volume morto)':'vazia só no fundo'))+(tem?' · agora '+n2(q.valor)+' m':'')+'</span><button type="button" class="btn2 sec" data-acao="vazia-agora" data-caixa="'+k[0]+'" data-nome="'+k[1]+'"'+(tem?'':' disabled')+'>Está vazia agora</button><button type="button" class="btn2 sec" data-acao="vazia-mao" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Informar à mão</button>'+(z>0?'<button type="button" class="btn2 sec" data-acao="vazia-tirar" data-caixa="'+k[0]+'" data-nome="'+k[1]+'">Tirar</button>':'')+'</div>'});
    var iz=h.lastIndexOf('</div></details>');if(iz>=0)h=h.slice(0,iz)+czh+'</div>'+h.slice(iz)}
-  h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Só leitura: daqui não se liga nem desliga bomba.')+'</div>':'')+'<div class="bombas">';
+  h+='</div><div class="card"><h2>Bombas</h2>'+(tu?'<div class="peq" style="margin:-4px 0 10px">'+(tu.erro?'Disjuntores inteligentes sem leitura: '+esc(tu.erro):'Tensão, corrente e consumo lidos dos disjuntores inteligentes em '+hora(tu.lidoEm)+' (pela internet). Cada bomba tem o botão Desligar, que age no disjuntor dela pela rede da loja.')+'</div>':'')+'<div class="bombas">';
   d.bombas.forEach(function(b){var amp=l?l.correntes[b.id]:null,t='fraco',r='Parada';
    var tb=tuB(b.id),tv=!!tb&&!tb.erro&&!tuVelha&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
    if(!l&&!tv){r='Sem leitura'}else if(b.falha){t='critico';r='Desarmada'}else if((amp||0)>cz){t='ok';r='Ligada'}else if(tv&&tb.ligado===false){t='aviso';r='Disjuntor desligado'}else if(!b.liberada){t='aviso';r='Bloqueada'}else if(amp==null){r='Sem leitura'}
-   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
+   h+='<div class="bomba l-'+t+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+t+'">'+r+'</span></div><div class="amp">'+n1(amp)+' A</div><div class="peq">Fases '+esc(b.fases||'—')+' · chave em '+(b.modo==='auto'?'Automático':(b.modo==='manual'?'Manual':'0'))+(b.falha?' · '+esc(String(b.falha).replace(/_/g,' '))+', tentativa '+b.tentativas+' de '+mt:'')+'</div>'+disj(tb)+manut(b)+botDisj(b,tb)+'<button type="button" disabled title="Ligar em manual só é possível na chave do quadro">Ligar em manual pelo sistema</button></div>'});
   h+='</div><div class="peq" style="margin-top:10px">Manual pelo sistema: não disponível. Só na chave do quadro.</div>';
   // rodízio dos poços 2 e 3 pelos disjuntores (dono, 05/12/2026) — nasce desligado
   if(d.rodizio){var ro=d.rodizio,dz=OCUPADO?' disabled':'';
@@ -38400,6 +38498,14 @@ const server = http.createServer(async (req, res) => {
       if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
       if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
       return res.end(JSON.stringify(await apiAguaSeco((await readBody(req)) || {}, g.nome || g.login)));
+    }
+    // botão Desligar / Religar de cada bomba, pelo disjuntor — só gerente, só POST
+    if (p === '/api/agua/disjuntor') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      return res.end(JSON.stringify(await apiAguaDisjuntor((await readBody(req)) || {}, g.nome || g.login)));
     }
     // desligar pelo disjuntor com a caixa cheia — só gerente, só POST
     if (p === '/api/agua/cheia') {
