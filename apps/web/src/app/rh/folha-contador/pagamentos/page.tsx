@@ -24,6 +24,7 @@ import {
 import { BuscarExtrato } from './buscar-extrato';
 import { linhasArquivoInter } from '@/lib/rh/arquivo-pagamento-folha';
 import { hojeBr } from '@/lib/datas';
+import { contaInterDoPagador } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { rateioFolhaPelasHoras } from '@/lib/eb/rateio-horas';
 
 export const dynamic = 'force-dynamic';
@@ -78,7 +79,13 @@ export default async function PagamentosFolhaContadorPage(props: { searchParams:
   // Desde 05/11/2026 confere a NOSSA folha ("vou pagar pela nossa folha"). Dono
   // 06/11/2026: "retira tudo que for de contador" — a vista do contador saiu da tela.
   const fonte = 'nossa' as 'nossa' | 'contador';
-  const comp = sp.comp && competencias.includes(sp.comp) ? sp.comp : compsContador[0] ?? mesPassado;
+  // Abre no mês mais recente (o que se paga agora), não no último do contador:
+  // dono 07/12/2026 abriu em Outubro querendo gerar o arquivo de Novembro.
+  const compPadrao = [compsContador[0], mesPassado].filter((c): c is string => !!c).sort().reverse()[0] ?? mesPassado;
+  const comp = sp.comp && competencias.includes(sp.comp) ? sp.comp : compPadrao;
+  // Conta do Inter de cada empresa já preenchida (a mesma que o 13º usa; dono
+  // 07/12/2026: "ja tinha pedido para colocar a conta"). Continua editável.
+  const [contaInterEb, contaInterPrainha] = await Promise.all([contaInterDoPagador('EB'), contaInterDoPagador('PRAINHA')]);
 
   const configurado = extratoEmpresaConfigurado(sigla);
   const resumo = await resumoExtratoEmpresa(sigla);
@@ -174,7 +181,7 @@ export default async function PagamentosFolhaContadorPage(props: { searchParams:
                 </label>
                 <label className="text-xs text-slate-600">
                   Conta corrente do Inter da E.B. (obrigatório)
-                  <input name="conta" required placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
+                  <input name="conta" required defaultValue={contaInterEb} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                 </label>
                 <button className="rounded-lg border border-orange-300 bg-white px-3 py-1.5 text-sm font-medium text-orange-800 hover:bg-orange-100">
                   🟠 Arquivo do Inter (folha de pagamento) — todas: {inter.pagar.length} pessoas, {brl(totalInter)}
@@ -234,7 +241,7 @@ export default async function PagamentosFolhaContadorPage(props: { searchParams:
                 </label>
                 <label className="text-xs text-slate-600">
                   Conta corrente do Inter da Prainha (obrigatório)
-                  <input name="conta" required placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
+                  <input name="conta" required defaultValue={contaInterPrainha} placeholder="00000000-0" className="mt-0.5 block w-36 rounded border border-slate-300 px-2 py-1 text-sm" />
                 </label>
                 <button className="rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-sm font-medium text-sky-800 hover:bg-sky-100">
                   🔵 Arquivo do Inter da Prainha — todas: {interPrainha.pagar.length} pessoas, {brl(totalInterPrainha)}
