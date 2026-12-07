@@ -28,6 +28,7 @@ import { rescisoesDasContas } from '@/lib/rh/rescisao-pix';
 import { folhaMensalDasContas } from '@/lib/rh/folha-mensal-pix';
 import { decimoNoArquivoDasContas } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { travaDecimo } from '@/lib/rh/pagamento-decimo-travas';
+import { travaSalario } from '@/lib/rh/folha-salario-arquivo';
 import { relatorioPagamentoDecimo } from '@/lib/rh/decimo-terceiro-pagamentos';
 import { destinoContaInter, folhaPessoaContaInterDasContas, folhaSemanalChavePixDasContas, folhaSemanalPixDasContas, funcionarioContaInterDasContas } from '@/lib/rh/folha-semanal-pix';
 import { consumerParado, FORNECEDORES_CONSUMER_NO_PIX } from '@/lib/consumer-contas';
@@ -116,6 +117,9 @@ export async function POST(req: Request) {
   // e casa sem repasse não levam Pix — vale também no "Pagar todos". Conferido de novo dentro da trava.
   const trava13 = await travaDecimo(contaIds);
   if (trava13) return NextResponse.json({ error: `${trava13} O Pix NÃO foi enviado.`, trava13: true }, { status: 409 });
+  // Salário que está no arquivo de folha do Inter (dono 07/12/2026, "para não pagar 2 vezes").
+  const travaSal = await travaSalario(contaIds);
+  if (travaSal) return NextResponse.json({ error: `${travaSal} O Pix NÃO foi enviado, pra não pagar duas vezes.` }, { status: 409 });
   if (parsed.data.lote13) {
     // O débito do arquivo já apareceu no extrato? Então quem vai no arquivo já recebeu.
     const refs = await db
@@ -265,6 +269,8 @@ export async function POST(req: Request) {
     if (presas.length > 0) return { tipo: 'presa' as const };
     const trava = await travaDecimo(contaIds, tx);
     if (trava) return { tipo: 'trava13' as const, msg: trava };
+    const travaSalTx = await travaSalario(contaIds, tx);
+    if (travaSalTx) return { tipo: 'trava13' as const, msg: travaSalTx };
 
     let saldo: SaldoParaPix;
     try {

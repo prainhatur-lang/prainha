@@ -41,6 +41,8 @@ export interface PedidoPix {
   jaPagaPorGemea?: boolean;
   /** 13º que vai no arquivo de folha do Inter (30/11/2026): sem Pix individual, pra não pagar duas vezes. */
   noArquivoFolha?: boolean;
+  /** Salário que está num arquivo de folha do Inter já gerado (07/12/2026): sem Pix individual. */
+  noArquivoSalario?: boolean;
   /** Boleto desta conta já pago no Inter (26/10/2026): baixa pronta. */
   boletoInter?: {
     codigo: string;
@@ -330,7 +332,7 @@ function AvisoGemeas({ conta, podeMarcar }: { conta: PedidoPix; podeMarcar: bool
 
 /** Conta que não pode sair por Pix agora: boleto, ou gêmea já paga (vinculada ou sem conferir). */
 function bloqueiaPix(c: PedidoPix) {
-  return c.forma === 'boleto' || !!c.jaPagaPorGemea || (c.gemeas ?? []).some((g) => g.paga) || !!c.aguardaMercadoria || !!c.noArquivoFolha;
+  return c.forma === 'boleto' || !!c.jaPagaPorGemea || (c.gemeas ?? []).some((g) => g.paga) || !!c.aguardaMercadoria || !!c.noArquivoFolha || !!c.noArquivoSalario;
 }
 
 export interface GrupoPedidos {
@@ -740,6 +742,15 @@ export function GrupoPix({
                   title="Esta pessoa tem conta Inter e é paga no arquivo de folha do Inter (um lote só). Sem Pix individual aqui, pra não pagar duas vezes."
                 >
                   🗂 vai no arquivo de folha
+                </a>
+              )}
+              {c.noArquivoSalario && (
+                <a
+                  href="/rh/folha-contador/pagamentos"
+                  className="shrink-0 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900 underline"
+                  title="O salário desta pessoa está no arquivo de folha do Inter já gerado. Sem Pix aqui, pra não pagar duas vezes. Se o arquivo não foi enviado, descarte-o em Folha mensal → Pagamentos."
+                >
+                  🗂 no arquivo de salário
                 </a>
               )}
               {c.aguardaMercadoria && (

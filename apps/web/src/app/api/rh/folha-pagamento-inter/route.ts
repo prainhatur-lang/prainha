@@ -14,6 +14,7 @@ import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
 import { linhasArquivoInter, PAGADOR_FOLHA } from '@/lib/rh/arquivo-pagamento-folha';
 import { hojeBr } from '@/lib/datas';
+import { registrarArquivoSalario } from '@/lib/rh/folha-salario-arquivo';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -51,6 +52,20 @@ export async function GET(req: Request) {
     comp,
     empresa,
   );
+
+  // Trava (dono 07/12/2026, "para não pagar 2 vezes"): o arquivo fica registrado e
+  // quem está nele não recebe Pix pelo Pagar por Pix até a baixa ou o descarte.
+  // Salário não lançado, já pago, em mãos ou com Pix no banco = não sai arquivo.
+  if (pagar.length) {
+    const reg = await registrarArquivoSalario({
+      empresa,
+      comp,
+      dataDebito: data,
+      linhas: pagar.map((l) => ({ casaId: l.casaId, nome: l.nome, cpf: l.cpf, valor: l.valor })),
+      usuario: { id: auth.user.id, email: auth.user.email },
+    });
+    if (!reg.ok) return NextResponse.json({ error: `Arquivo NÃO gerado: ${reg.erro}` }, { status: 409 });
+  }
 
   // Mesma pessoa em duas casas = uma linha só no lote.
   const porCpf = new Map<string, { nome: string; cpf: string; conta: string; valor: number }>();

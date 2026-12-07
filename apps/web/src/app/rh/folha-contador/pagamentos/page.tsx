@@ -26,6 +26,7 @@ import { linhasArquivoInter } from '@/lib/rh/arquivo-pagamento-folha';
 import { hojeBr } from '@/lib/datas';
 import { contaInterDoPagador } from '@/lib/rh/decimo-terceiro-arquivo-inter';
 import { rateioFolhaPelasHoras } from '@/lib/eb/rateio-horas';
+import { lotesSalarioAtivos } from '@/lib/rh/folha-salario-arquivo';
 
 export const dynamic = 'force-dynamic';
 
@@ -123,6 +124,8 @@ export default async function PagamentosFolhaContadorPage(props: { searchParams:
   // "como faço pra pagar Prainha e EB do Prainha"): sai pelo Inter da Prainha.
   const interPrainha = comp ? await linhasArquivoInter(filialIds, comp, 'PRAINHA') : null;
   const totalInterPrainha = interPrainha ? interPrainha.pagar.reduce((t, l) => t + l.valor, 0) : 0;
+  // Arquivos de salário já gerados e ainda em aberto (07/12/2026, "para não pagar 2 vezes").
+  const lotesSalario = comp ? await lotesSalarioAtivos(comp).catch(() => []) : [];
 
   return (
     <main className="min-h-screen bg-slate-50">
@@ -147,6 +150,48 @@ export default async function PagamentosFolhaContadorPage(props: { searchParams:
                 Uma aba por casa com conta e líquido; quem tem conta em nome de outra pessoa vai pra aba “Não pagar”.
               </span>
             </p>
+          )}
+          {comp && lotesSalario.length > 0 && (
+            <div className="mt-3 rounded-lg border border-slate-300 bg-white p-3 text-sm">
+              <p className="text-xs font-semibold text-slate-800">Arquivos de salário já gerados — {nomeComp(comp)}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Quem está num arquivo destes não recebe Pix pelo Pagar por Pix, pra não pagar duas vezes. Depois de pago no Inter, dê a baixa
+                normalmente. Se o arquivo não foi enviado ao banco, descarte: a pessoa volta a poder receber por Pix.
+              </p>
+              <ul className="mt-2 space-y-2">
+                {lotesSalario.map((l) => (
+                  <li key={l.id} className="flex flex-wrap items-center gap-2 rounded border border-slate-200 px-2 py-1.5">
+                    <span className="font-medium text-slate-800">{l.empresa === 'PRAINHA' ? 'Inter da Prainha' : 'Inter da E.B.'}</span>
+                    <span className="text-xs text-slate-600">
+                      {l.itens.length} pessoas · {brl(l.total)}
+                      {l.dataDebito ? ` · débito ${fmtDia(l.dataDebito)}` : ''} · gerado {l.quando}
+                      {l.quem ? ` por ${l.quem}` : ''} · {l.abertos} sem baixa
+                    </span>
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${l.status === 'ENVIADO' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                      {l.status === 'ENVIADO' ? 'enviado ao Inter' : 'gerado, envio não confirmado'}
+                    </span>
+                    <span className="ml-auto flex gap-1">
+                      {l.status === 'GERADO' && (
+                        <form action="/api/rh/folha-arquivo-salario" method="post">
+                          <input type="hidden" name="id" value={l.id} />
+                          <input type="hidden" name="status" value="ENVIADO" />
+                          <input type="hidden" name="comp" value={comp} />
+                          <button className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800 hover:bg-emerald-100">Enviei ao Inter</button>
+                        </form>
+                      )}
+                      <form action="/api/rh/folha-arquivo-salario" method="post">
+                        <input type="hidden" name="id" value={l.id} />
+                        <input type="hidden" name="status" value="DESCARTADO" />
+                        <input type="hidden" name="comp" value={comp} />
+                        <button className="rounded border border-red-200 bg-white px-2 py-0.5 text-xs text-red-700 hover:bg-red-50" title="Só se o arquivo NÃO foi pago no banco">
+                          Não enviei, descartar
+                        </button>
+                      </form>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           {comp && inter && (
             <div className="mt-3 rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm">

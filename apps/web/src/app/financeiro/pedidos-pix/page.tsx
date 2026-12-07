@@ -35,6 +35,7 @@ import { brl } from '@/lib/format';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import { PAGADOR_FOLHA, type EmpresaFolha } from '@/lib/rh/arquivo-pagamento-folha';
 import { contaInterDoPagador, decimoNoArquivoDasContas, linhasDecimoTerceiroInter } from '@/lib/rh/decimo-terceiro-arquivo-inter';
+import { salarioNoArquivoDasContas } from '@/lib/rh/folha-salario-arquivo';
 import { GrupoPix, type GrupoPedidos } from './grupo-pix';
 import { conferirPixAbertosNoInter, situacaoPixDasContas } from '@/lib/pix-conferir-auto';
 import { PixEnviados, type PixEnviado } from './pix-enviados';
@@ -440,6 +441,12 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
     () => new Set(linhas.filter((l) => /^13º salário/.test(l.descricao ?? '')).map((l) => l.id)),
   );
 
+  // Salário no arquivo de folha do Inter já gerado (dono 07/12/2026, "para não pagar 2 vezes").
+  // Consulta falhou = trava os salários da folha do sistema da tela.
+  const noArquivoSalario = await salarioNoArquivoDasContas(linhas.map((l) => l.id)).catch(
+    () => new Set(linhas.filter((l) => l.origem === 'FOLHA').map((l) => l.id)),
+  );
+
   let escondidas = 0;
   const grupos = new Map<string, GrupoPedidos>();
   for (const l of linhas) {
@@ -535,6 +542,7 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
       aguardandoBoleto: ehBoletoMarcado && !l.temBoleto,
       aguardaMercadoria: !!l.aguardaMercadoria,
       noArquivoFolha: noArquivo13.has(l.id),
+      noArquivoSalario: noArquivoSalario.has(l.id),
       liberada: l.liberadaEm ? { em: l.liberadaEm, motivo: l.liberadaMotivo } : null,
       origem: (() => {
         const o = origens.get(l.id);
