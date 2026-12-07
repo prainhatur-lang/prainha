@@ -295,6 +295,10 @@ export async function pagamentosDaFolha(casaFilialId: string, comp: string): Pro
           ilike(cp.descricao, `%${nome}%`),
           sql`${cp.descricao} ~* ${`m[eê]s\\s*${mm}\\y`}`,
           sql`${cp.descricao} !~* '13'`,
+          // só o mês certo: "mes 11" de 2025 (pago 04/12/2025) passava por lançada a
+          // folha 11/2026 do Cláudio e ela ficou sem lançar (dono 07/12/2026)
+          sql`${cp.dataVencimento} >= ${`${comp}-01`}::date`,
+          sql`${cp.dataVencimento} < (${`${comp}-01`}::date + interval '3 months')`,
         ),
       )
       .limit(1);
