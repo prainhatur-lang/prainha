@@ -129,6 +129,8 @@ export function TrctForm(props: {
   inicial: {
     salario: number;
     admissao: string;
+    /** Virou CLT mensal depois de intermitente: 13º e férias contam daqui. null = da admissão. */
+    inicioAvos?: string | null;
     afastamento: string;
     noturno: number;
     /** O mesmo noturno aberto em adicional (25), hora reduzida (219) e reflexos no DSR (250+854). */
@@ -203,6 +205,7 @@ export function TrctForm(props: {
   // Com vírgula: o campo lê o ponto como milhar (1799.78 virava 179.978).
   const [salario, setSalario] = useState(String(inicial.salario || '').replace('.', ','));
   const [admissao, setAdmissao] = useState(inicial.admissao);
+  const [inicioAvos, setInicioAvos] = useState(inicial.inicioAvos ?? '');
   const [afastamento, setAfastamento] = useState(inicial.afastamento);
   const intermitente = pessoa.regime === 'intermitente_hora';
   const [tipo, setTipo] = useState<TipoRescisao>(
@@ -386,6 +389,7 @@ export function TrctForm(props: {
       fimExperiencia: fimExp || null,
       descontarArt480: art480,
       intermitente,
+      inicioAvos: inicioAvos || null,
       feriasVencidas: Number(feriasVenc) || 0,
       adiantamento13: num(adiant13),
       dependentesIr: Number(dependentes) || 0,
@@ -397,7 +401,7 @@ export function TrctForm(props: {
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
       variaveis,
     });
-  }, [variaveis, salario, admissao, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
+  }, [variaveis, salario, admissao, inicioAvos, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -513,6 +517,12 @@ export function TrctForm(props: {
             Admissão
             <input type="date" className={input} value={admissao} onChange={(e) => setAdmissao(e.target.value)} />
           </label>
+          {inicial.inicioAvos && (
+            <label className={rotulo}>
+              CLT mensal desde (13º e férias)
+              <input type="date" className={input} value={inicioAvos} onChange={(e) => setInicioAvos(e.target.value)} />
+            </label>
+          )}
           <label className={rotulo}>
             Afastamento (último dia)
             <input type="date" className={input} value={afastamento} onChange={(e) => setAfastamento(e.target.value)} />

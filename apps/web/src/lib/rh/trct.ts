@@ -122,6 +122,12 @@ export interface TrctInput {
   descontarArt480?: boolean;
   /** Contrato intermitente: sem prazo estipulado, arts. 479/480 não se aplicam. */
   intermitente?: boolean;
+  /**
+   * Virou CLT mensal depois de um período como intermitente: 13º e férias só contam
+   * a partir daqui (o intermitente já recebeu os dois proporcionais a cada pagamento —
+   * skill conta-trabalhista). Aviso e FGTS seguem pela admissão. Sem valor = admissão.
+   */
+  inicioAvos?: string | null;
   /** Períodos de férias vencidas não gozadas (0, 1 ou 2). */
   feriasVencidas?: number;
   /** 13º já adiantado no ano (1ª parcela). */
@@ -389,10 +395,14 @@ export function calcularTrct(input: TrctInput): TrctCalc {
     }
   }
 
-  // 13º e férias.
+  // 13º e férias. Quem foi intermitente antes conta só desde que virou CLT mensal.
   const perdeProporcionais = tipo === 'justa_causa';
-  let a13Trab = perdeProporcionais ? 0 : avos13(admissao, afastamento);
-  let a13Proj = perdeProporcionais ? 0 : avos13(admissao, fimProjetado);
+  const baseAvos = input.inicioAvos && input.inicioAvos > admissao && input.inicioAvos <= afastamento ? input.inicioAvos : admissao;
+  if (baseAvos !== admissao) {
+    avisos.push(`13º e férias contados desde ${baseAvos.split('-').reverse().join('/')} (CLT mensal): antes, como intermitente, já recebia os dois a cada pagamento.`);
+  }
+  let a13Trab = perdeProporcionais ? 0 : avos13(baseAvos, afastamento);
+  let a13Proj = perdeProporcionais ? 0 : avos13(baseAvos, fimProjetado);
   // Mês da saída: o avo só vale com 15 dias de trabalho (faltas não contam).
   if (faltas > 0 && a13Trab > 0) {
     const diasCorridos = diasEntre(deSaldo, afastamento) + 1;
@@ -421,8 +431,8 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const dec = r2(decSal + decMedia);
   const decAviso = r2(decAvisoSal + decAvisoMedia);
 
-  const fer = perdeProporcionais ? { avos: 0, inicioPeriodo: admissao } : avosFerias(admissao, afastamento);
-  const ferProj = perdeProporcionais ? fer : avosFerias(admissao, fimProjetado);
+  const fer = perdeProporcionais ? { avos: 0, inicioPeriodo: baseAvos } : avosFerias(baseAvos, afastamento);
+  const ferProj = perdeProporcionais ? fer : avosFerias(baseAvos, fimProjetado);
   const faltasFerias = Math.max(0, Math.floor(input.faltasFerias ?? faltas));
   const diasFerias = diasFeriasArt130(faltasFerias);
   const fatorFerias = diasFerias / 30;

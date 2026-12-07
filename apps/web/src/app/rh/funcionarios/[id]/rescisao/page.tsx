@@ -18,6 +18,7 @@ import { faltasDoPonto, type FaltasDoPonto } from '@/lib/rh/trct-faltas';
 import { bancoDoTrct } from '@/lib/rh/trct-banco';
 import type { BancoTrct } from '@/lib/rh/trct-banco-conta';
 import { variaveisDosMeses, type VariavelMes } from '@/lib/rh/medias-variaveis-dados';
+import { historicoVinculo } from '@/lib/rh/historico-vinculo';
 import { TrctForm } from './trct-form';
 
 export const dynamic = 'force-dynamic';
@@ -102,6 +103,21 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
     } catch {
       salFamilia = null;
     }
+  }
+
+  // Foi intermitente e virou CLT mensal (skill conta-trabalhista, dono 30/11/2026):
+  // 13º e férias do termo só contam desde a troca. Caso Paulo Ricardo (Tabuará),
+  // intermitente até 31/10/2026, CLT mensal de 01/11 até a saída em 30/11.
+  let inicioAvos: string | null = null;
+  try {
+    const h = (await historicoVinculo([f.id], hojeBr())).get(f.id);
+    const idx = h ? h.periodos.findIndex((p) => (!p.de || afastamento >= p.de) && (!p.ate || afastamento <= p.ate)) : -1;
+    const atual = h && idx >= 0 ? h.periodos[idx] : null;
+    if (h && atual && atual.regime === 'clt_mensal' && atual.de && h.periodos.slice(0, idx).some((p) => p.regime === 'intermitente_hora')) {
+      inicioAvos = atual.de;
+    }
+  } catch {
+    inicioAvos = null;
   }
 
   // Faltas do mês da saída pelo ponto (todo TRCT, pedido do dono 04/11/2026).
@@ -216,6 +232,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
           inicial={{
             salario: Number(f.salarioBase) || 0,
             admissao: f.dataAdmissao ?? '',
+            inicioAvos,
             afastamento,
             noturno: Math.round(noturno * 100) / 100,
             noturnoPartes,
