@@ -57,6 +57,8 @@ export interface PedidoPix {
     ehPedidoFoto: boolean;
     /** Conta gerada pelo borderô da folha (03/11/2026) — não é lançamento à mão. */
     ehBordero?: boolean;
+    /** Conta gerada pela folha do sistema (mensal, semanal, rescisão) — 07/12/2026. */
+    ehFolha?: boolean;
     lancouConta: string | null;
     lancouEstoque: string | null;
     conferidaEm: string | null;
@@ -206,6 +208,8 @@ function LinhaOrigem({ o }: { o: NonNullable<PedidoPix['origem']> }) {
         </a>
       ) : o.ehBordero ? (
         <span className="font-medium text-indigo-700">📋 Borderô da folha (gerado pelo sistema)</span>
+      ) : o.ehFolha ? (
+        <span className="font-medium text-indigo-700">📋 Folha (gerada pelo sistema)</span>
       ) : (
         <span className="text-amber-700">⚠ sem pedido no sistema (lançada à mão)</span>
       )}

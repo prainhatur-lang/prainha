@@ -544,6 +544,9 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
           notaNumero: o.nota_numero,
           ehPedidoFoto: o.nota_origem === 'PEDIDO_FOTO',
           ehBordero: l.origem === 'BORDERO',
+          // Folha do sistema (mensal, semanal ou rescisão) — dono 07/12/2026: aparecia
+          // como "lançada à mão" e parecia lançamento de alguém.
+          ehFolha: l.origem === 'FOLHA',
           lancouConta: o.lancou_conta,
           lancouEstoque: o.lancou_estoque,
           conferidaEm: o.conferida_em,
