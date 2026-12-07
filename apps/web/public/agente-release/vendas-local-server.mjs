@@ -34536,6 +34536,23 @@ async function initAgua() {
     ('protecao_seco_seg', 60, 'Proteção a seco: segundos rodando abaixo do limite até desligar'),
     ('protecao_seco_partida_seg', 10, 'Proteção a seco: segundos ignorados depois da partida')
     ON CONFLICT (chave) DO NOTHING`;
+  // dono, 07/12/2026 (poço 2 rodando sem água a 361 W e nada desligou): "o sistema tem que ter o alarme
+  // automático para quando o consumo for baixo, ele desarmar sozinho". A proteção passa a ligar sozinha,
+  // UMA vez (a marca abaixo): limite de 400 W nos poços 1 e 2 (poço 2 normal 600-700 W, sem água ~360 W;
+  // poço 1 normal 700-900 W) só onde não há limite cadastrado. Depois disso vale o que o gerente puser
+  // na tela (mudar o limite, desligar a proteção). Poço 3 fica sem limite: está queimado, sem medida.
+  if (!(await sql`SELECT 1 FROM agua_config WHERE chave='protecao_seco_auto_0712'`).length) {
+    for (const n of [1, 2]) {
+      const ch = 'protecao_seco_w_' + n;
+      const tem = await sql`SELECT valor FROM agua_config WHERE chave=${ch}`;
+      if (!tem.length) await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES (${ch}, 400, ${'Proteção a seco: limite de potência (W) do poço ' + n + ' (0 = sem limite)'})`;
+      else if (!(Number(tem[0].valor) > 0)) await sql`UPDATE agua_config SET valor=400 WHERE chave=${ch}`;
+    }
+    await sql`UPDATE agua_config SET valor=1 WHERE chave='protecao_seco_ativa'`;
+    await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES ('protecao_seco_auto_0712', 1, 'Proteção a seco ligada sozinha em 07/12/2026 (ordem do dono) — marca, não mexer')`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('protecao_seco', 'ordem do dono (07/12/2026)', 'loja', now(), 'proteção a seco LIGADA sozinha; limite de 400 W nos poços 1 e 2 onde não havia', true)`;
+  }
   // caixa cheia com bomba ligada (dono, 06/12/2026): o aviso vale sempre; desligar pelo disjuntor nasce DESLIGADO
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('caixa_cheia_pct', 98, 'Nível (%) a partir do qual a caixa conta como cheia'),
@@ -36523,7 +36540,7 @@ async function apiAguaRodizio(b, quem) {
 // Os primeiros 10 s depois da partida não contam. Espera 30 min e religa pra tentar de novo; na terceira
 // seguida, trava e só volta com liberação manual. Poço desligado ou travado por ela fica fora do rodízio.
 // Comanda só os disjuntores 2 e 3 (rede da loja). O poço 1 não aceita comando: ali é só aviso, com a
-// leitura que vem pela internet. A bomba 4 nunca recebe comando. Nasce desligada (protecao_seco_ativa = 0).
+// leitura que vem pela internet. A bomba 4 nunca recebe comando. Nasceu desligada; desde 07/12/2026 liga sozinha uma vez, com 400 W nos poços 1 e 2 (ordem do dono).
 const AGUA_SECO_POCOS = [1, 2, 3];
 const AGUA_SECO = { st: null, salvo: '', ativo: false, cfg: null, lei: {}, erro: null };
 function aguaSecoNovo() { return { p: {} }; }
@@ -36646,8 +36663,8 @@ async function aguaSecoPasso() {
         } else if (a.seco) {
           const novo = !s.al;
           aguaSecoFeito(S.st, a, cfg, Date.now());
-          await aguaAbrir('seco_sem_comando', 'critico', nm + ': rodando sem água — DESLIGUE NO QUADRO',
-            'A bomba está rodando com ' + medida(a) + ', abaixo do limite (sinal de poço sem água). O disjuntor deste poço não aceita comando do sistema: desligue a bomba no quadro agora.', n);
+          await aguaAbrir('seco_sem_comando', 'critico', nm + ': rodando sem água — DESLIGUE AGORA',
+            'A bomba está rodando com ' + medida(a) + ', abaixo do limite (sinal de poço sem água). Neste poço o sistema só avisa, não desliga sozinho: aperte o botão Desligar dele em Bombas, ou desligue no quadro, agora.', n);
           if (novo) await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
             VALUES ('protecao_seco', ${n}, 'proteção a seco', 'loja', now(), ${'só aviso (sem comando): rodando com ' + medida(a)}, true)`;
         } else if (a.religar) {
