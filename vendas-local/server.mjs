@@ -34904,13 +34904,33 @@ function aguaF1PocoTrabalhando(zero, idadeMax) {
     const amp = Number.isFinite(Number(l.dps['18'])) ? Number(l.dps['18']) / 100 : null;
     if (l.dps['1'] === true && amp !== null && amp > zero) return { bomba: n, amp };
   }
+  // Poço 1 (dono, 07/12/2026: poço 1 a 4,0 A e a tela dizendo "nenhum poço trabalhando"): o disjuntor
+  // dele é outro modelo (liga/desliga no ponto 16, o 1 é contador de energia), então o laço acima nunca
+  // o enxerga. Vale a leitura dele que vem pela internet (a mesma do cartão da bomba), de no máximo
+  // 2 min e meio; se a rede da loja diz que o disjuntor está desligado, não conta.
+  const l1 = AGUA_DISJ.lidos.get(1);
+  const desligado1 = !!(l1 && l1.ok && l1.dps && Date.now() - l1.em <= 150000 && l1.dps[aguaDisjPonto(1)] === false);
+  const t = aguaTuya;
+  if (!desligado1 && t && !t.erro && t.lidoEm && Array.isArray(t.bombas) && Date.now() - Date.parse(t.lidoEm) <= Math.max(idadeMax, 150000)) {
+    const x = t.bombas.find((y) => Number(y.id) === 1);
+    const a1 = x && x.correnteA != null && Number.isFinite(Number(x.correnteA)) ? Number(x.correnteA) : null;
+    if (x && !x.erro && x.online !== false && x.ligado !== false && a1 !== null && a1 > zero) return { bomba: 1, amp: a1 };
+  }
   return null;
 }
-// lê agora os disjuntores dos poços 2 e 3 pela rede da loja (só leitura). true = leu algum.
+// A lavagem começou com o poço 1 e a rede da loja ainda diz que o disjuntor dele está ligado, mas a
+// corrente (que só vem pela internet) envelheceu: não é "o poço parou", é "não deu pra ler" — quem
+// decide é o prazo de 90 s, com o aviso certo.
+function aguaF1Poco1LigadoSemLeitura() {
+  if (!AGUA_F1.poco || AGUA_F1.poco.bomba !== 1) return false;
+  const l = AGUA_DISJ.lidos.get(1);
+  return !!(l && l.ok && l.dps && Date.now() - l.em <= 15000 && l.dps[aguaDisjPonto(1)] === true);
+}
+// lê agora os disjuntores dos poços 1, 2 e 3 pela rede da loja (só leitura). true = leu algum.
 async function aguaF1LerPocos() {
   if (AGUA_DISJ.rodando || !AGUA_DISJ.ap) return false;
   let leu = false;
-  for (const n of [2, 3]) {
+  for (const n of [1, 2, 3]) {
     const a = AGUA_DISJ.ap.get(n);
     if (!a || !a.ip || !a.chave) continue;
     try { const dps = await aguaDisjLer(n); AGUA_DISJ.lidos.set(n, { ok: true, dps, erro: null, em: Date.now() }); leu = true; }
@@ -34965,7 +34985,7 @@ async function aguaF1Passo() {
         const c = await aguaCfg();
         const p = aguaF1PocoTrabalhando(Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3, 15000);
         if (p) { F.pocoOkEm = Date.now(); F.pocoRuim = 0; F.poco = p; }
-        else if (leu) F.pocoRuim++;
+        else if (leu && !aguaF1Poco1LigadoSemLeitura()) F.pocoRuim++;
         if (F.pocoRuim >= 2 || Date.now() - F.pocoOkEm > 90000) {
           const m = F.pocoRuim >= 2 ? 'o poço parou no meio da lavagem' : 'não deu pra ler o disjuntor do poço';
           F.avisoAte = Date.now() + 30 * 60000;
