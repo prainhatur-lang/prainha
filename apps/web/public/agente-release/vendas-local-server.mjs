@@ -34506,6 +34506,7 @@ async function initAgua() {
     ('filtros_instalados', 0, 'Válvulas dos filtros instaladas no campo (1 libera a retrolavagem pelo sistema)')
     ON CONFLICT (chave) DO NOTHING`;
   aguaPlaca.vistaEm = Number(await cfgGet('agua_placa_vista_em', '0')) || 0;
+  try { await aguaMovIniciar(); } catch (e) { console.error('[agua] histórico das válvulas não iniciou:', e && e.message); }
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('valvula_giro_seg', 120, 'Segundos de espera pro giro da válvula antes de fechar a outra')
     ON CONFLICT (chave) DO NOTHING`;
@@ -34589,6 +34590,101 @@ const AGUA_ACOES = {
   retro_parar: '/api/retro?a=parar',
   filtrar: '/api/tudo',
 };
+// ── MOVIMENTAÇÃO DAS VÁLVULAS — dono, 06/12/2026: "vamos gravar toda a
+// movimentação das válvulas, tanto das que vão para a caixa como dos filtros,
+// para que a gente saiba o que está acontecendo". Só GRAVA: nenhum comando sai
+// daqui. Cada vez que a leitura mostra uma válvula das caixas (V1/V2) ou um relé
+// da placa dos filtros numa posição diferente da anterior, entra uma linha em
+// agua_valvula_mov com a hora, de/para e o que o sistema sabia naquele momento
+// (troca pedida por quem, retrolavagem, ciclo da placa, ou "sem comando do
+// Concilia"). Comando que falhou ou foi barrado pela trava também entra.
+// grupo: 'caixa' (valvula 1/2) | 'filtro' (relé 1 a 6). tipo: 'mudou' (visto
+// mudar entre duas leituras) | 'visto' (posição encontrada depois de um tempo sem
+// leitura: servidor reiniciado ou placa muda) | 'comando' (comando sem efeito).
+const AGUA_MOV = { tabela: false, caixa: new Map(), caixaVista: {}, caixaEm: 0, filtro: new Map(), fila: Promise.resolve() };
+async function aguaMovIniciar() {
+  await sql`CREATE TABLE IF NOT EXISTS agua_valvula_mov (id bigserial PRIMARY KEY,
+    em timestamptz NOT NULL DEFAULT now(), grupo text NOT NULL, valvula int NOT NULL, nome text,
+    tipo text NOT NULL, de boolean, para boolean, ok boolean, por text, origem text, detalhe text)`;
+  // última posição gravada de cada uma: o que mudou com o servidor parado aparece como 'visto'
+  const u = await sql`SELECT DISTINCT ON (grupo, valvula) grupo, valvula, para FROM agua_valvula_mov
+    WHERE para IS NOT NULL AND tipo <> 'comando' ORDER BY grupo, valvula, id DESC`;
+  for (const r of u) (r.grupo === 'caixa' ? AGUA_MOV.caixa : AGUA_MOV.filtro).set(Number(r.valvula), r.para === true);
+  AGUA_MOV.tabela = true;
+}
+function aguaMovGravar(m) {
+  if (!AGUA_MOV.tabela) return;
+  const t = (v, n) => (v == null || v === '' ? null : String(v).slice(0, n));
+  const b = (v) => (typeof v === 'boolean' ? v : null);
+  AGUA_MOV.fila = AGUA_MOV.fila.then(() => sql`INSERT INTO agua_valvula_mov (grupo, valvula, nome, tipo, de, para, ok, por, origem, detalhe)
+    VALUES (${m.grupo}, ${m.valvula}, ${t(m.nome, 80)}, ${m.tipo}, ${b(m.de)}, ${b(m.para)}, ${b(m.ok)}, ${t(m.por, 80)}, ${t(m.origem, 20)}, ${t(m.detalhe, 300)})`)
+    .catch((e) => console.error('[agua] movimento de válvula não gravou:', e && e.message));
+}
+// válvulas das caixas: toda leitura (rede da loja, nuvem, troca) passa aqui
+function aguaMovCaixa(vs, lidoEm) {
+  try {
+    if (!AGUA_MOV.tabela || !Array.isArray(vs)) return;
+    const quando = Date.parse(lidoEm) || Date.now();
+    if (quando < AGUA_MOV.caixaEm) return; // leitura mais velha que a última: não conta
+    AGUA_MOV.caixaEm = quando;
+    for (const v of vs) {
+      if (!v || (v.id !== 1 && v.id !== 2) || v.erro || v.online !== true || typeof v.comando !== 'boolean') continue;
+      const de = AGUA_MOV.caixa.get(v.id);
+      const primeira = !AGUA_MOV.caixaVista[v.id];
+      AGUA_MOV.caixaVista[v.id] = true;
+      if (de === v.comando) continue;
+      AGUA_MOV.caixa.set(v.id, v.comando);
+      const m = { grupo: 'caixa', valvula: v.id, nome: AGUA_VALVULA_NOME[v.id], de, para: v.comando };
+      if (aguaTroca) aguaMovGravar({ ...m, tipo: 'mudou', origem: 'sistema', por: aguaTroca.por,
+        detalhe: 'Troca pelo Concilia para a ' + AGUA_VALVULA_NOME[aguaTroca.destino] + '.' });
+      else if (de === undefined) aguaMovGravar({ ...m, tipo: 'visto', origem: 'leitura', detalhe: 'Primeira posição registrada.' });
+      else if (primeira) aguaMovGravar({ ...m, tipo: 'visto', origem: 'fora',
+        detalhe: 'Posição encontrada quando o servidor da loja ligou: mudou com ele parado, sem comando do Concilia.' });
+      else aguaMovGravar({ ...m, tipo: 'mudou', origem: 'fora',
+        detalhe: 'Sem comando do Concilia: mudou pelo aplicativo da Tuya ou na própria válvula.' });
+    }
+  } catch (e) { console.error('[agua] movimento de válvula:', e && e.message); }
+}
+// relés da placa dos filtros: toda resposta da placa passa aqui
+function aguaMovFiltros(antes, lidoAntes, e, caminho) {
+  try {
+    if (!AGUA_MOV.tabela || !e || !Array.isArray(e.reles)) return;
+    const semAntes = !antes || !Array.isArray(antes.reles);
+    const buraco = !semAntes && lidoAntes && Date.now() - lidoAntes > 180000 ? Math.round((Date.now() - lidoAntes) / 60000) : 0;
+    let c;
+    const F = AGUA_F1;
+    const pd = aguaPlaca.pedido && Date.now() - aguaPlaca.pedido.em < 90000 ? aguaPlaca.pedido : null;
+    if (/^\/api\/rele/.test(caminho)) c = { tipo: 'mudou', origem: 'sistema', por: F.quem || null,
+      detalhe: 'Comando do Concilia neste relé' + (F.ativo ? ' (retrolavagem do filtro 1' + (F.fase ? ', fase ' + F.fase : '') + ')' : '') + '.' };
+    else if (caminho !== '/api/estado') c = { tipo: 'mudou', origem: 'sistema', por: pd ? pd.quem : null,
+      detalhe: 'Comando do Concilia para a placa (' + String(caminho).slice(0, 40) + ').' };
+    else if (semAntes) c = { tipo: 'visto', origem: 'leitura', detalhe: 'Posição encontrada quando o servidor da loja ligou.' };
+    else if (buraco) c = { tipo: 'visto', origem: 'leitura', detalhe: 'Posição encontrada depois de ' + buraco + ' min sem resposta da placa.' };
+    else if (F.ativo) c = { tipo: 'mudou', origem: 'sistema', por: F.quem || null,
+      detalhe: 'Durante a retrolavagem do filtro 1 pelo Concilia' + (F.fase ? ' (fase ' + F.fase + ')' : '') + '.' };
+    else if (e.ciclo && e.ciclo.ativo) c = { tipo: 'mudou', origem: 'placa', por: pd ? pd.quem : null,
+      detalhe: 'Ciclo da placa' + (e.ciclo.teste ? ' (teste)' : '') + ': passo ' + e.ciclo.passo + ' de ' + e.ciclo.total + (e.ciclo.nome ? ' — ' + e.ciclo.nome : '') + '.' };
+    else if (antes.ciclo && antes.ciclo.ativo) c = { tipo: 'mudou', origem: 'placa', detalhe: 'Fim do ciclo da placa.' };
+    else c = { tipo: 'mudou', origem: 'fora', detalhe: 'Sem comando do Concilia: a mudança veio da própria placa.' };
+    e.reles.forEach((v, i) => {
+      const n = i + 1;
+      const para = v === 1 || v === true;
+      const de = semAntes ? AGUA_MOV.filtro.get(n) : (antes.reles[i] === 1 || antes.reles[i] === true);
+      if (de === para) { AGUA_MOV.filtro.set(n, para); return; }
+      AGUA_MOV.filtro.set(n, para);
+      aguaMovGravar({ grupo: 'filtro', valvula: n, nome: (e.nomes && e.nomes[i]) || ('Relé ' + n), de, para, ...c,
+        detalhe: semAntes && de === undefined ? 'Primeira posição registrada.' : c.detalhe });
+    });
+  } catch (x) { console.error('[agua] movimento de relé:', x && x.message); }
+}
+async function aguaMovUltimos(n) {
+  if (!AGUA_MOV.tabela) return [];
+  try {
+    const r = await sql`SELECT * FROM agua_valvula_mov ORDER BY id DESC LIMIT ${n}`;
+    return r.map((m) => ({ id: Number(m.id), em: new Date(m.em).toISOString(), grupo: m.grupo, valvula: Number(m.valvula), nome: m.nome,
+      tipo: m.tipo, de: m.de, para: m.para, ok: m.ok, por: m.por, origem: m.origem, detalhe: m.detalhe }));
+  } catch { return []; }
+}
 const aguaPlaca = {
   url: '', estado: null, lidoEm: 0, erro: '', vistaEm: 0, vistaGravada: 0, foraDesde: 0, avaliadoEm: 0,
   cicloId: null, passoVisto: 0, totalVisto: 10, testeVisto: false, orfasFechadas: false, acompanhando: false,
@@ -34649,6 +34745,7 @@ async function aguaPlacaLer(caminho) {
     const r = await fetch(url + caminho, { signal: AbortSignal.timeout(4000), cache: 'no-store' });
     const e = aguaPlacaNormaliza(await r.json().catch(() => null));
     if (!r.ok || !e) throw new Error('resposta inválida (HTTP ' + r.status + ')');
+    aguaMovFiltros(aguaPlaca.estado, aguaPlaca.lidoEm, e, caminho);
     aguaPlaca.estado = e; aguaPlaca.lidoEm = Date.now(); aguaPlaca.erro = '';
     aguaPlaca.vistaEm = aguaPlaca.lidoEm;
     if (aguaPlaca.lidoEm - aguaPlaca.vistaGravada > 60000) {
@@ -34827,6 +34924,8 @@ async function aguaF1Rele(n, v) {
   const e = aguaPlaca.estado;
   if (e && e.reles[n - 1] === v) return true;
   const r = await aguaPlacaLer('/api/rele?n=' + n + '&v=' + v);
+  if (r.reles[n - 1] !== v) aguaMovGravar({ grupo: 'filtro', valvula: n, nome: (r.nomes && r.nomes[n - 1]) || ('Relé ' + n), tipo: 'comando',
+    para: v === 1, ok: false, por: AGUA_F1.quem || null, origem: 'sistema', detalhe: 'O Concilia mandou ' + (v === 1 ? 'ligar' : 'desligar') + ' e a placa não confirmou.' });
   return r.reles[n - 1] === v;
 }
 function aguaF1Voltar(motivo) {
@@ -35452,6 +35551,7 @@ async function apiAguaEstado() {
       teste: !!r.teste, origem: r.origem, por: r.solicitado_por })),
     comandos: cmds.map((r) => ({ id: Number(r.id), em: new Date(r.criado_em).toISOString(), tipo: r.tipo,
       por: r.solicitado_por, origem: r.origem, resultado: r.resultado, ok: r.ok })),
+    movimentos: await aguaMovUltimos(80),
   };
 }
 // POST /api/agua/manutencao {bomba, ligar, motivo?} — marca/desmarca um poço como "em manutenção"
@@ -35676,6 +35776,7 @@ async function loopAguaNuvem() {
         // a leitura de uma troca pode ser mais nova que esta: não volta atrás
         const velha = aguaTuya && aguaTuya.valvulasEm && Date.parse(aguaTuya.valvulasEm) > Date.parse(d.tuya.lidoEm);
         aguaTuya = velha ? { ...d.tuya, valvulas: aguaTuya.valvulas, valvulasEm: aguaTuya.valvulasEm } : d.tuya;
+        if (!velha) aguaMovCaixa(d.tuya.valvulas, d.tuya.lidoEm);
         aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message));
       }
       for (const x of feitos) await sql`UPDATE agua_comandos SET nuvem_avisada = true WHERE id = ${x.id}`;
@@ -35720,6 +35821,7 @@ function aguaTrocaPode() { return FILIAL_ID === AGUA_FILIAL_BAR && !!PAGAR_MESA_
 // guarda a leitura das válvulas; a mais velha nunca desfaz a mais nova
 function aguaValvulasGuardar(vs, lidoEm) {
   if (!Array.isArray(vs) || vs.length !== 2 || !lidoEm) return;
+  aguaMovCaixa(vs, lidoEm);
   aguaTuya = aguaTuya ? { ...aguaTuya, valvulas: vs, valvulasEm: lidoEm } : { lidoEm, bombas: [], valvulas: vs, erro: null, valvulasEm: lidoEm };
 }
 async function aguaValvulaNuvem(acao, valvula) {
@@ -35966,10 +36068,14 @@ function aguaValvulaRede(acao, n) {
 }
 // o que a TROCA usa: primeiro a rede da loja; não servindo, a nuvem (como era)
 async function aguaValvula(acao, n) {
+  const falhou = (x, via) => { if (acao !== 'ler' && (!x || x.ok !== true)) aguaMovGravar({ grupo: 'caixa', valvula: n, nome: AGUA_VALVULA_NOME[n],
+    tipo: 'comando', para: acao === 'abrir', ok: false, por: aguaTroca ? aguaTroca.por : null, origem: 'sistema',
+    detalhe: 'O Concilia mandou ' + acao + ' (' + via + ') e não deu certo: ' + ((x && x.erro) || 'sem resposta') }); };
   const r = await aguaValvulaRede(acao, n).catch(() => null);
-  if (r) return r;
+  if (r) { falhou(r, 'rede da loja'); return r; }
   const d = await aguaValvulaNuvem(acao, n);
   if (d && d.ok !== true && AGUA_REDE.erro) d.erro = (d.erro || 'sem resposta') + '; pela rede da loja: ' + AGUA_REDE.erro;
+  falhou(d, 'internet');
   return d;
 }
 // leitura de minuto em minuto pela rede, pra tela mostrar as válvulas sem internet
@@ -37125,6 +37231,7 @@ async function aguaPoda() {
   if (!aguaPronta) return;
   const ate = (FILIAL_ID && PAGAR_MESA_SECRET) ? (Number(await cfgGet('agua_nuvem_ate', '0')) || 0) : Number.MAX_SAFE_INTEGER;
   await sql`DELETE FROM agua_leituras WHERE criado_em < now() - interval '90 days' AND id <= ${ate}`;
+  if (AGUA_MOV.tabela) await sql`DELETE FROM agua_valvula_mov WHERE em < now() - interval '365 days'`;
 }
 
 // Tela /agua da loja: lê só o servidor interno. Entra com o login de gerente
@@ -37304,6 +37411,23 @@ h1{color:#0b4f63;letter-spacing:.2px}
    rs.forEach(function(r){h+='<div class="hist">'+hora(r.iniciadoEm)+(r.teste?' · teste':'')+' · '+esc(r.terminadoEm?(r.resultado||'terminou'):'em andamento')+' <span class="fraco">· pedida '+(r.origem==='nuvem'?'pelo Concilia online':(r.origem==='loja'?'nesta tela':'na própria placa'))+(r.por?' por '+esc(r.por):'')+'</span></div>'});h+='</div>'}
   if(cs.length){h+='<div style="margin-top:12px"><b style="font-size:14px">Últimos comandos</b>';
    cs.forEach(function(r){h+='<div class="hist">'+hora(r.em)+' · '+esc(ACOES[r.tipo]||r.tipo)+(r.por?' · '+esc(r.por):'')+(r.origem==='nuvem'?' (online)':'')+' · <span class="'+(r.ok===false?'critico':'fraco')+'">'+esc(r.resultado||(/^abrir_v/.test(r.tipo)?'em andamento':''))+'</span></div>'});h+='</div>'}
+  return h+'</div>';
+ }
+ // movimentação das válvulas (caixas e filtros): só mostra o que a loja gravou
+ function movHora(s){var d=new Date(s);if(isNaN(d))return '';function z(n){return (n<10?'0':'')+n}return z(d.getDate())+'/'+z(d.getMonth()+1)+' '+z(d.getHours())+':'+z(d.getMinutes())+':'+z(d.getSeconds())}
+ function movLinha(m){
+  var cx=m.grupo==='caixa',pos=function(v){return v==null?'sem registro':(cx?(v?'ABERTA':'FECHADA'):(v?'LIGADO':'DESLIGADO'))};
+  var nome=cx?esc(m.nome||('V'+m.valvula)):('Filtros · relé '+m.valvula+(m.nome?' ('+esc(m.nome)+')':''));
+  var meio=m.tipo==='comando'?('comando para '+(cx?(m.para?'abrir':'fechar'):(m.para?'ligar':'desligar'))+' <b class="critico">não deu certo</b>'):(pos(m.de)+' → <b>'+pos(m.para)+'</b>');
+  var quem=m.origem==='sistema'?'Concilia':(m.origem==='placa'?'placa dos filtros':(m.origem==='fora'?'fora do Concilia':'leitura'));
+  return '<div class="hist"><b>'+movHora(m.em)+'</b> · '+nome+': '+meio+' <span class="tag '+(m.tipo==='comando'||m.origem==='fora'?'aviso':'fraco')+'">'+quem+'</span>'+(m.por?' <span class="fraco">por '+esc(m.por)+'</span>':'')+(m.detalhe?'<div class="peq">'+esc(m.detalhe)+'</div>':'')+'</div>';
+ }
+ function cartaoMov(d){
+  var ms=d.movimentos||[];
+  var h='<div class="card"><h2>Movimentação das válvulas</h2><div class="sub" style="font-size:14px">Cada vez que uma válvula das caixas (V1, V2) ou um relé dos filtros muda de posição, fica gravado aqui com a hora e quem mandou. "Fora do Concilia" = mudou sem comando deste sistema.</div>';
+  if(!ms.length)return h+'<div class="peq" style="margin-top:10px">Nenhum movimento gravado ainda. Começa a gravar a partir de agora.</div></div>';
+  h+='<div style="margin-top:10px">'+ms.slice(0,12).map(movLinha).join('')+'</div>';
+  if(ms.length>12)h+='<details class="mais" id="det-mov"><summary>Ver os '+(ms.length-12)+' anteriores</summary>'+ms.slice(12).map(movLinha).join('')+'</details>';
   return h+'</div>';
  }
  function mandar(rota,corpo,certo){
@@ -37535,6 +37659,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    h+='<div class="peq" style="margin-top:6px">O botão "Ligar em manual pelo sistema" está bloqueado: o sistema não liga bomba. Ligar em Manual só na chave da porta do quadro.</div></div>'}
   h+='</div></div>';
   if(pl.url)h+=cartaoFiltro1(d)+cartaoFiltros(d);
+  h+=cartaoMov(d);
   h+='<div class="g11"><div class="card"><h2>Checklist do sistema</h2>';
   var chk=[['Leituras chegando (menos de 5 min)',!l?null:idade<5],['Caixa superior acima de '+sc+'%',!l||l.nivelSuperior==null?null:l.nivelSuperior>=sc],
    ['Válvulas V1 e V2 (pelo menos uma aberta)',vE(1)==null&&vE(2)==null?null:!!(vE(1)||vE(2))],
@@ -37551,7 +37676,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   // altura das caixas: o que está sendo digitado não some no redesenho
   var ALTS=['altura_terrea','altura_intermediaria','altura_superior','valvula_giro_seg'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
    av=af?ALTS.map(function(k){var i=document.getElementById(k);return i?i.value:null}):null;
-  var DETS=['det-valv','det-alt'],dab=DETS.map(function(k){var e=document.getElementById(k);return !!e&&e.open});
+  var DETS=['det-valv','det-alt','det-mov'],dab=DETS.map(function(k){var e=document.getElementById(k);return !!e&&e.open});
   APP.innerHTML=h;
   DETS.forEach(function(k,n){var e=document.getElementById(k);if(e&&dab[n])e.open=true});
   if(foco){cu=document.getElementById('placa-url');if(cu){cu.value=dig;cu.focus()}}
