@@ -121,6 +121,12 @@ export default async function EscalaMensalPage(props: { searchParams: Promise<SP
             >
               Vale transporte
             </a>
+            <a
+              href={`/rh/feriados?filialId=${filial.id}`}
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-slate-600 hover:bg-slate-50"
+            >
+              Folga de feriado
+            </a>
           </div>
         </div>
 

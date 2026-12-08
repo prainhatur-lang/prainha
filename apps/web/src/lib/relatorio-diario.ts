@@ -26,6 +26,7 @@ import { calcularDia, faltaIntervalo } from './rh/calcular-ponto';
 import { fmtHoras } from './rh/banco-horas';
 import { montarBancoHoras } from './rh/banco-horas-linhas';
 import { experienciasVencendoDaCasa, type ExperienciaVencendo } from './rh/experiencia';
+import { feriadosVencendoDaCasa, type FeriadoVencendo } from './rh/feriado-trabalhado';
 import { googleDoDia, tripadvisorDoDia, type GoogleDia, type TripadvisorDia } from './avaliacoes-publicas-dia';
 import { eventosNoPeriodo, fraseEvento, type EventoCalendario } from './eventos-calendario';
 
@@ -305,6 +306,8 @@ export interface RelatorioCasa {
   bancoHorasPrazo?: BancoHorasPrazo[];
   /** contrato de experiência vencendo nos próximos dias — renovar ou não (dono, 05/12/2026) */
   experienciaVencendo?: ExperienciaVencendo[];
+  /** feriado trabalhado (CLT) sem folga marcada e prazo de 60 dias perto do fim ou vencido (dono, 08/12/2026) */
+  feriadoFolgaVencendo?: FeriadoVencendo[];
   /** registrados (CLT/intermitente) que bateram a saída depois das 22h no dia — escala até 22h (05/11/2026) */
   saidasDepoisDas22?: SaidaDepoisDas22[];
   /** vendas na maquininha (Cielo) dos últimos dias sem pagamento no nosso sistema e sem exceção aceita (05/11/2026) */
@@ -1812,6 +1815,11 @@ export async function montarRelatorioFiliais(
         console.error('[relatorio-diario] experiência vencendo:', e);
         return [] as ExperienciaVencendo[];
       });
+      // Folga de feriado trabalhado vencendo (08/12/2026, dono) — extra: falhou, sai sem.
+      casa.feriadoFolgaVencendo = await feriadosVencendoDaCasa(f.id, hojeBr()).catch((e) => {
+        console.error('[relatorio-diario] folga de feriado:', e);
+        return [] as FeriadoVencendo[];
+      });
       // Saída depois das 22h (05/11/2026). Desligado no mesmo dia (dono: "não avisa nada") — AVISAR_SAIDA_DEPOIS_22.
       casa.saidasDepoisDas22 = !AVISAR_SAIDA_DEPOIS_22 ? [] : await saidasDepoisDas22DaCasa(f.id, dia).catch((e) => {
         console.error('[relatorio-diario] saída depois das 22h:', e);
@@ -1977,10 +1985,11 @@ export function resumoUmaLinha(casas: RelatorioCasa[]): string {
   const docs = casas.reduce((s, c) => s + (c.documentosVencendo?.length ?? 0), 0);
   const banco = casas.reduce((s, c) => s + (c.bancoHorasPrazo?.filter((p) => p.vencidoMin > 0).length ?? 0), 0);
   const experiencia = casas.reduce((s, c) => s + (c.experienciaVencendo?.length ?? 0), 0);
+  const folgaFeriado = casas.reduce((s, c) => s + (c.feriadoFolgaVencendo?.length ?? 0), 0);
   const cartoes = casas.reduce((s, c) => s + (c.cartoesForaDoSistema?.length ?? 0), 0);
   const escala = casas.reduce((s, c) => s + totalPendencias(c.pendenciasEscala), 0);
   const depois22 = casas.reduce((s, c) => s + (c.saidasDepoisDas22?.length ?? 0), 0);
-  return `${partes.join(' · ')} · Total ${reais(total, false)}${abertos ? ` · Ponto em aberto: ${abertos}` : ''}${banco ? ` · Banco de horas vencido: ${banco}` : ''}${experiencia ? ` · Experiência vencendo: ${experiencia}` : ''}${
+  return `${partes.join(' · ')} · Total ${reais(total, false)}${abertos ? ` · Ponto em aberto: ${abertos}` : ''}${banco ? ` · Banco de horas vencido: ${banco}` : ''}${experiencia ? ` · Experiência vencendo: ${experiencia}` : ''}${folgaFeriado ? ` · Folga de feriado vencendo: ${folgaFeriado}` : ''}${
     docs ? ` · Documentos vencendo: ${docs}` : ''
   }${escala ? ` · Escala: ${escala} ${escala === 1 ? "pendência" : "pendências"}` : ''}${
     cartoes ? ` · Cartões fora do sistema: ${cartoes}` : ''
@@ -2165,6 +2174,28 @@ function linhasExperiencia(c: RelatorioCasa): string[] {
   return L;
 }
 
+/** Folga de feriado trabalhado perto do prazo de 60 dias, pro texto do WhatsApp (vazio = ninguém). */
+function linhasFeriado(c: RelatorioCasa): string[] {
+  const lista = c.feriadoFolgaVencendo ?? [];
+  if (!lista.length) return [];
+  const MAX = 15;
+  const L = [`🎌 Folga de feriado trabalhado (${lista.length}) — marcar a folga antes do prazo, senão a folha paga em dobro:`];
+  for (const p of lista.slice(0, MAX)) {
+    const quando =
+      p.diasRestantes < 0
+        ? 'venceu: vai pra folha em dobro'
+        : p.diasRestantes === 0
+          ? 'prazo HOJE'
+          : p.diasRestantes === 1
+            ? 'prazo amanhã'
+            : `faltam ${p.diasRestantes} dias`;
+    L.push(`• ${p.nome} — feriado ${ddmm(p.feriado)} (${p.feriadoNome}), prazo ${ddmm(p.prazo)}: ${quando}`);
+  }
+  if (lista.length > MAX) L.push(`• e mais ${lista.length - MAX}`);
+  L.push(`Marcar: https://app.prainhabar.com/rh/feriados?${new URLSearchParams({ filialId: c.filialId }).toString()}`);
+  return L;
+}
+
 /** Pontos incompletos da casa pro texto do WhatsApp (vazio = nenhum). */
 function linhasPontoAberto(c: RelatorioCasa): string[] {
   const lista = c.pontoEmAberto ?? [];
@@ -2302,6 +2333,7 @@ function textoCasa(c: RelatorioCasa): string {
     L.push(...linhasPontoAberto(c));
     L.push(...linhasBancoHoras(c));
     L.push(...linhasExperiencia(c));
+    L.push(...linhasFeriado(c));
     L.push(...linhasSaidaDepoisDas22(c));
     L.push(...linhasEscala(c));
     L.push(...linhasDocumentos(c));
@@ -2370,6 +2402,7 @@ function textoCasa(c: RelatorioCasa): string {
   L.push(...linhasPontoAberto(c));
   L.push(...linhasBancoHoras(c));
   L.push(...linhasExperiencia(c));
+  L.push(...linhasFeriado(c));
   L.push(...linhasSaidaDepoisDas22(c));
   L.push(...linhasEscala(c));
   L.push(...linhasDocumentos(c));

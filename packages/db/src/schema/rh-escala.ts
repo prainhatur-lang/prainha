@@ -26,6 +26,7 @@ import {
   unique,
   index,
   jsonb,
+  numeric,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -394,5 +395,41 @@ export const rhTrocaFolga = pgTable(
   (t) => ({
     uniq: unique('uq_rh_troca_folga_local').on(t.filialId, t.idLocal),
     porCasa: index('idx_rh_troca_folga_filial').on(t.filialId, t.diaTrabalha),
+  }),
+);
+
+/** Feriado trabalhado (dono 08/12/2026, CCT SINDHOTRE cl. 5/6): quem trabalhou
+ *  no feriado ganha 1 dia de folga em até 60 dias; sem a folga no prazo, a folha
+ *  mensal paga as horas daquele dia em dobro (Súmula 146 TST). Intermitente não
+ *  tem folga fixa: recebe o adicional de 100% direto, na folha. Uma linha por
+ *  pessoa e feriado, descoberta pelo ponto (lib/rh/feriado-trabalhado.ts).
+ *  `regime` e `valor_hora` são os do DIA do feriado (histórico de vínculo). */
+export const feriadoTrabalhado = pgTable(
+  'feriado_trabalhado',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    funcionarioId: uuid('funcionario_id').notNull().references(() => funcionario.id, { onDelete: 'cascade' }),
+    filialId: uuid('filial_id').notNull().references(() => filial.id, { onDelete: 'cascade' }),
+    feriado: date('feriado').notNull(),
+    nome: varchar('nome', { length: 120 }).notNull(),
+    /** Minutos trabalhados no dia (ponto). */
+    minutos: integer('minutos').notNull().default(0),
+    /** 'clt_mensal' | 'intermitente_hora' no dia do feriado. */
+    regime: varchar('regime', { length: 20 }).notNull(),
+    /** R$ da hora no dia do feriado (CLT: salário/220; intermitente: salário-hora). */
+    valorHora: numeric('valor_hora', { precision: 10, scale: 2 }).notNull().default('0'),
+    /** Feriado + 60 dias (CLT). */
+    prazo: date('prazo').notNull(),
+    /** 'pendente' | 'folga' | 'cancelado' */
+    status: varchar('status', { length: 12 }).notNull().default('pendente'),
+    folgaDia: date('folga_dia'),
+    observacao: text('observacao'),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+    atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
+    atualizadoPor: varchar('atualizado_por', { length: 120 }),
+  },
+  (t) => ({
+    uniq: unique('uq_feriado_trabalhado_func_dia').on(t.funcionarioId, t.feriado),
+    porCasa: index('idx_feriado_trabalhado_filial').on(t.filialId, t.prazo),
   }),
 );

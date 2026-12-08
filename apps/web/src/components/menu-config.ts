@@ -822,6 +822,12 @@ export const MENU_AREAS: MenuArea[] = [
             aka: ['escala', 'folga'],
           },
           {
+            label: 'Feriado trabalhado (folga ou dobro)',
+            href: '/rh/feriados',
+            perm: 'folha_equipe.read',
+            aka: ['feriado', 'folga do feriado', 'compensação', 'dobro'],
+          },
+          {
             label: 'Horas: CLT × intermitente',
             href: '/rh/horas-regime',
             perm: 'folha_equipe.read',

@@ -10,6 +10,7 @@ import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
 import { calcularFolhaMensal, type RegimeFolha } from '@/lib/rh/folha-mensal';
 import { admissaoNaFolha, inicioAposDiariaPorCpf, afastamentosPorCpf, ajudaCustoPorCpf, horasDoMesPorCpf, diferencaSalarialPorCpf, planoSaudePorCpf, consignadoPorCpf, quebraCaixaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import { proximosFeriados } from '@/lib/reservas/feriados';
+import { feriadosAPagarPorCpf } from '@/lib/rh/feriado-trabalhado';
 
 export interface LinhaNossaFolha {
   funcionarioId: string;
@@ -53,7 +54,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       Number(f.salarioBase) > 0,
   );
   const cpfs = [...new Set(doMes.map((f) => f.cpf).filter((c): c is string => !!c))];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado, feriadoTrab] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -65,6 +66,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
     diferencaSalarialPorCpf(cpfs, comp),
     faltasDoMesPorCpf(cpfs, ini, fim),
     consignadoPorCpf(cpfs, comp),
+    feriadosAPagarPorCpf(cpfs, comp),
   ]);
   return doMes.map((f) => {
     const calc = calcularFolhaMensal({
@@ -83,6 +85,7 @@ export async function nossaFolhaDoMes(filialId: string, comp: string): Promise<L
       diferencaSalarial: f.cpf ? difSalarial.get(f.cpf) : null,
       afastamentos: f.cpf ? afast.get(f.cpf) : null,
       faltas: f.cpf ? faltas.get(f.cpf) : null,
+      feriadoTrabalhado: f.cpf ? feriadoTrab.get(f.cpf) ?? null : null,
       troca: f.trocaNoMes ?? null,
     });
     return {

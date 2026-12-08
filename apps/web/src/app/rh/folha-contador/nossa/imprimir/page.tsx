@@ -13,6 +13,7 @@ import { escolherFilial } from '@/lib/filial-ativa';
 import { brl } from '@/lib/format';
 import { hojeBr } from '@/lib/datas';
 import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
+import { feriadosAPagarPorCpf } from '@/lib/rh/feriado-trabalhado';
 import { calcularFolhaMensal, type RegimeFolha } from '@/lib/rh/folha-mensal';
 import { admissaoNaFolha, inicioAposDiariaPorCpf, afastamentosPorCpf, ajudaCustoPorCpf, horasDoMesPorCpf, diferencaSalarialPorCpf, planoSaudePorCpf, consignadoPorCpf, quebraCaixaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import { proximosFeriados } from '@/lib/reservas/feriados';
@@ -90,7 +91,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
     )
     .sort((a, b) => a.nome.localeCompare(b.nome));
   const cpfs = [...new Set(doMes.map((f) => f.cpf).filter((c): c is string => !!c))];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado, feriadoTrab] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -102,6 +103,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
     diferencaSalarialPorCpf(cpfs, comp),
     faltasDoMesPorCpf(cpfs, ini, fim),
     consignadoPorCpf(cpfs, comp),
+    feriadosAPagarPorCpf(cpfs, comp),
   ]);
 
   const semSalario = doMes.filter((f) => !Number(f.salarioBase));
@@ -125,6 +127,7 @@ export default async function ImprimirNossaFolhaPage(props: { searchParams: Prom
         diferencaSalarial: f.cpf ? difSalarial.get(f.cpf) : null,
         afastamentos: f.cpf ? afast.get(f.cpf) : null,
         faltas: f.cpf ? faltas.get(f.cpf) : null,
+        feriadoTrabalhado: f.cpf ? feriadoTrab.get(f.cpf) ?? null : null,
         troca: f.trocaNoMes ?? null,
       }),
     }))

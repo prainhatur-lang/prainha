@@ -205,6 +205,11 @@ export function calcularFolhaMensal(input: {
   /** Troca de regime no meio do mês (agenda "proporcional"): até a véspera no
    *  regime de `regime`/`salario`, de `aPartir` em diante no novo. */
   troca?: { aPartir: string; regime: RegimeFolha; salario: number } | null;
+  /** Feriado trabalhado que esta folha paga (lib/rh/feriado-trabalhado,
+   *  `feriadosAPagarPorCpf`, dono 08/12/2026). CLT: feriado sem folga em 60 dias,
+   *  horas × (salário/220) × 2. Intermitente: o adicional de 100% sobre as horas
+   *  do feriado (as horas em si já saem na 9435). Entra no INSS e no FGTS. */
+  feriadoTrabalhado?: { feriado: string; nome: string; minutos: number; regime: string; valor: number }[] | null;
   /** Faltas do ponto (lib/rh/folha-faltas, `faltasDoMesPorCpf`), só CLT mensal: dia de
    *  trabalho da escala sem batida e sem atestado, já descontada a folga trabalhada na
    *  mesma semana. Desconta o dia + 1 DSR por semana que ficou com falta (04/12/2026). */
@@ -238,6 +243,23 @@ export function calcularFolhaMensal(input: {
   };
   const D = (codigo: string, descricao: string, referencia: number, valor: number) => {
     if (valor > 0) rub.push({ codigo, descricao, referencia, valor: r2(valor), tipo: 'D' });
+  };
+
+  // Feriado trabalhado (08/12/2026): uma rubrica por feriado; devolve o total.
+  const lancarFeriados = (): number => {
+    const lista = (input.feriadoTrabalhado ?? []).filter((x) => x.valor > 0);
+    if (lista.length === 0) return 0;
+    const br = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+    for (const x of lista) {
+      const desc = x.regime === 'clt_mensal' ? `FERIADO ${br(x.feriado)} SEM FOLGA (DOBRO)` : `FERIADO ${br(x.feriado)} TRABALHADO 100%`;
+      P('FERIADO', desc, r2(x.minutos / 60), x.valor);
+    }
+    avisos.push(
+      `Feriado trabalhado: ${lista
+        .map((x) => `${br(x.feriado)} ${x.nome} (${x.regime === 'clt_mensal' ? 'sem folga em 60 dias, em dobro' : 'intermitente, adicional 100%'})`)
+        .join('; ')}. A folga marcada em /rh/feriados tira o dia daqui.`,
+    );
+    return r2(lista.reduce((s, x) => s + r2(x.valor), 0));
   };
 
   let diasNoMes = 0;
@@ -276,6 +298,7 @@ export function calcularFolhaMensal(input: {
       P('854', 'REFLEXO ADIC. NOTURNO DSR', 0, adic * fator);
     }
     for (const x of input.diferencaSalarial ?? []) P(x.codigo, x.descricao, x.valor, x.valor);
+    lancarFeriados();
     baseInss = r2(rub.filter((x) => x.tipo === 'P').reduce((s, x) => s + x.valor, 0));
     // Faltas do ponto (dono 04/12/2026, caso Aida): o dia sem batida que a folga
     // trabalhada da semana não cobriu + o DSR da semana. Sai do salário e da base
@@ -337,7 +360,8 @@ export function calcularFolhaMensal(input: {
       P(x.codigo, x.descricao, x.valor, x.valor);
       dif += x.valor > 0 ? r2(x.valor) : 0;
     }
-    const semDec = r2(h + dsr + ferias + terco + quebra + dif);
+    const fer = lancarFeriados();
+    const semDec = r2(h + dsr + ferias + terco + quebra + dif + fer);
     baseInss = r2(semDec + dec);
     D('998', 'I.N.S.S.', 0, calcularInss(semDec));
     D('825', 'INSS 13o SALARIO', 0, calcularInss(dec));
@@ -442,6 +466,7 @@ function calcularComTroca(
     consignado: null,
     quebraCaixa: null,
     diferencaSalarial: null,
+    feriadoTrabalhado: null,
   });
   const depois = calcularFolhaMensal({
     ...input,

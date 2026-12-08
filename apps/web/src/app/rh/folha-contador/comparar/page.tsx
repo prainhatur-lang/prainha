@@ -14,6 +14,7 @@ import { hojeBr } from '@/lib/datas';
 import { AppHeader } from '@/components/app-header';
 import { LancarPagamentosFolha } from '../lancar-pagamentos';
 import { comRegimeDoMes, type TrocaNoMes } from '@/lib/rh/regime-no-mes';
+import { feriadosAPagarPorCpf } from '@/lib/rh/feriado-trabalhado';
 import { calcularFolhaMensal, type FolhaCalc, type RegimeFolha } from '@/lib/rh/folha-mensal';
 import { admissaoNaFolha, inicioAposDiariaPorCpf, afastamentosPorCpf, ajudaCustoPorCpf, horasDoMesPorCpf, diferencaSalarialPorCpf, planoSaudePorCpf, consignadoPorCpf, quebraCaixaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import { proximosFeriados } from '@/lib/reservas/feriados';
@@ -115,7 +116,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
   for (const f of [...deFora, ...nossosNoMes]) if (f.cpf) cadastroPorCpf.set(f.cpf, f);
 
   const cpfs = [...new Set([...nossosNoMes.map((f) => f.cpf).filter((c): c is string => !!c), ...cpfsContador])];
-  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado] = await Promise.all([
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado, feriadoTrab] = await Promise.all([
     inicioAposDiariaPorCpf(cpfs),
     horasDoMesPorCpf(cpfs, ini, fim),
     proximosFeriados(ini, 31).then((l) => l.map((f) => f.data)),
@@ -127,6 +128,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
     diferencaSalarialPorCpf(cpfs, comp),
     faltasDoMesPorCpf(cpfs, ini, fim),
     consignadoPorCpf(cpfs, comp),
+    feriadosAPagarPorCpf(cpfs, comp),
   ]);
 
   interface Linha {
@@ -165,6 +167,7 @@ export default async function CompararFolhaPage(props: { searchParams: Promise<S
             diferencaSalarial: cpf ? difSalarial.get(cpf) : null,
             afastamentos: cpf ? afast.get(cpf) : null,
             faltas: cpf ? faltas.get(cpf) : null,
+            feriadoTrabalhado: cpf ? feriadoTrab.get(cpf) ?? null : null,
             troca: (f as { trocaNoMes?: TrocaNoMes }).trocaNoMes ?? null,
           })
         : null;
