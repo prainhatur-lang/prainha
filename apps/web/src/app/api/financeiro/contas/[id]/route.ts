@@ -9,7 +9,8 @@
 import { NextResponse } from 'next/server';
 import { ebLiberadaNoFinanceiro } from '@/lib/eb/acesso-financeiro';
 import { z } from 'zod';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { contasEmMaos, contasEmPix } from '@/lib/rh/pagamento-decimo-travas';
 import { estornarPagamentoDoPortador } from '@/lib/portador';
 import { db, schema } from '@concilia/db';
 import { exigirPermApi } from '@/lib/exigir-perm';
@@ -32,6 +33,33 @@ const Body = z.object({
   formaPagamento: z.enum(['boleto', 'pix', 'qr']).optional(),
 });
 
+/** Conta de 13º da rotina do 13º (codigo d13:/d13e:) — não vem de folha fechada. */
+function contaDecimoSemFolha(origem: string | null, codigoReferencia: string | null): boolean {
+  return origem === 'FOLHA' && /^d13e?:/.test(codigoReferencia ?? '');
+}
+
+async function travaExcluirDecimo(contaId: string, filialId: string, paga: boolean): Promise<string | null> {
+  if (paga) return 'conta com pagamento registrado: estorne o pagamento antes de excluir';
+  const [baixa] = await db
+    .select({ id: schema.contaPagarBaixa.id })
+    .from(schema.contaPagarBaixa)
+    .where(eq(schema.contaPagarBaixa.contaPagarId, contaId))
+    .limit(1);
+  if (baixa) return 'conta com pagamento registrado: estorne o pagamento antes de excluir';
+  if ((await contasEmPix(filialId, [contaId])).size) return 'esta conta tem Pix esperando o banco: espere a resposta antes de excluir';
+  if ((await contasEmMaos([contaId])).size) return 'esta conta está marcada pra pagar EM MÃOS: desfaça a marca em 13º → Pagamentos antes de excluir';
+  const noLote = (await db.execute(sql`
+    SELECT l.status FROM folha_arquivo_lote l, jsonb_array_elements(l.itens) e
+     WHERE l.status IN ('GERADO','ENVIADO') AND e->>'contaId' = ${contaId} LIMIT 1
+  `)) as unknown as Array<{ status: string }>;
+  if (noLote.length) {
+    return noLote[0]!.status === 'ENVIADO'
+      ? 'esta conta está no arquivo de 13º ENVIADO ao Inter: não exclua, o banco vai pagar'
+      : 'esta conta está num arquivo de 13º já gerado: descarte o arquivo em 13º → Pagamentos antes de excluir';
+  }
+  return null;
+}
+
 async function carregarContaManual(id: string, userId: string, paraExcluir = false) {
   const [conta] = await db
     .select({
@@ -40,6 +68,7 @@ async function carregarContaManual(id: string, userId: string, paraExcluir = fal
       origem: schema.contaPagar.origem,
       dataPagamento: schema.contaPagar.dataPagamento,
       dataDelete: schema.contaPagar.dataDelete,
+      codigoReferencia: schema.contaPagar.codigoReferencia,
     })
     .from(schema.contaPagar)
     .where(eq(schema.contaPagar.id, id))
@@ -69,6 +98,13 @@ async function carregarContaManual(id: string, userId: string, paraExcluir = fal
         ),
       };
     }
+  } else if (paraExcluir && contaDecimoSemFolha(conta.origem, conta.codigoReferencia)) {
+    // 13º lançado pela rotina do 13º (dono 08/12/2026, "como excluir?"): não
+    // nasce de folha fechada, então não há folha pra reabrir. Sem pagamento,
+    // sem Pix esperando, sem arquivo do Inter e sem "em mãos", pode sair aqui
+    // (ex.: quem saiu e recebeu o 13º dentro da rescisão).
+    const trava = await travaExcluirDecimo(conta.id, conta.filialId, !!conta.dataPagamento);
+    if (trava) return { erro: NextResponse.json({ error: trava }, { status: 409 }) };
   } else if (conta.origem !== 'MANUAL') {
     const motivo =
       conta.origem === 'CONSUMER'

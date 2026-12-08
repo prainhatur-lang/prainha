@@ -57,6 +57,7 @@ export default async function ContaPagarPage(props: { params: Promise<{ id: stri
       parcela: schema.contaPagar.parcela,
       totalParcelas: schema.contaPagar.totalParcelas,
       origem: schema.contaPagar.origem,
+      codigoReferencia: schema.contaPagar.codigoReferencia,
       dataDelete: schema.contaPagar.dataDelete,
       fornecedorNome: schema.fornecedor.nome,
       fornecedorChavePix: schema.fornecedor.chavePix,
@@ -319,6 +320,17 @@ export default async function ContaPagarPage(props: { params: Promise<{ id: stri
                 <span className="max-w-56 text-right text-[10px] leading-4 text-slate-400">
                   Previsão importada do PDV antigo (a loja não usa mais esse PDV). Já foi paga em outro
                   lançamento? Exclua com o motivo. Pagou esta mesma? Registre o pagamento abaixo.
+                </span>
+              </>
+            ) : conta.origem === 'FOLHA' &&
+              /^d13e?:/.test(conta.codigoReferencia ?? '') &&
+              !conta.dataPagamento &&
+              baixas.length === 0 ? (
+              <>
+                <AcoesConta contaId={conta.id} descricao={conta.descricao ?? 'sem histórico'} soExcluir />
+                <span className="max-w-56 text-right text-[10px] leading-4 text-slate-400">
+                  13º lançado pela rotina do 13º (não vem de folha fechada). Já foi pago em outro lugar,
+                  como dentro da rescisão? Exclua com o motivo.
                 </span>
               </>
             ) : (
