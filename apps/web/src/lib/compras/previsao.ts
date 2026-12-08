@@ -40,6 +40,7 @@ const SAZONAIS_SE: Array<{ md: string; nome: string }> = [
   { md: '06-24', nome: 'São João (forte no NE)' },
   { md: '06-29', nome: 'São Pedro' },
   { md: '07-08', nome: 'Emancipação Política de Sergipe' },
+  { md: '12-08', nome: 'Nossa Senhora da Conceição (feriado em Aracaju)' },
 ];
 
 async function getPrevisaoTempo(): Promise<

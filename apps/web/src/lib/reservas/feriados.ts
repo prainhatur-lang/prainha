@@ -27,11 +27,15 @@ async function buscarFeriadosNacionais(ano: number): Promise<FeriadoNacional[]> 
   return cacheNacional.get(ano)!;
 }
 
-// Sergipe (Emancipação Política) e Aracaju (Aniversário da cidade) — datas
-// fixas todo ano, não precisam de API.
+// Sergipe (Emancipação Política) e Aracaju (Aniversário da cidade, São João
+// e N. Sra. da Conceição) — datas fixas todo ano, não precisam de API.
+// São João e Conceição entraram em 08/12/2026 (dono): faltavam na lista, então
+// também ficavam fora do DSR da folha.
 const FERIADOS_LOCAIS_FIXOS = [
   { mesDia: '07-08', nome: 'Emancipação Política de Sergipe' },
   { mesDia: '03-17', nome: 'Aniversário de Aracaju' },
+  { mesDia: '06-24', nome: 'São João' },
+  { mesDia: '12-08', nome: 'Nossa Senhora da Conceição' },
 ];
 
 function addDias(ymd: string, n: number): string {
