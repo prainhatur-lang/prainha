@@ -56,7 +56,24 @@ const Body = z.object({
     .optional(),
 });
 
+// Trava por nota (08/12/2026): dois "Lançar" ao mesmo tempo (clique duplo,
+// botão em duas abas) passavam juntos pela conferência "já lançado?" e cada um
+// gravava a entrada no estoque e a conta a pagar — o Hortifruti Itabaiana da
+// Tabuará (R$ 408) e a HNK do Bar saíram com 2 contas e o estoque em dobro.
+// Agora o segundo espera o primeiro terminar e, ao entrar, já acha tudo
+// lançado (itens pulados, parcelas com conta). O lançamento em si é o mesmo.
 export async function POST(
+  req: Request,
+  ctx: { params: Promise<{ id: string }> },
+) {
+  const { id } = await ctx.params;
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'lancar_estoque_nota:' + id}))`);
+    return lancarNota(req, ctx);
+  });
+}
+
+async function lancarNota(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
