@@ -34483,6 +34483,10 @@ async function initAgua() {
     ('terrea_vazia', 10, 'Percentual da térrea abaixo do qual ela conta como vazia (alarme se nenhum poço ligar)'),
     ('minutos_terrea_vazia', 10, 'Minutos de térrea vazia sem poço ligado para abrir o alarme')
     ON CONFLICT (chave) DO NOTHING`;
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('pede_agua_pct', 40, 'Térrea ou intermediária abaixo disso, sem nenhum poço rodando, abre o alarme de caixa pedindo água'),
+    ('minutos_pede_agua', 30, 'Minutos de caixa pedindo água sem poço rodando para abrir o alarme')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`CREATE TABLE IF NOT EXISTS agua_alarmes (id bigserial PRIMARY KEY, codigo text NOT NULL,
     gravidade text NOT NULL, titulo text NOT NULL, detalhe text, bomba_id smallint,
     aberto_em timestamptz NOT NULL DEFAULT now(), visto_em timestamptz, visto_por text,
@@ -35670,6 +35674,131 @@ async function aguaAvaliarTerreaVazia() {
     'A térrea está abaixo de ' + Math.round(lim) + '% há mais de ' + min + ' minutos' +
       (nenhuma ? ' e nenhum poço está puxando água. ' : ' e não deu para conferir todos os poços. ') + partes.join('; ') + '. ' +
       'Confira no quadro a boia ou sensor de nível da térrea e o rodízio dos poços. Para encher já, passe a chave de um poço bom para Manual na porta do quadro. Pelo sistema não dá para ligar bomba.');
+}
+
+// ---- CAIXA PEDINDO ÁGUA SEM BOMBA ATENDENDO (dono, 08/12/2026: "Sim, faça o alarme") ----
+// 07/12 às 19:24 a última bomba parou e ninguém soube: a intermediária desceu de 84% para 24% com a irrigação,
+// a térrea ficou em 35% a noite toda e a superior foi baixando. Poço 1 parou de partir (entrou ar), poço 2 travado
+// pela proteção a seco, poço 3 em manutenção, bomba 4 desligada pelo botão. O único alarme era o da térrea
+// abaixo de 10%. Agora: térrea ou intermediária abaixo de pede_agua_pct (40%) por minutos_pede_agua (30 min)
+// sem nenhum poço rodando → crítico, dizendo por que cada poço não atende. Nível subindo (água entrando por
+// algum lado) recomeça a contagem. Térrea abaixo de 10% fica com o alarme da térrea vazia (não repete).
+// E um aviso separado: superior abaixo de superior_liga (50%) com a bomba 4 desligada pelo botão.
+// Só AVISA: não liga nem desliga bomba, poço, disjuntor ou válvula.
+const AGUA_PEDE = { st: null, erro: null, lei: null };
+function aguaPedeNovo() { return { lido: 0, desde: 0, min: null, b4Desde: 0 }; }
+// Decisão pura (sem banco nem rede). lei = { em, fresca, niveis: { terrea, intermediaria, superior },
+// pocos: { n: { roda: true|false|null } }, b4Botao }. cfg = { pct, terreaVazia, janMs, gapMs, subiu, superiorLiga, b4JanMs }.
+// Devolve [{ alarme: 'pede', caixas: [[k, nivel]], desde } | { fecha: 'pede' } | { alarme: 'b4', nivel } | { fecha: 'b4' }].
+function aguaPedeDecidir(st, lei, cfg, agora) {
+  const acts = [];
+  if (!lei || !lei.fresca || !(lei.em > (st.lido || 0))) return acts; // leitura velha ou repetida: não conclui nem fecha
+  if (st.lido && lei.em - st.lido > cfg.gapMs) { st.desde = 0; st.min = null; st.b4Desde = 0; } // buraco de leitura: recomeça
+  st.lido = lei.em;
+  const nv = lei.niveis || {};
+  const baixas = [];
+  for (const k of ['terrea', 'intermediaria']) {
+    const v = nv[k];
+    if (v == null || !Number.isFinite(v)) continue;
+    if (v < cfg.pct && !(k === 'terrea' && v < cfg.terreaVazia)) baixas.push([k, v]);
+  }
+  const ps = Object.values(lei.pocos || {});
+  const algumRoda = ps.some((p) => p && p.roda === true), algumParado = ps.some((p) => p && p.roda === false);
+  if (!baixas.length || algumRoda) { st.desde = 0; st.min = null; acts.push({ fecha: 'pede' }); }
+  else if (algumParado) { // sem leitura de nenhum poço não conclui nada
+    if (!st.desde) { st.desde = lei.em; st.min = {}; }
+    let subiu = false;
+    for (const [k, v] of baixas) { const m = st.min[k]; if (m != null && v >= m + cfg.subiu) subiu = true; st.min[k] = m == null ? v : Math.min(m, v); }
+    if (subiu) { st.desde = lei.em; st.min = {}; for (const [k, v] of baixas) st.min[k] = v; acts.push({ fecha: 'pede' }); }
+    else if (lei.em - st.desde >= cfg.janMs) acts.push({ alarme: 'pede', caixas: baixas, desde: st.desde });
+  }
+  const sup = nv.superior;
+  if (sup != null && Number.isFinite(sup)) {
+    if (lei.b4Botao && sup < cfg.superiorLiga) {
+      if (!st.b4Desde) st.b4Desde = lei.em;
+      if (lei.em - st.b4Desde >= cfg.b4JanMs) acts.push({ alarme: 'b4', nivel: sup });
+    } else { st.b4Desde = 0; acts.push({ fecha: 'b4' }); }
+  }
+  return acts;
+}
+// ---- fim da decisão pura do pede água ----
+function aguaPedeCfg(c) {
+  const n = (k, d) => (Number.isFinite(c[k]) ? c[k] : d);
+  return { pct: n('pede_agua_pct', 40), terreaVazia: n('terrea_vazia', 10), janMs: Math.max(5, n('minutos_pede_agua', 30)) * 60000,
+    gapMs: 600000, subiu: 3, superiorLiga: n('superior_liga', 50), b4JanMs: 3 * 60000, zero: n('corrente_zero', 0.3) };
+}
+// disjuntor do poço: a rede da loja primeiro (2, 3 e 4), depois a leitura que a nuvem traz; null = sem leitura
+function aguaPedeLigado(n, agora) {
+  const l = aguaManLido(n);
+  if (l !== null) return l;
+  const t = aguaTuya;
+  if (!t || t.erro || !t.lidoEm || !Array.isArray(t.bombas) || agora - Date.parse(t.lidoEm) > 5 * 60000) return null;
+  const x = t.bombas.find((y) => Number(y.id) === n);
+  return x && !x.erro && x.online !== false && typeof x.ligado === 'boolean' ? x.ligado : null;
+}
+// por que o poço n não está enchendo — em português, pro gerente agir
+function aguaPedeMotivo(b, roda, agora) {
+  const n = Number(b.id);
+  const hm = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+  if (b.manutencao_desde) return 'em manutenção' + (b.manutencao_motivo ? ' (' + b.manutencao_motivo + ')' : '');
+  const se = AGUA_SECO.st && AGUA_SECO.st.p ? AGUA_SECO.st.p[n] : null;
+  if (se && se.trav) return 'TRAVADO pela proteção a seco (rodou sem água ' + (se.tent || 0) + ' vezes seguidas): só volta com o botão Liberar, depois de conferir o poço';
+  if (se && se.off) return 'desligado pela proteção a seco (rodou sem água)' + (se.ate ? ', tenta de novo às ' + hm(se.ate) : '');
+  if (aguaManDesligou(n)) { const s = AGUA_MAN.st[n]; return 'desligado pelo botão Desligar' + (s && s.por ? ' (' + s.por + (s.em ? ', ' + hm(s.em) : '') + ')' : '') + ': aperte Religar'; }
+  if (aguaCheiaDesligou(n)) return 'desligado pelo sistema porque a caixa tinha enchido';
+  if (aguaRodizioDesligou(n)) return 'desligado pelo rodízio (vez do outro poço)';
+  const lig = aguaPedeLigado(n, agora);
+  if (lig === false) return 'disjuntor desligado (ninguém desligou pelo sistema): confira no quadro se desarmou';
+  if (roda === false) return 'disjuntor ' + (lig === true ? 'ligado' : 'sem leitura') + ', mas a bomba não parte: confira a chave em Automático, a boia e a proteção de nível do poço no quadro, e se o poço está puxando ar';
+  return 'sem leitura da bomba';
+}
+async function aguaPedePasso() {
+  if (!aguaPronta) return;
+  const S = AGUA_PEDE;
+  if (!S.st) S.st = aguaPedeNovo();
+  try {
+    const c = await aguaCfg();
+    const cfg = aguaPedeCfg(c);
+    const agora = Date.now();
+    const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, nivel_superior, corrente_1, corrente_2, corrente_3,
+        extract(epoch FROM criado_em) * 1000 AS em_ms, extract(epoch FROM now() - criado_em) / 60 AS idade_min
+      FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
+    if (!u) return;
+    const maxMin = Number.isFinite(c.minutos_sem_comunicacao) ? c.minutos_sem_comunicacao : 10;
+    const fresca = Number(u.idade_min) <= maxMin;
+    const nv = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    const pocosDb = await sql`SELECT id, nome, manutencao_desde, manutencao_motivo FROM agua_bombas WHERE id IN (1, 2, 3) ORDER BY id`;
+    const pocos = {};
+    for (const b of pocosDb) { const n = Number(b.id); pocos[n] = { roda: aguaCheiaRoda(n, fresca ? u : null, cfg.zero, agora, AGUA_ROD_POCOS.includes(n)) }; }
+    await aguaManCarregar();
+    const lei = { em: Math.round(Number(u.em_ms)), fresca,
+      niveis: { terrea: fresca ? nv(u.nivel_terrea) : null, intermediaria: fresca ? nv(u.nivel_intermediaria) : null, superior: fresca ? nv(u.nivel_superior) : null },
+      pocos, b4Botao: aguaManDesligou(4) };
+    S.lei = lei; S.erro = null;
+    const pc = (v) => String(Math.round(v)) + '%';
+    const nomeCx = { terrea: 'térrea', intermediaria: 'intermediária' };
+    for (const a of aguaPedeDecidir(S.st, lei, cfg, agora)) {
+      if (a.alarme === 'pede') {
+        const desde = new Date(a.desde).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+        const cx = a.caixas.map(([k, v]) => 'a ' + nomeCx[k] + ' está em ' + pc(v)).join(' e ');
+        const det = 'Caixa pedindo água: ' + cx + ' (abaixo de ' + pc(cfg.pct) + ') e nenhum poço rodando desde ' + desde + '. ' +
+          pocosDb.map((b) => b.nome + ': ' + aguaPedeMotivo(b, pocos[Number(b.id)].roda, agora)).join('; ') + '. ' +
+          'O sistema não liga poço sozinho. Para encher já, passe a chave de um poço bom para Manual na porta do quadro e chame a manutenção.';
+        const tit = 'Caixa ' + a.caixas.map(([k]) => nomeCx[k]).join(' e ') + ' pedindo água e nenhum poço atendendo';
+        await aguaAbrir('pede_agua', 'critico', tit, det);
+        await sql`UPDATE agua_alarmes SET detalhe=${det} WHERE codigo='pede_agua' AND resolvido_em IS NULL AND detalhe IS DISTINCT FROM ${det}`;
+      } else if (a.fecha === 'pede') await aguaFechar('pede_agua');
+      else if (a.alarme === 'b4') {
+        const s = AGUA_MAN.st && AGUA_MAN.st[4];
+        await aguaAbrir('b4_botao_superior', 'aviso', 'Caixa superior em ' + pc(a.nivel) + ' e a bomba 4 desligada pelo botão',
+          'A boia da superior chama a bomba 4 por volta de ' + pc(cfg.superiorLiga) + ', mas o disjuntor dela está desligado pelo botão Desligar' +
+            (s && s.por ? ' (' + s.por + ')' : '') + '. Sem religar, a superior não enche e o restaurante fica sem água. Aperte Religar na bomba 4 aqui na tela.', 4);
+      } else if (a.fecha === 'b4') await aguaFechar('b4_botao_superior', 4);
+    }
+  } catch (e) {
+    S.erro = String((e && e.message) || e).slice(0, 200);
+    console.error('[agua] pede água:', S.erro);
+  }
 }
 
 // dono 05/12/2026 ("a bomba do poço 1 está em curto, desarma o disjuntor: em que momento a gente vai saber?"):
@@ -40255,6 +40384,7 @@ async function main() {
   setInterval(() => aguaAvaliar().catch((e) => console.error('[agua] alarmes:', e && e.message)), 60 * 1000);
   setInterval(() => aguaAvaliarDisjuntores().catch((e) => console.error('[agua] disjuntores:', e && e.message)), 60 * 1000);
   setInterval(() => aguaAvaliarTerreaVazia().catch((e) => console.error('[agua] térrea vazia:', e && e.message)), 60 * 1000);
+  setInterval(() => aguaPedePasso().catch((e) => console.error('[agua] pede água:', e && e.message)), 60 * 1000);
   setInterval(() => aguaCheiaRelogio().catch((e) => console.error('[agua] caixa cheia:', e && e.message)), 60 * 1000);
   setTimeout(() => loopAguaPlaca(), 20 * 1000);
   setTimeout(() => loopAguaNuvem().catch(() => {}), 55 * 1000);
