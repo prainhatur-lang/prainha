@@ -353,6 +353,28 @@ export async function destinatarioDoPix(
         if (c) return { telefone: c, origem: 'outra_casa' };
       }
     }
+    // 08/12/2026 (rescisões do Paulo e do Cauã pela E.B.): o Pix sai pelo
+    // cadastro da pessoa na E.B. (CPF, sem telefone, sem ficha ligada) e paga
+    // na conta Inter, sem chave — o celular está na ficha do funcionário da
+    // casa onde ele trabalhou. Busca a ficha pelo CPF do cadastro (qualquer
+    // casa) ou ligada a um cadastro irmão. Igualdade exata de CPF.
+    const fuDoc = (await db.execute(sql`
+      SELECT fu.telefone FROM fornecedor f
+        JOIN funcionario fu ON fu.telefone IS NOT NULL AND fu.telefone <> '' AND (
+             (length(regexp_replace(coalesce(f.cnpj_ou_cpf, ''), '\D', '', 'g')) = 11
+              AND regexp_replace(coalesce(fu.cpf, ''), '\D', '', 'g') = regexp_replace(f.cnpj_ou_cpf, '\D', '', 'g'))
+          OR fu.fornecedor_id IN (
+               SELECT o.id FROM fornecedor o
+                WHERE o.data_delete IS NULL AND f.grupo_economico_id IS NOT NULL
+                  AND o.grupo_economico_id = f.grupo_economico_id))
+       WHERE f.id = ${fornecedorId}::uuid
+       ORDER BY fu.ativo DESC NULLS LAST
+       LIMIT 5
+    `)) as unknown as Array<{ telefone: string | null }>;
+    for (const f of fuDoc) {
+      const c = celular11(f.telefone);
+      if (c) return { telefone: c, origem: 'funcionario' };
+    }
   }
   // 04/11/2026 (rescisão da Geovana pela E.B.): Pix pra pessoa, sem fornecedor,
   // com a chave no CPF. O celular vem da ficha do funcionário com esse CPF
