@@ -151,6 +151,14 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   folha por `consignadoPorCpf` (`lib/rh/folha-mensal-dados.ts`) → `consignado` do
   `calcularFolhaMensal`. No mês da saída a folha não desconta, só avisa. Folha nova
   (tela, impressão, lançamento) passa o `consignado`; o líquido sem ele paga a mais.
+- **Feriado trabalhado: folga em 60 dias ou dobro na folha:** quem é CLT mensal e
+  trabalhou no feriado ganha 1 folga até 60 dias depois; sem folga no prazo, a folha
+  mensal seguinte paga as horas do feriado em dobro (salário/220 × 2). Intermitente
+  recebe o adicional de 100% direto na folha (dono 08/12/2026; CCT). O regime é o do
+  DIA do feriado. Tabela `feriado_trabalhado`, detectada do ponto; constantes
+  (`FERIADO_PRAZO_DIAS`, `FERIADO_AVISO_DIAS`) em `lib/rh/feriado-trabalhado.ts`; tela
+  /rh/feriados (gerente marca a folga, vai pra escala); relatório diário avisa com 10
+  dias. Folha nova passa o `feriadoTrabalhado` (`feriadosAPagarPorCpf`).
 - **Antes de qualquer conta, ler o histórico de vínculo:** intermitente é uma conta,
   CLT mensal é outra, e o cadastro só guarda o regime de HOJE (dono 30/11/2026: "sempre
   que for fazer essa conta, observe as mudanças que houveram"). 13º, folha, férias,
