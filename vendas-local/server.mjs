@@ -35925,6 +35925,15 @@ async function apiAguaLeitura(d, token) {
 }
 
 const aguaN = (v) => (v === null || v === undefined ? null : Number(v));
+// Níveis das últimas 6 h em médias de 5 min (t = meio do intervalo, em segundos):
+// gráfico de cada caixa e seta enchendo/esvaziando na tela /agua. Só leitura.
+async function aguaHistoricoNiveis() {
+  const r = await sql`SELECT (floor(extract(epoch FROM criado_em) / 300) * 300 + 150)::bigint AS t,
+      round(avg(nivel_terrea)::numeric, 1) AS a, round(avg(nivel_intermediaria)::numeric, 1) AS b,
+      round(avg(nivel_superior)::numeric, 1) AS c
+    FROM agua_leituras WHERE criado_em > now() - interval '6 hours' GROUP BY 1 ORDER BY 1`;
+  return r.map((x) => ({ t: Number(x.t), nivelTerrea: aguaN(x.a), nivelIntermediaria: aguaN(x.b), nivelSuperior: aguaN(x.c) }));
+}
 // GET /api/agua/estado — tudo que a tela /agua mostra, lido do banco da loja.
 async function apiAguaEstado() {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
@@ -35985,6 +35994,7 @@ async function apiAguaEstado() {
       por: r.solicitado_por, origem: r.origem, resultado: r.resultado, ok: r.ok })),
     movimentos: await aguaMovUltimos(80),
     registro: await aguaRegResumo().catch(() => null),
+    historico: await aguaHistoricoNiveis().catch(() => []),
   };
 }
 // POST /api/agua/manutencao {bomba, ligar, motivo?} — marca/desmarca um poço como "em manutenção"
@@ -37826,6 +37836,30 @@ h1{color:#0b4f63;letter-spacing:.2px}
 .acoes button:disabled,.btn2:disabled{box-shadow:none}
 .acoes button:focus-visible,.btn2:focus-visible,.campo:focus-visible{outline:3px solid rgba(58,163,194,.45);outline-offset:2px}
 .campo{border-radius:10px}
+/* caixas 08/12/2026 (dono: "uma coisa mais bonita"): onda na superfície, seta e bolhas quando enche, seta pra baixo quando esvazia, gráfico das últimas 6 h. Só aparência. */
+.tanque .agua{overflow:hidden;box-shadow:none}
+.agua.baixa{background:linear-gradient(180deg,#f3a79d 0,#de5f56 50%,#b8403a 100%)}
+.onda-w{position:absolute;left:0;right:0;height:12px;margin-bottom:-1px;overflow:hidden;pointer-events:none}
+.onda-w svg{position:absolute;left:0;bottom:0;width:200%;height:12px;animation:onda 6s linear infinite}
+.onda-w svg path{fill:#62c3de}.onda-w svg.o2{animation-duration:9s;animation-direction:reverse;opacity:.45}
+.onda-w.baixa svg path{fill:#f3a79d}
+@keyframes onda{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.bolha{position:absolute;bottom:2px;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.8);opacity:0;animation:bolha 3s ease-in infinite}
+@keyframes bolha{0%{transform:translateY(0) scale(.6);opacity:0}15%{opacity:.9}100%{transform:translateY(-170px) scale(1.1);opacity:0}}
+.seta{position:absolute;left:50%;top:50px;width:30px;height:30px;margin-left:-15px;pointer-events:none;filter:drop-shadow(0 0 3px rgba(255,255,255,.95))}
+.seta svg{width:100%;height:100%;display:block}.seta path{fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+.seta.sobe path{stroke:#0d6f8a}.seta.desce path{stroke:#b26a00}
+.seta.sobe{animation:sobe 1.6s ease-in-out infinite}.seta.desce{animation:desce 1.6s ease-in-out infinite}
+@keyframes sobe{0%{transform:translateY(10px);opacity:0}40%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
+@keyframes desce{0%{transform:translateY(-10px);opacity:0}40%{opacity:1}100%{transform:translateY(10px);opacity:0}}
+.tend{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 5px;margin-top:4px;font-size:13px;font-weight:700;line-height:1.3}
+.tend.sobe{color:var(--accent)}.tend.desce{color:var(--warn)}.tend.parada,.tend.sem{color:var(--muted)}.tend.sem{font-weight:400}
+.tend small{font-size:12px;font-weight:500;color:var(--muted)}
+.spark{margin-top:6px}.spark svg{display:block;width:100%;height:36px;border-radius:6px;background:#f2f8fa}
+.spark .ar{fill:rgba(58,163,194,.22)}.spark .ln{fill:none;stroke:#1f7f9d;stroke-width:1.8;stroke-linejoin:round}.spark .mn{stroke:var(--crit);stroke-width:1;stroke-dasharray:3 3}
+.spark .pt{fill:#1f7f9d;stroke:#fff;stroke-width:1.5}
+.spark-l{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px;font-size:11px;color:var(--muted);margin-top:1px}
+@media(prefers-reduced-motion:reduce){.onda-w svg,.bolha,.seta{animation:none}.bolha{display:none}.seta{opacity:1}}
 @media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.valv{padding:11px}.valv .nm{font-size:18px}.valv .es{font-size:29px}.valv.sl .es{font-size:21px}.valvs{gap:9px}.passos{font-size:13px}.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
 </style></head><body>
@@ -38097,8 +38131,43 @@ h1{color:#0b4f63;letter-spacing:.2px}
   function sonda(k){if(!ad)return '';var q=ad.canais[IDX[k]];if(!q)return '';
    if(q.estado!=='ok')return '<div class="peq">Sonda: '+esc(q.estado||'sem sinal')+' ('+n2(q.ma)+' mA)</div>';
    return '<div class="peq"><b>Sonda: '+n2(q.valor)+' m de água</b> ('+n2(q.ma)+' mA)'+(c[ALT[k]]>0?'':' · falta a altura da caixa cheia')+'</div>'}
+  // tendência e gráfico (08/12/2026): médias de 5 min das últimas 6 h + a leitura atual
+  var HIST=d.historico||[],AGMS=new Date(d.agora).getTime(),LMS=l?new Date(l.criadoEm).getTime():null;
+  function serie(k){var r=[],i,x;for(i=0;i<HIST.length;i++){x=HIST[i];if(x[k]!=null)r.push([x.t*1000,Number(x[k])])}
+   if(l&&l[k]!=null&&LMS&&(!r.length||LMS>r[r.length-1][0]))r.push([LMS,Number(l[k])]);return r}
+  // %/hora pela reta das leituras dos últimos 35 min; null = poucas leituras ou leitura velha
+  function ritmo(k){if(!l||l[k]==null||!LMS||AGMS-LMS>10*60000)return null;
+   var s=serie(k).filter(function(q){return q[0]>=LMS-35*60000}),n=s.length,i,mx=0,my=0,nu=0,de=0;
+   if(n<3||s[n-1][0]-s[0][0]<10*60000)return null;
+   for(i=0;i<n;i++){mx+=s[i][0];my+=s[i][1]}mx/=n;my/=n;
+   for(i=0;i<n;i++){nu+=(s[i][0]-mx)*(s[i][1]-my);de+=(s[i][0]-mx)*(s[i][0]-mx)}
+   return de?nu/de*3600000:null}
+  function dur(hs){var m=Math.round(hs*60);if(m<60)return Math.max(1,m)+' min';var hh=Math.floor(m/60),mm=m%60;if(hh>=3)return Math.round(m/60)+' h';return hh+' h'+(mm?' '+(mm<10?'0':'')+mm:'')}
+  function tendencia(k,p,cap,r){if(p==null)return '';
+   if(r==null)return '<div class="tend sem">Tendência: juntando leituras</div>';
+   var lh=Math.round(Math.abs(r)*cap/100/10)*10,mn=MINC[k],q;
+   if(r>=2){q=p<99?(100-p)/r:null;return '<div class="tend sobe"><span>▲ Enchendo</span><small>+'+lh.toLocaleString('pt-BR')+' L/h'+(q!=null&&q<24?' · cheia em ~'+dur(q):'')+'</small></div>'}
+   if(r<=-2){var alvo=mn!=null&&p>mn?mn:0;q=(p-alvo)/-r;return '<div class="tend desce"><span>▼ Esvaziando</span><small>−'+lh.toLocaleString('pt-BR')+' L/h'+(p>alvo&&q<24?' · '+(alvo?'no mínimo':'vazia')+' em ~'+dur(q):'')+'</small></div>'}
+   return '<div class="tend parada"><span>● Estável</span><small>sem variação nos últimos 30 min</small></div>'}
+  function grafico(k,mn){var s=serie(k),t0=AGMS-6*3600000,W=120,H=36,i,x,y,ln='',ul=null,pts=[];
+   for(i=0;i<s.length;i++)if(s[i][0]>=t0)pts.push(s[i]);if(pts.length<2)return '';
+   var seg=[],cur=[];for(i=0;i<pts.length;i++){if(cur.length&&pts[i][0]-ul>20*60000){seg.push(cur);cur=[]}cur.push(pts[i]);ul=pts[i][0]}seg.push(cur);
+   // escala do gráfico segue os níveis do período (pelo menos 10 pontos de %), senão a linha fica reta
+   var lo=100,hi=0;pts.forEach(function(q){lo=Math.min(lo,q[1]);hi=Math.max(hi,q[1])});
+   if(hi-lo<10){var mei=(hi+lo)/2;lo=mei-5;hi=mei+5}lo=Math.max(0,lo-2);hi=Math.min(100,hi+2);if(hi-lo<10){if(lo===0)hi=10;else lo=hi-10}
+   function X(t){return ((t-t0)/(6*3600000)*W).toFixed(1)}function Y(v){return (H-2-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(H-4)).toFixed(1)}
+   if(mn!=null&&(mn<lo||mn>hi))mn=null;
+   var ar='';seg.forEach(function(g){var p='M'+g.map(function(q){return X(q[0])+' '+Y(q[1])}).join(' L');ln+=p;ar+=p+' L'+X(g[g.length-1][0])+' '+H+' L'+X(g[0][0])+' '+H+' Z'});
+   return '<div class="spark"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-label="Nível nas últimas 6 horas"><path class="ar" d="'+ar+'"/>'+(mn!=null?'<line class="mn" x1="0" x2="'+W+'" y1="'+Y(mn)+'" y2="'+Y(mn)+'" vector-effect="non-scaling-stroke"/>':'')+'<path class="ln" d="'+ln+'" vector-effect="non-scaling-stroke"/></svg><div class="spark-l"><span>'+(pts[0][0]-t0<40*60000?'6 h atrás':new Date(pts[0][0]).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}))+' '+Math.round(pts[0][1])+'%</span><span>agora '+Math.round(pts[pts.length-1][1])+'%</span></div></div>'}
+  var FASE_ONDA=-((Date.now()/1000)%6).toFixed(2),FASE_SETA=-((Date.now()/1000)%1.6).toFixed(2);
+  var ONDA='<path d="M0 6 Q12.5 0 25 6 T50 6 T75 6 T100 6 T125 6 T150 6 T175 6 T200 6 V12 H0 Z"/>';
   CAIXAS.forEach(function(k){var p=l?l[k[0]]:null,alt=Math.max(0,Math.min(100,p==null?0:p));
-   var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua" style="height:'+alt+'%"></div>'+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div><div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+'</div>'});
+   var r=ritmo(k[0]),mv=r==null?'':(r>=2?'sobe':(r<=-2?'desce':'')),baixa=p!=null&&MINC[k[0]]!=null&&p<MINC[k[0]];
+   var dentro='',bo='',i;
+   if(mv==='sobe')for(i=0;i<4;i++)bo+='<i class="bolha" style="left:'+(18+i*20)+'%;animation-delay:'+(i*0.75)+'s"></i>';
+   if(p!=null&&alt>0)dentro+='<div class="onda-w'+(baixa?' baixa':'')+'" style="bottom:'+alt+'%"><svg viewBox="0 0 200 12" preserveAspectRatio="none" style="animation-delay:'+FASE_ONDA+'s">'+ONDA+'</svg><svg class="o2" viewBox="0 0 200 12" preserveAspectRatio="none" style="animation-delay:'+(FASE_ONDA*1.5).toFixed(2)+'s">'+ONDA+'</svg></div>';
+   if(mv)dentro+='<div class="seta '+mv+'" style="animation-delay:'+FASE_SETA+'s"><svg viewBox="0 0 24 24"><path d="'+(mv==='sobe'?'M5 12 L12 5 L19 12 M5 19 L12 12 L19 19':'M5 5 L12 12 L19 5 M5 12 L12 19 L19 12')+'"/></svg></div>';
+   var et=etiq(k[0],p);h+='<div><div class="cx-nome">'+k[1]+'</div><div class="cx-uso">'+k[3]+'</div><div class="tanque"><div class="agua'+(baixa?' baixa':'')+'" style="height:'+alt+'%">'+bo+'</div>'+dentro+(MINC[k[0]]!=null?'<div class="minimo" title="mínimo '+MINC[k[0]]+'%" style="bottom:'+MINC[k[0]]+'%"></div>':'')+'<div class="pct">'+(p==null?'—':Math.round(p)+'%')+'</div></div><div class="peq">'+(p==null?'—':Math.round(p*k[2]/100).toLocaleString('pt-BR'))+' de '+k[2].toLocaleString('pt-BR')+' L</div>'+tendencia(k[0],p,k[2],r)+'<div style="margin-top:6px"><span class="tag '+et[0]+'">'+et[1]+'</span></div>'+sonda(k[0])+grafico(k[0],MINC[k[0]])+'</div>'});
   // dono, 06/12/2026: o projeto mudou — o filtro de ferro e manganês fica antes da térrea e o de carvão depois dela
   h+='</div><div class="peq" style="margin-bottom:6px">Caminho da água: poço 1, 2 ou 3 → barrilete (saída 5) → filtro 1 (ferro e manganês) → caixa térrea (cloro e decantação) → bomba 4 → filtro 2 (carvão ativado, tira o cloro) → dosadora de cloro → caixa superior.</div><div class="peq">Pressão: antes do filtro 1 '+(l&&l.pressao1!=null?n1(l.pressao1):'—')+' · antes do filtro 2 '+(l&&l.pressao2!=null?n1(l.pressao2):'—')+' · depois do filtro 2 '+(l&&l.pressao3!=null?n1(l.pressao3):'—')+' bar</div>';
   function manut(b){var i,m=null,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===b.id)m=a[i];

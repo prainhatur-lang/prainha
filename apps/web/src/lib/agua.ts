@@ -3,7 +3,7 @@
 // o banco (as tabelas agua_* têm RLS ligado sem política).
 
 import { db, schema } from '@concilia/db';
-import { and, asc, desc, eq, inArray, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { AguaTuya } from '@/lib/agua-tuya';
 
 export interface AguaLeitura {
@@ -83,8 +83,18 @@ export interface AguaComando {
   ok: boolean | null;
 }
 
+/** Nível médio de 5 min (t = meio do intervalo, em segundos). */
+export interface AguaNivelPonto {
+  t: number;
+  nivelTerrea: number | null;
+  nivelIntermediaria: number | null;
+  nivelSuperior: number | null;
+}
+
 export interface AguaEstado {
   leitura: AguaLeitura | null;
+  /** Níveis das últimas 6 h em médias de 5 min: gráfico e tendência das caixas. */
+  historico?: AguaNivelPonto[];
   bombas: AguaBomba[];
   alarmes: AguaAlarme[];
   config: Record<string, number>;
@@ -252,6 +262,31 @@ export async function pedirComandoPlaca(
   return { ok: true, id: novo.id };
 }
 
+/** Níveis das últimas 6 h em médias de 5 min. Vazio se não deu pra ler. */
+async function carregarHistoricoNiveis(): Promise<AguaNivelPonto[]> {
+  try {
+    const linhas = (await db.execute(sql`
+      SELECT (floor(extract(epoch FROM criado_em) / 300) * 300 + 150)::bigint::text AS t,
+             round(avg(nivel_terrea)::numeric, 1)::text AS a,
+             round(avg(nivel_intermediaria)::numeric, 1)::text AS b,
+             round(avg(nivel_superior)::numeric, 1)::text AS c
+        FROM agua_leituras
+       WHERE criado_em > now() - interval '6 hours'
+       GROUP BY 1
+       ORDER BY 1
+    `)) as unknown as Array<{ t: string; a: string | null; b: string | null; c: string | null }>;
+    return linhas.map((x) => ({
+      t: Number(x.t),
+      nivelTerrea: num(x.a),
+      nivelIntermediaria: num(x.b),
+      nivelSuperior: num(x.c),
+    }));
+  } catch (e) {
+    console.error('[agua] histórico dos níveis indisponível', e instanceof Error ? e.message : e);
+    return [];
+  }
+}
+
 const num = (v: string | null | undefined): number | null => {
   if (v === null || v === undefined) return null;
   const n = Number(v);
@@ -278,9 +313,10 @@ export async function carregarEstadoAgua(): Promise<AguaEstado | null> {
       db.select().from(schema.aguaConfig),
     ]);
     const l = leituras[0];
-    const daPlaca = await carregarPlaca();
+    const [daPlaca, historico] = await Promise.all([carregarPlaca(), carregarHistoricoNiveis()]);
     return {
       ...daPlaca,
+      historico,
       leitura: l
         ? {
             criadoEm: l.criadoEm.toISOString(),

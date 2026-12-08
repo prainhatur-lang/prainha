@@ -3,7 +3,7 @@
 // Tela "Água do Prainha" (visualização). Atualiza sozinha a cada 30 s.
 
 import { useEffect, useState } from 'react';
-import type { AguaBomba, AguaEstado, AguaPlaca, AguaRetrolavagem, AguaComando } from '@/lib/agua';
+import type { AguaBomba, AguaEstado, AguaPlaca, AguaRetrolavagem, AguaComando, AguaNivelPonto } from '@/lib/agua';
 import type { AguaTuyaBomba } from '@/lib/agua-tuya';
 
 /** Leitura dos disjuntores mais velha que isso não vale como "agora". */
@@ -49,6 +49,159 @@ const CAIXAS = [
 
 const litros = (pct: number | null, cap: number) =>
   pct == null ? '—' : Math.round((pct * cap) / 100).toLocaleString('pt-BR');
+
+// Caixas (dono, 08/12/2026: "uma coisa mais bonita"): onda na superfície, seta e
+// bolhas quando enche, seta pra baixo quando esvazia, gráfico das últimas 6 h.
+// Só aparência — mesmas contas da tela da loja.
+type ChaveCaixa = (typeof CAIXAS)[number]['chave'];
+const CSS_CAIXAS = `
+.cx-onda{position:absolute;left:0;right:0;height:12px;margin-bottom:-1px;overflow:hidden;pointer-events:none}
+.cx-onda svg{position:absolute;left:0;bottom:0;width:200%;height:12px;animation:cxOnda 6s linear infinite}
+.cx-onda svg path{fill:#62c3de}.cx-onda svg.o2{animation-duration:9s;animation-direction:reverse;opacity:.45}
+.cx-onda.baixa svg path{fill:#f3a79d}
+@keyframes cxOnda{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.cx-bolha{position:absolute;bottom:2px;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.8);opacity:0;animation:cxBolha 3s ease-in infinite}
+@keyframes cxBolha{0%{transform:translateY(0) scale(.6);opacity:0}15%{opacity:.9}100%{transform:translateY(-170px) scale(1.1);opacity:0}}
+.cx-seta{position:absolute;left:50%;top:50px;width:30px;height:30px;margin-left:-15px;pointer-events:none;filter:drop-shadow(0 0 3px rgba(255,255,255,.95))}
+.cx-seta svg{width:100%;height:100%;display:block}.cx-seta path{fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+.cx-seta.sobe path{stroke:#0d6f8a}.cx-seta.desce path{stroke:#b26a00}
+.cx-seta.sobe{animation:cxSobe 1.6s ease-in-out infinite}.cx-seta.desce{animation:cxDesce 1.6s ease-in-out infinite}
+@keyframes cxSobe{0%{transform:translateY(10px);opacity:0}40%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
+@keyframes cxDesce{0%{transform:translateY(-10px);opacity:0}40%{opacity:1}100%{transform:translateY(10px);opacity:0}}
+@media(prefers-reduced-motion:reduce){.cx-onda svg,.cx-bolha,.cx-seta{animation:none}.cx-bolha{display:none}.cx-seta{opacity:1}}
+`;
+const ONDA_D = 'M0 6 Q12.5 0 25 6 T50 6 T75 6 T100 6 T125 6 T150 6 T175 6 T200 6 V12 H0 Z';
+
+/** Série [ms, %] da caixa: médias de 5 min + a leitura atual. */
+function serieCaixa(hist: AguaNivelPonto[], chave: ChaveCaixa, atual: number | null, atualMs: number | null): [number, number][] {
+  const r: [number, number][] = [];
+  for (const x of hist) if (x[chave] != null) r.push([x.t * 1000, Number(x[chave])]);
+  if (atual != null && atualMs != null && (!r.length || atualMs > r[r.length - 1][0])) r.push([atualMs, atual]);
+  return r;
+}
+
+/** %/hora pela reta das leituras dos últimos 35 min; null = poucas leituras ou leitura velha. */
+function ritmoCaixa(serie: [number, number][], atualMs: number | null, agora: number | null): number | null {
+  if (atualMs == null || agora == null || agora - atualMs > 10 * 60_000) return null;
+  const s = serie.filter((q) => q[0] >= atualMs - 35 * 60_000);
+  const n = s.length;
+  if (n < 3 || s[n - 1][0] - s[0][0] < 10 * 60_000) return null;
+  const mx = s.reduce((a, q) => a + q[0], 0) / n;
+  const my = s.reduce((a, q) => a + q[1], 0) / n;
+  let nu = 0;
+  let de = 0;
+  for (const [x, y] of s) {
+    nu += (x - mx) * (y - my);
+    de += (x - mx) * (x - mx);
+  }
+  return de ? (nu / de) * 3_600_000 : null;
+}
+
+function duracao(hs: number): string {
+  const m = Math.round(hs * 60);
+  if (m < 60) return `${Math.max(1, m)} min`;
+  const hh = Math.floor(m / 60);
+  const mm = m % 60;
+  if (hh >= 3) return `${Math.round(m / 60)} h`;
+  return `${hh} h${mm ? ` ${String(mm).padStart(2, '0')}` : ''}`;
+}
+
+function TendenciaCaixa({ pct, cap, ritmo, minimo }: { pct: number | null; cap: number; ritmo: number | null; minimo?: number }) {
+  if (pct == null) return null;
+  if (ritmo == null) return <div className="mt-1 text-[13px] text-[#5b6f75]">Tendência: juntando leituras</div>;
+  const lh = (Math.round((Math.abs(ritmo) * cap) / 100 / 10) * 10).toLocaleString('pt-BR');
+  if (ritmo >= 2) {
+    const q = pct < 99 ? (100 - pct) / ritmo : null;
+    return (
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[13px] font-bold leading-snug text-[#0d6f8a]">
+        <span>▲ Enchendo</span>
+        <small className="text-xs font-medium text-[#5b6f75]">+{lh} L/h{q != null && q < 24 ? ` · cheia em ~${duracao(q)}` : ''}</small>
+      </div>
+    );
+  }
+  if (ritmo <= -2) {
+    const alvo = minimo != null && pct > minimo ? minimo : 0;
+    const q = (pct - alvo) / -ritmo;
+    return (
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[13px] font-bold leading-snug text-[#b26a00]">
+        <span>▼ Esvaziando</span>
+        <small className="text-xs font-medium text-[#5b6f75]">
+          −{lh} L/h{pct > alvo && q < 24 ? ` · ${alvo ? 'no mínimo' : 'vazia'} em ~${duracao(q)}` : ''}
+        </small>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[13px] font-bold leading-snug text-[#5b6f75]">
+      <span>● Estável</span>
+      <small className="text-xs font-medium">sem variação nos últimos 30 min</small>
+    </div>
+  );
+}
+
+function GraficoCaixa({ serie, agora, minimo }: { serie: [number, number][]; agora: number | null; minimo?: number }) {
+  if (agora == null) return null;
+  const t0 = agora - 6 * 3_600_000;
+  const pts = serie.filter((q) => q[0] >= t0);
+  if (pts.length < 2) return null;
+  const W = 120;
+  const H = 36;
+  // escala segue os níveis do período (pelo menos 10 pontos de %), senão a linha fica reta
+  let lo = Math.min(...pts.map((q) => q[1]));
+  let hi = Math.max(...pts.map((q) => q[1]));
+  if (hi - lo < 10) {
+    const meio = (hi + lo) / 2;
+    lo = meio - 5;
+    hi = meio + 5;
+  }
+  lo = Math.max(0, lo - 2);
+  hi = Math.min(100, hi + 2);
+  if (hi - lo < 10) {
+    if (lo === 0) hi = 10;
+    else lo = hi - 10;
+  }
+  const X = (t: number) => (((t - t0) / (6 * 3_600_000)) * W).toFixed(1);
+  const Y = (v: number) => (H - 2 - ((Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (H - 4)).toFixed(1);
+  const segs: [number, number][][] = [];
+  let cur: [number, number][] = [];
+  for (const q of pts) {
+    if (cur.length && q[0] - cur[cur.length - 1][0] > 20 * 60_000) {
+      segs.push(cur);
+      cur = [];
+    }
+    cur.push(q);
+  }
+  segs.push(cur);
+  let linha = '';
+  let area = '';
+  for (const g of segs) {
+    const p = 'M' + g.map((q) => `${X(q[0])} ${Y(q[1])}`).join(' L');
+    linha += p;
+    area += `${p} L${X(g[g.length - 1][0])} ${H} L${X(g[0][0])} ${H} Z`;
+  }
+  const mn = minimo != null && minimo >= lo && minimo <= hi ? minimo : null;
+  const inicio =
+    pts[0][0] - t0 < 40 * 60_000
+      ? '6 h atrás'
+      : new Date(pts[0][0]).toLocaleTimeString('pt-BR', { timeZone: FUSO, hour: '2-digit', minute: '2-digit' });
+  return (
+    <div className="mt-1.5">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-label="Nível nas últimas 6 horas" className="block h-9 w-full rounded-md bg-[#f2f8fa]">
+        <path d={area} fill="rgba(58,163,194,.22)" />
+        {mn != null && (
+          <line x1="0" x2={W} y1={Y(mn)} y2={Y(mn)} stroke="#c0302b" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+        )}
+        <path d={linha} fill="none" stroke="#1f7f9d" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="mt-px flex flex-wrap justify-between gap-x-1.5 text-[11px] text-[#5b6f75]">
+        <span>
+          {inicio} {Math.round(pts[0][1])}%
+        </span>
+        <span>agora {Math.round(pts[pts.length - 1][1])}%</span>
+      </div>
+    </div>
+  );
+}
 
 /** Título e número grandes, letra condensada (fonte do próprio aparelho). */
 const COND = "font-['Barlow_Condensed','Roboto_Condensed','Arial_Narrow',system-ui,sans-serif] font-semibold leading-tight";
@@ -712,18 +865,56 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
 
       <div className="grid items-start gap-4 min-[861px]:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
       <div className={CARD}>
+        <style>{CSS_CAIXAS}</style>
         <h2 className={H2}>Caixas</h2>
         <div className="grid grid-cols-3 gap-3">
           {CAIXAS.map((c) => {
             const pct = leitura ? leitura[c.chave] : null;
             const altura = Math.max(0, Math.min(100, pct ?? 0));
             const [corEtiqueta, etiqueta] = etiquetaCaixa(c.chave, pct);
+            const leituraMs = leitura ? new Date(leitura.criadoEm).getTime() : null;
+            const serie = serieCaixa(estado.historico ?? [], c.chave, pct, leituraMs);
+            const ritmo = ritmoCaixa(serie, leituraMs, agora);
+            const mov = ritmo == null ? null : ritmo >= 2 ? 'sobe' : ritmo <= -2 ? 'desce' : null;
+            const minimo = minimos[c.chave];
+            const baixa = pct != null && minimo != null && pct < minimo;
+            // fase das animações pelo relógio: a cada atualização a onda segue de onde estava
+            const fase = agora ? (agora / 1000) % 6 : 0;
             return (
               <div key={c.nome} className="min-w-0">
                 <div className={`${COND} text-[17px] sm:text-xl`}>{c.nome}</div>
                 <div className="mt-0.5 min-h-[34px] text-xs text-[#5b6f75]">{c.nota}</div>
                 <div className={`relative mt-1.5 overflow-hidden rounded-b-2xl border-[3px] border-t-0 border-[#27434b] bg-[#e6f3f7] bg-[repeating-linear-gradient(to_top,transparent_0,transparent_calc(25%-1px),rgba(20,38,43,.13)_calc(25%-1px),rgba(20,38,43,.13)_25%)] shadow-[inset_0_-10px_18px_rgba(13,111,138,.08),0_6px_14px_rgba(20,38,43,.08)] ${leitura ? 'h-[140px] sm:h-[170px]' : 'h-[84px]'}`}>
-                  <div className="absolute inset-x-0 bottom-0 bg-[linear-gradient(180deg,#62c3de_0,#3aa3c2_45%,#1f7f9d_100%)] shadow-[inset_0_3px_0_rgba(255,255,255,.55)]" style={{ height: `${altura}%` }} />
+                  <div
+                    className={`absolute inset-x-0 bottom-0 overflow-hidden ${
+                      baixa
+                        ? 'bg-[linear-gradient(180deg,#f3a79d_0,#de5f56_50%,#b8403a_100%)]'
+                        : 'bg-[linear-gradient(180deg,#62c3de_0,#3aa3c2_45%,#1f7f9d_100%)]'
+                    }`}
+                    style={{ height: `${altura}%` }}
+                  >
+                    {mov === 'sobe' &&
+                      [0, 1, 2, 3].map((i) => (
+                        <i key={i} className="cx-bolha" style={{ left: `${18 + i * 20}%`, animationDelay: `${i * 0.75}s` }} />
+                      ))}
+                  </div>
+                  {pct != null && altura > 0 && (
+                    <div className={`cx-onda${baixa ? ' baixa' : ''}`} style={{ bottom: `${altura}%` }}>
+                      <svg viewBox="0 0 200 12" preserveAspectRatio="none" style={{ animationDelay: `${-fase}s` }}>
+                        <path d={ONDA_D} />
+                      </svg>
+                      <svg className="o2" viewBox="0 0 200 12" preserveAspectRatio="none" style={{ animationDelay: `${-fase * 1.5}s` }}>
+                        <path d={ONDA_D} />
+                      </svg>
+                    </div>
+                  )}
+                  {mov && (
+                    <div className={`cx-seta ${mov}`} style={{ animationDelay: `${-(fase % 1.6)}s` }}>
+                      <svg viewBox="0 0 24 24">
+                        <path d={mov === 'sobe' ? 'M5 12 L12 5 L19 12 M5 19 L12 12 L19 19' : 'M5 5 L12 12 L19 5 M5 12 L12 19 L19 12'} />
+                      </svg>
+                    </div>
+                  )}
                   {minimos[c.chave] != null && (
                     <div
                       title={`mínimo ${minimos[c.chave]}%`}
@@ -738,9 +929,11 @@ export function AguaClient({ inicial, podeComandar = false }: { inicial: AguaEst
                 <div className="mt-1 text-[13px] text-[#5b6f75]">
                   {litros(pct, c.cap)} de {c.cap.toLocaleString('pt-BR')} L
                 </div>
+                <TendenciaCaixa pct={pct} cap={c.cap} ritmo={ritmo} minimo={minimo} />
                 <div className="mt-1.5">
                   <span className={`${TAG} ${corEtiqueta}`}>{etiqueta}</span>
                 </div>
+                <GraficoCaixa serie={serie} agora={agora} minimo={minimo} />
               </div>
             );
           })}
