@@ -1,7 +1,8 @@
 // Nota de entrada paga no CARTÃO DE CRÉDITO da empresa (dono, 12/11/2026):
 // ao lançar a nota informa qual cartão e em quantas vezes; a nota guarda isso
 // (nota_compra.cartao_*) e não gera conta a pagar — quem paga é a fatura.
-// Aqui: a lista de cartões (os das faturas enviadas em /financeiro/cartoes),
+// Aqui: a lista de cartões (os das faturas enviadas em /financeiro/cartoes,
+// mais os cadastrados à mão: crédito adicional e débito),
 // a gravação e o encontro com as parcelas que já apareceram nas faturas.
 
 import { db, schema } from '@concilia/db';
@@ -13,6 +14,9 @@ export interface CartaoOpcao {
   /** 'debito' = cartão de débito (cartao_debito): sai da conta na hora, sem
    *  fatura. Ausente = crédito, como sempre. */
   tipo?: 'debito';
+  /** Crédito cadastrado à mão (cartao_credito) que é cobrado na fatura de
+   *  OUTRO final (adicional): o final do titular. Ausente = a própria fatura. */
+  faturaFinal?: string;
 }
 
 export interface ParcelaCartaoAchada {
@@ -62,12 +66,120 @@ export async function cartoesDaEmpresa(filialId: string): Promise<CartaoOpcao[]>
     .from(schema.cartaoDebito)
     .where(and(eq(schema.cartaoDebito.organizacaoId, org), isNull(schema.cartaoDebito.excluidoEm)))
     .orderBy(asc(schema.cartaoDebito.banco), asc(schema.cartaoDebito.cartaoFinal));
+  // Cartões de crédito cadastrados à mão (08/12/2026): o adicional que não dá
+  // nome a fatura nenhuma (Itaú 4993 → fatura do 5207). Entram depois dos das
+  // faturas; se o mesmo banco+final já veio de fatura, vale o da fatura.
+  const cadastrados = await db
+    .select({
+      banco: schema.cartaoCredito.banco,
+      final: schema.cartaoCredito.cartaoFinal,
+      faturaFinal: schema.cartaoCredito.faturaFinal,
+    })
+    .from(schema.cartaoCredito)
+    .where(and(eq(schema.cartaoCredito.organizacaoId, org), isNull(schema.cartaoCredito.excluidoEm)))
+    .orderBy(asc(schema.cartaoCredito.banco), asc(schema.cartaoCredito.cartaoFinal));
+  const creditoCad: CartaoOpcao[] = cadastrados
+    .filter((c) => !credito.some((x) => x.banco === c.banco && x.final === c.final))
+    .map((c) => ({
+      banco: c.banco,
+      final: c.final,
+      ...(c.faturaFinal && c.faturaFinal !== c.final ? { faturaFinal: c.faturaFinal } : {}),
+    }));
+  const todosCredito = [...credito, ...creditoCad];
   return [
-    ...credito,
+    ...todosCredito,
     ...debito
-      .filter((d) => !credito.some((c) => c.banco === d.banco && c.final === d.final))
+      .filter((d) => !todosCredito.some((c) => c.banco === d.banco && c.final === d.final))
       .map((d) => ({ banco: d.banco, final: d.final, tipo: 'debito' as const })),
   ];
+}
+
+/** Contas bancárias da empresa (todas as casas), pra escolher de onde o
+ *  cartão de débito cadastrado debita. */
+export async function contasDaEmpresa(filialId: string): Promise<{ id: string; rotulo: string }[]> {
+  const org = await orgDaFilial(filialId);
+  if (!org) return [];
+  const rows = await db
+    .select({
+      id: schema.contaBancaria.id,
+      banco: schema.contaBancaria.banco,
+      apelido: schema.contaBancaria.apelido,
+      conta: schema.contaBancaria.conta,
+      casa: schema.filial.nome,
+    })
+    .from(schema.contaBancaria)
+    .innerJoin(schema.filial, eq(schema.filial.id, schema.contaBancaria.filialId))
+    .where(eq(schema.filial.organizacaoId, org))
+    .orderBy(asc(schema.filial.nome), asc(schema.contaBancaria.banco));
+  return rows.map((r) => ({
+    id: r.id,
+    rotulo: `${r.banco}${r.conta ? ` ${r.conta}` : ''} — ${r.casa}${r.apelido ? ` (${r.apelido})` : ''}`,
+  }));
+}
+
+/**
+ * Cadastra um cartão da empresa (dono, 08/12/2026): crédito (com a fatura em
+ * que é cobrado, se for adicional) ou débito (com a conta de onde sai).
+ * Já existindo o mesmo banco+final, não duplica: devolve o que existe.
+ */
+export async function cadastrarCartao(p: {
+  filialId: string;
+  usuarioId: string;
+  tipo: 'credito' | 'debito';
+  banco: string;
+  final: string;
+  faturaFinal?: string | null;
+  contaBancariaId?: string | null;
+  apelido?: string | null;
+}): Promise<{ ok: true; cartao: CartaoOpcao; jaExistia: boolean } | { ok: false; erro: string }> {
+  const org = await orgDaFilial(p.filialId);
+  if (!org) return { ok: false, erro: 'Casa não encontrada.' };
+  const banco = p.banco.trim();
+  const final = p.final.replace(/\D/g, '');
+  if (!banco) return { ok: false, erro: 'Informe o banco.' };
+  if (final.length !== 4) return { ok: false, erro: 'O final do cartão tem 4 números.' };
+
+  const lista = await cartoesDaEmpresa(p.filialId);
+  // Mesmo banco escrito diferente ("itau" × "Itaú"): usa a grafia já em uso,
+  // senão a lista e o encontro com a fatura não batem.
+  const normal = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const bancoUsado = lista.find((c) => normal(c.banco) === normal(banco))?.banco ?? banco;
+  const existe = lista.find((c) => c.banco === bancoUsado && c.final === final);
+  if (existe) return { ok: true, cartao: existe, jaExistia: true };
+
+  const apelido = p.apelido?.trim() || null;
+  if (p.tipo === 'debito') {
+    if (!p.contaBancariaId) return { ok: false, erro: 'Escolha a conta de onde o débito sai.' };
+    const contas = await contasDaEmpresa(p.filialId);
+    if (!contas.some((c) => c.id === p.contaBancariaId)) return { ok: false, erro: 'Conta não encontrada.' };
+    await db.insert(schema.cartaoDebito).values({
+      organizacaoId: org,
+      banco: bancoUsado,
+      cartaoFinal: final,
+      contaBancariaId: p.contaBancariaId,
+      apelido,
+    });
+    return { ok: true, cartao: { banco: bancoUsado, final, tipo: 'debito' }, jaExistia: false };
+  }
+  const faturaFinal = (p.faturaFinal ?? '').replace(/\D/g, '') || null;
+  if (faturaFinal && faturaFinal.length !== 4) return { ok: false, erro: 'Final da fatura inválido.' };
+  await db.insert(schema.cartaoCredito).values({
+    organizacaoId: org,
+    banco: bancoUsado,
+    cartaoFinal: final,
+    faturaFinal: faturaFinal && faturaFinal !== final ? faturaFinal : null,
+    apelido,
+    criadoPor: p.usuarioId,
+  });
+  return {
+    ok: true,
+    cartao: {
+      banco: bancoUsado,
+      final,
+      ...(faturaFinal && faturaFinal !== final ? { faturaFinal } : {}),
+    },
+    jaExistia: false,
+  };
 }
 
 export interface DebitoNaContaAchado {
@@ -158,7 +270,7 @@ export async function gravarCartaoDaNota(p: {
   const lista = await cartoesDaEmpresa(p.filialId);
   const achado = lista.find((c) => c.banco === banco && c.final === final);
   if (!achado) {
-    return { ok: false, erro: 'Cartão não encontrado nas faturas enviadas.' };
+    return { ok: false, erro: 'Cartão não encontrado nas faturas enviadas nem no cadastro.' };
   }
   // Débito não parcela: sai inteiro da conta na hora.
   const nParcelas = achado.tipo === 'debito' ? 1 : parcelas;
@@ -187,6 +299,21 @@ export async function parcelasDaNotaNoCartao(p: {
   if (!(p.valorTotal > 0) || !p.dataEmissao || p.parcelas < 1) return [];
   const org = await orgDaFilial(p.filialId);
   if (!org) return [];
+  // Adicional cadastrado (08/12/2026): a compra aparece na fatura do titular,
+  // com o final do adicional no lançamento (ou sem final, se o banco não diz).
+  const [cad] = await db
+    .select({ faturaFinal: schema.cartaoCredito.faturaFinal })
+    .from(schema.cartaoCredito)
+    .where(
+      and(
+        eq(schema.cartaoCredito.organizacaoId, org),
+        isNull(schema.cartaoCredito.excluidoEm),
+        eq(schema.cartaoCredito.banco, p.banco),
+        eq(schema.cartaoCredito.cartaoFinal, p.final),
+      ),
+    )
+    .limit(1);
+  const faturaFinal = cad?.faturaFinal && cad.faturaFinal !== p.final ? cad.faturaFinal : null;
   const valorParcela = (p.valorTotal / p.parcelas).toFixed(2);
   const tolerancia = p.parcelas > 1 ? '0.10' : '0.02';
   const rows = await db
@@ -207,7 +334,12 @@ export async function parcelasDaNotaNoCartao(p: {
         eq(schema.cartaoFatura.organizacaoId, org),
         isNull(schema.cartaoFatura.excluidoEm),
         eq(schema.cartaoFatura.banco, p.banco),
-        eq(schema.cartaoFatura.cartaoFinal, p.final),
+        faturaFinal
+          ? and(
+              eq(schema.cartaoFatura.cartaoFinal, faturaFinal),
+              sql`coalesce(${schema.cartaoLancamento.cartaoFinal}, ${p.final}) = ${p.final}`,
+            )
+          : eq(schema.cartaoFatura.cartaoFinal, p.final),
         sql`coalesce(${schema.cartaoLancamento.totalParcelas}, 1) = ${p.parcelas}`,
         sql`abs(${schema.cartaoLancamento.valor} - ${valorParcela}::numeric) <= ${tolerancia}::numeric`,
         sql`${schema.cartaoLancamento.dataCompra} between ${p.dataEmissao}::date - 3 and ${p.dataEmissao}::date + 10`,

@@ -7,11 +7,13 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { brl } from '@/lib/format';
+import { CadastrarCartao, rotuloCartao } from './cadastrar-cartao';
 
 export interface CartaoOpcaoUi {
   banco: string;
   final: string;
   tipo?: 'debito';
+  faturaFinal?: string;
 }
 
 export interface DebitoAchadoUi {
@@ -43,9 +45,12 @@ export function CartaoNota({
   achadas,
   contasAbertas,
   debito = null,
+  contas = [],
 }: {
   notaId: string;
   cartoes: CartaoOpcaoUi[];
+  /** Contas da empresa, pro cadastro de cartão de débito. */
+  contas?: { id: string; rotulo: string }[];
   atual: { banco: string; final: string; parcelas: number } | null;
   valorTotal: number;
   achadas: ParcelaAchadaUi[];
@@ -106,8 +111,7 @@ export function CartaoNota({
           <option value="">-- escolha --</option>
           {cartoes.map((c) => (
             <option key={`${c.banco}|${c.final}`} value={`${c.banco}|${c.final}`}>
-              {c.banco} final {c.final}
-              {c.tipo === 'debito' ? ' (débito)' : ''}
+              {rotuloCartao(c)}
             </option>
           ))}
         </select>
@@ -141,6 +145,9 @@ export function CartaoNota({
         Cancelar
       </button>
       {erro && <span className="text-[11px] text-rose-700">{erro}</span>}
+      <div className="w-full">
+        <CadastrarCartao notaId={notaId} cartoes={cartoes} contas={contas} onCadastrado={setCartao} />
+      </div>
     </div>
   );
 
@@ -162,7 +169,7 @@ export function CartaoNota({
         {editando && form}
         {editando && cartoes.length === 0 && (
           <p className="mt-1 text-[11px] text-amber-700">
-            Nenhum cartão ainda: envie uma fatura em Financeiro → Cartões.
+            Nenhum cartão ainda: envie uma fatura em Financeiro → Cartões ou cadastre o cartão.
           </p>
         )}
       </div>

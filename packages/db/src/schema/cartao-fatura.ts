@@ -109,3 +109,32 @@ export const cartaoDebito = pgTable(
     orgIdx: index('idx_cartao_debito_org').on(t.organizacaoId),
   }),
 );
+
+// Cartão de CRÉDITO cadastrado à mão (dono, 08/12/2026: "add esse cartão no
+// cadastro e ter opção de cadastrar também"). A lista de cartões da nota de
+// entrada vinha só do final que dá nome a cada fatura (o titular), e o
+// ADICIONAL que passou a compra não aparecia — caso do Itaú 4993, adicional
+// do 5207, no cupom da A Eletricidade de 04/12/2026. O cadastro diz em qual
+// fatura o cartão é cobrado (`fatura_final`, nulo = a própria), pra o
+// encontro da nota com a fatura continuar achando a parcela.
+export const cartaoCredito = pgTable(
+  'cartao_credito',
+  {
+    id: uuid('id').primaryKey().default(sql`gen_random_uuid()`),
+    organizacaoId: uuid('organizacao_id')
+      .notNull()
+      .references(() => organizacao.id, { onDelete: 'cascade' }),
+    banco: varchar('banco', { length: 60 }).notNull(),
+    cartaoFinal: varchar('cartao_final', { length: 8 }).notNull(),
+    /** Final do cartão que dá nome à fatura onde este é cobrado (o titular).
+     *  Nulo = a fatura é dele mesmo. */
+    faturaFinal: varchar('fatura_final', { length: 8 }),
+    apelido: varchar('apelido', { length: 100 }),
+    criadoPor: uuid('criado_por').references(() => usuario.id),
+    criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
+    excluidoEm: timestamp('excluido_em', { withTimezone: true }),
+  },
+  (t) => ({
+    orgIdx: index('idx_cartao_credito_org').on(t.organizacaoId),
+  }),
+);

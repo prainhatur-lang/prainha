@@ -8,6 +8,7 @@ import { perguntarMotivo } from '@/lib/perguntar-motivo';
 import { brl } from '@/lib/format';
 import { hojeBr } from '@/lib/datas';
 import { FormaPagamentoNota } from '../forma-pagamento-nota';
+import { CadastrarCartao, rotuloCartao } from './cadastrar-cartao';
 
 interface Duplicata {
   id: string;
@@ -96,6 +97,7 @@ export function BotoesCabecalho({
   valorTotalNota = null,
   dataEmissao = null,
   cartoes = [],
+  contasCartao = [],
   cartaoAtual = null,
   canAntecipar = false,
   valorAntecipar = null,
@@ -117,7 +119,9 @@ export function BotoesCabecalho({
   /** Emissão da nota (YYYY-MM-DD BRT): vencimento lido antes dela é leitura errada. */
   dataEmissao?: string | null;
   /** Cartões de crédito da empresa (faturas enviadas) pra opção "paguei no cartão". */
-  cartoes?: { banco: string; final: string; tipo?: 'debito' }[];
+  cartoes?: { banco: string; final: string; tipo?: 'debito'; faturaFinal?: string }[];
+  /** Contas da empresa, pro "+ Cadastrar cartão" de débito (08/12/2026). */
+  contasCartao?: { id: string; rotulo: string }[];
   /** Cartão já informado nesta nota (pré-marca a opção). */
   cartaoAtual?: { banco: string; final: string; parcelas: number } | null;
   /** Pagamento antecipado (16/11/2026): nota com fornecedor e ainda sem conta a
@@ -506,6 +510,7 @@ export function BotoesCabecalho({
           valorTotalNota={valorTotalNota}
           dataEmissao={dataEmissao}
           cartoes={cartoes}
+          contasCartao={contasCartao}
           cartaoAtual={cartaoAtual}
           onXmlLido={() => start(() => router.refresh())}
           onSuccess={(texto) => {
@@ -540,6 +545,7 @@ function ModalLancar({
   valorTotalNota,
   dataEmissao,
   cartoes,
+  contasCartao,
   cartaoAtual,
   onXmlLido,
   onSuccess,
@@ -556,7 +562,8 @@ function ModalLancar({
   lerPagamentoXml: boolean;
   valorTotalNota: number | null;
   dataEmissao: string | null;
-  cartoes: { banco: string; final: string; tipo?: 'debito' }[];
+  cartoes: { banco: string; final: string; tipo?: 'debito'; faturaFinal?: string }[];
+  contasCartao: { id: string; rotulo: string }[];
   cartaoAtual: { banco: string; final: string; parcelas: number } | null;
   onXmlLido: () => void;
   onSuccess: (texto: string) => void;
@@ -1022,8 +1029,7 @@ function ModalLancar({
                       <option value="">-- escolha --</option>
                       {cartoes.map((c) => (
                         <option key={`${c.banco}|${c.final}`} value={`${c.banco}|${c.final}`}>
-                          {c.banco} final {c.final}
-                          {c.tipo === 'debito' ? ' (débito)' : ''}
+                          {rotuloCartao(c)}
                         </option>
                       ))}
                     </select>
@@ -1049,9 +1055,15 @@ function ModalLancar({
                 </div>
                 {cartoes.length === 0 && (
                   <p className="text-[11px] text-amber-700">
-                    Nenhum cartão ainda: envie uma fatura em Financeiro → Cartões.
+                    Nenhum cartão ainda: envie uma fatura em Financeiro → Cartões ou cadastre o cartão.
                   </p>
                 )}
+                <CadastrarCartao
+                  notaId={notaId}
+                  cartoes={cartoes}
+                  contas={contasCartao}
+                  onCadastrado={setCartaoSel}
+                />
                 {cartaoEhDebito && (
                   <p className="text-[10px] font-medium text-violet-900">
                     Cartão de débito: sai da conta na hora. Não cria conta a pagar; a nota fica ligada ao
