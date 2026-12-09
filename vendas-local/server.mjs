@@ -8278,6 +8278,26 @@ function cpfValido(cpf) {
   }
   return true;
 }
+/** CNPJ: dígito verificador (empresa no fiado — dono 09/12/2026, CDL na mesa 100 da Mar). */
+function cnpjValido(cnpj) {
+  const c = soDig(cnpj);
+  if (c.length !== 14 || /^(\d)\1{13}$/.test(c)) return false;
+  const dv = (base) => {
+    let soma = 0, peso = base.length - 7;
+    for (let i = 0; i < base.length; i++) { soma += Number(base[i]) * peso--; if (peso < 2) peso = 9; }
+    const r = soma % 11;
+    return r < 2 ? 0 : 11 - r;
+  };
+  return dv(c.slice(0, 12)) === Number(c[12]) && dv(c.slice(0, 13)) === Number(c[13]);
+}
+/** Empresa não vira "Camara D.": o chip leva o começo da razão social. */
+function nomeEmpresaCurto(nome) {
+  const t = String(nome || '').trim().replace(/\s+/g, ' ');
+  if (t.length <= 24) return t;
+  const corte = t.slice(0, 24);
+  const esp = corte.lastIndexOf(' ');
+  return (esp > 10 ? corte.slice(0, esp) : corte).trim();
+}
 /** "RYAN DA SILVA SANTOS" -> "Ryan S." — identifica sem expor o nome inteiro. */
 function nomeCurto(nome) {
   const partes = String(nome || '').trim().split(/\s+/)
@@ -8467,6 +8487,20 @@ async function clienteDoGrupo(cpf) {
   if (!r.ok) return null;
   const j = await r.json();
   return j?.achou && j.nome ? { nome: j.nome, origem: j.origem, telefone_fim: j.telefone_fim || null } : null;
+}
+/** CNPJ em qualquer casa do grupo (cadastro de clientes da nuvem) e, não
+ *  tendo, a Receita. CNPJ é dado público de empresa: vai aberto, assinado
+ *  com o mesmo segredo do /pagar-mesa. */
+async function clienteCnpjGrupo(cnpj) {
+  if (!grupoDisponivel()) return null;
+  const c = soDig(cnpj);
+  const e = Math.floor(Date.now() / 1000) + 120;
+  const s = createHmac('sha256', PAGAR_MESA_SECRET).update([FILIAL_ID, c, String(e)].join('|')).digest('hex');
+  const q = new URLSearchParams({ c, f: FILIAL_ID, e: String(e), s });
+  const r = await fetch(`${PAGAR_MESA_URL}/api/cliente-cnpj?${q}`, { signal: AbortSignal.timeout(12000) });
+  if (!r.ok) return null;
+  const j = await r.json();
+  return j?.achou && j.nome ? { nome: j.nome, fonte: j.fonte || 'grupo', telefone: j.telefone || null } : null;
 }
 /** Publica na base do grupo — quem se identificar aqui é conhecido nas outras. */
 async function publicarNoGrupo({ cpf, nome, telefone, origem }) {
@@ -9363,16 +9397,38 @@ async function apiVendaIdentificar(cpf, telefone) {
   }
   return { ok: true, nome: null, fonte: CPF_PROVEDOR === 'off' ? 'nao_cadastrado' : 'nao_encontrado' };
 }
+/** Identificar por CNPJ (empresa que vai pro fiado). Ordem da regra 8:
+ *  cadastro da casa → cadastro das outras casas → Receita. Achou fora daqui:
+ *  a tela cadastra na casa (com o CNPJ) pra conta poder ir pro fiado. */
+async function apiVendaIdentificarCnpj(cnpj) {
+  const c = soDig(cnpj);
+  if (!cnpjValido(c)) return { ok: false, erro: 'CNPJ inválido — confira os dígitos' };
+  try {
+    const local = await contatoPorCpf(c);
+    if (local?.fonte === 'consumer' && local.nome) {
+      return { ok: true, ...local, cnpj: c, nome_curto: nomeEmpresaCurto(local.nome) };
+    }
+  } catch (e) { return { ok: true, nome: null, cnpj: c, fonte: 'erro', aviso: String(e.message).slice(0, 120) }; }
+  try {
+    const g = await clienteCnpjGrupo(c);
+    if (g) return { ok: true, nome: g.nome, contato_fb: null, cnpj: c, fonte: g.fonte,
+      telefone: g.telefone, nome_curto: nomeEmpresaCurto(g.nome) };
+  } catch { /* sem internet: segue pra digitar o nome */ }
+  return { ok: true, nome: null, cnpj: c, fonte: 'nao_cadastrado' };
+}
 /** Carimba quem está na MESA ou na COMANDA (o número é a chave dos dois). */
 async function apiIdentificarSalvar(body) {
   const numero = Number(body.numero);
   if (!(numero >= 1 && numero <= NUMERO_MAX)) return { ok: false, erro: 'número inválido' };
   const cpf = body.cpf ? soDig(body.cpf) : null;
   if (cpf && !cpfValido(cpf)) return { ok: false, erro: 'CPF inválido' };
+  // CNPJ (empresa): vai só pro cadastro do cliente — identificacao.cpf é de 11.
+  const cnpj = !cpf && body.cnpj ? soDig(body.cnpj) : null;
+  if (cnpj && !cnpjValido(cnpj)) return { ok: false, erro: 'CNPJ inválido — confira os dígitos' };
   const tel = body.telefone ? soDig(body.telefone) : null;
   const nome = String(body.nome || '').trim().slice(0, 120) || null;
   if (!nome) return { ok: false, erro: 'informe o nome' };
-  const curto = nomeCurto(nome);
+  const curto = cnpj ? nomeEmpresaCurto(nome) : nomeCurto(nome);
   let contatoFb = body.contato_fb ? Number(body.contato_fb) : null;
   // SO O CPF BASTA. Veio CPF e nao veio telefone: usa o celular que a casa ja
   // tem pra essa pessoa (cadastro, visita anterior, consulta). Nao tem em lugar
@@ -9388,7 +9444,7 @@ async function apiIdentificarSalvar(body) {
       ex = (await sql`SELECT nascimento, endereco, cidade, uf, cep, telefone FROM spc_cache
         WHERE cpf_hash=${h}`)[0] || {};
     }
-    try { contatoFb = await fbCriarContato({ nome, cpf, telefone: telSalvo || ex.telefone,
+    try { contatoFb = await fbCriarContato({ nome, cpf: cpf || cnpj, telefone: telSalvo || ex.telefone,
       nascimento: ex.nascimento ? new Date(ex.nascimento).toISOString().slice(0, 10) : null,
       endereco: ex.endereco, cidade: ex.cidade, uf: ex.uf, cep: ex.cep }); }
     catch (e) { return { ok: false, erro: e.message }; }
@@ -30323,8 +30379,8 @@ function identCx(){
   ov.style.cssText='position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:60;display:flex;align-items:center;justify-content:center;padding:16px';
   ov.innerHTML='<div class="card" style="max-width:400px;width:100%;margin:0;max-height:88vh;overflow:auto">'+
     '<div class="tit" style="margin-top:0">👤 Identificar — '+(MESA>=${COMANDA_DE}?'comanda':'mesa')+' '+MESA+'</div>'+
-    '<div class="mut">CPF ou WhatsApp — o sistema acha o nome sozinho.</div>'+
-    '<input id="iddoc" class="num" inputmode="numeric" placeholder="CPF ou WhatsApp (só números)" style="margin-top:8px">'+
+    '<div class="mut">CPF, CNPJ ou WhatsApp — o sistema acha o nome sozinho.</div>'+
+    '<input id="iddoc" class="num" inputmode="numeric" placeholder="CPF, CNPJ ou WhatsApp (só números)" style="margin-top:8px">'+
     '<button class="big" onclick="identBusca(this)">🔎 Buscar</button>'+
     '<div id="idres"></div>'+
     '<button class="big" style="background:#eef2f7;color:#0f172a" onclick="document.getElementById(\\'idov\\').remove()">Voltar</button>'+
@@ -30336,6 +30392,23 @@ async function identBusca(btn){
   var v=((document.getElementById('iddoc')||{}).value||'').replace(/\\D/g,'');
   var er=document.getElementById('iderr');if(er)er.textContent='';
   if(v.length<10){if(er)er.textContent='digite o CPF (11) ou o WhatsApp com DDD';return}
+  if(v.length===14){ // CNPJ: empresa (cadastro da casa → outras casas → Receita)
+    btn.disabled=true;
+    var rc=await jget('/api/venda/identificar?cnpj='+v);
+    btn.disabled=false;
+    if(!rc||!rc.ok){if(er)er.textContent=(rc&&rc.erro)||'não consegui buscar o CNPJ';return}
+    IDACH={cnpj:v,tel:rc.telefone||null,contato_fb:rc.contato_fb||null,nome:rc.nome||null};
+    var resc=document.getElementById('idres');if(!resc)return;
+    if(rc.nome){
+      resc.innerHTML='<div class="it" style="margin-top:8px"><span><b>'+esc(rc.nome)+'</b><small class="mut" style="display:block">'+esc(rc.fonte||'')+'</small></span><b></b></div>'+
+        '<button class="big" style="background:#0a7d38" onclick="identSalva(this,true)">'+(rc.contato_fb?'✓ É essa empresa — identificar':'✓ Cadastrar aqui e identificar')+'</button>';
+    }else{
+      resc.innerHTML='<div class="mut" style="margin-top:8px">'+(rc.aviso?esc(rc.aviso)+' — ':'')+'não achei o CNPJ. Digita a razão social:</div>'+
+        '<input id="idnome" placeholder="nome da empresa" style="margin-top:6px">'+
+        '<button class="big" style="background:#0a7d38" onclick="identSalva(this,true)">✓ Cadastrar e identificar</button>';
+    }
+    return;
+  }
   var ehCpf=(v.length===11);
   btn.disabled=true;
   var r=await jget('/api/venda/identificar?cpf='+(ehCpf?v:'')+'&tel='+(ehCpf?'':v));
@@ -30359,6 +30432,7 @@ async function identSalva(btn,novo){
   btn.disabled=true;
   var b={numero:MESA,nome:nome};
   if(IDACH&&IDACH.cpf)b.cpf=IDACH.cpf;
+  if(IDACH&&IDACH.cnpj)b.cnpj=IDACH.cnpj;
   if(IDACH&&IDACH.tel)b.telefone=IDACH.tel;
   if(IDACH&&IDACH.contato_fb)b.contato_fb=IDACH.contato_fb;else if(novo)b.cadastrar=true;
   var r=await jpost('/api/venda/identificar',b);
@@ -40114,6 +40188,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/venda/busca') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiVendaBusca(u.searchParams.get('q') || '', u.searchParams.get('cliente') === '1', u.searchParams.get('ticket') === '1'))); }
     if (p === '/api/venda/mesa') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiVendaMesa(u.searchParams.get('n') || 0))); }
     if (req.method === 'POST' && p === '/api/venda/identificar') { const body = await readBody(req); res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiIdentificarSalvar(body))); }
+    if (p === '/api/venda/identificar' && u.searchParams.get('cnpj')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiVendaIdentificarCnpj(u.searchParams.get('cnpj')))); }
     if (p === '/api/venda/identificar') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiVendaIdentificar(u.searchParams.get('cpf') || '', u.searchParams.get('tel') || ''))); }
     if (p === '/api/observacoes') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiObservacoes(u.searchParams.get('p') || 0))); }
     if (p === '/api/mesa/sessao') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(await apiMesaSessao(u.searchParams.get('n'), u.searchParams.get('c'), u.searchParams.get('t')))); }
