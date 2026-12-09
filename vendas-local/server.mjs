@@ -37580,6 +37580,16 @@ function aguaCheiaDecidir(st, lei, cfg, agora) {
         if (s.al) acts.push({ fecha: k });
       }
     }
+    // troca de volta (dono, 09/12/2026: "nao esta enchendo a caixa terreo"): a troca automática das 00:37
+    // mandou a água para a intermediária com a térrea cheia; a intermediária encheu, nenhum poço rodou mais e
+    // a térrea secou com a V1 fechada — a troca acima só vale com a caixa cheia RECEBENDO água. Agora: caixa
+    // abaixo de religaPct com a válvula dela fechada de certeza, a outra cheia (>= trocaAte) com a válvula
+    // aberta de certeza e nenhuma troca automática nos últimos trocaGapMs → manda a água para a que pede.
+    // A térrea primeiro (ela abastece o restaurante pela bomba 4). Mesma TROCA de sempre.
+    if (cfg.troca && !acts.some((a) => a.troca)) {
+      const tr = aguaCheiaTrocaPede(st, lei, cfg, agora);
+      if (tr) acts.push(tr);
+    }
   }
   if (cfg.ativo) {
     for (const n of cfg.manda) {
@@ -37608,6 +37618,19 @@ function aguaCheiaTrocaQuer(st, lei, cfg, agora, k) {
   if (o.nivel == null || !(o.nivel < cfg.trocaAte)) return null;
   if (st.t && agora - st.t.em < cfg.trocaGapMs) return null;
   return { troca: ok === 'terrea' ? 1 : 2, caixa: k, nivel: cx.nivel, para: ok, nivelPara: o.nivel };
+}
+// Caixa pedindo água com a válvula dela fechada e a outra cheia: troca para a que pede (térrea primeiro).
+function aguaCheiaTrocaPede(st, lei, cfg, agora) {
+  if (st.t && agora - st.t.em < cfg.trocaGapMs) return null;
+  for (const k of ['terrea', 'intermediaria']) {
+    const ok = k === 'terrea' ? 'intermediaria' : 'terrea';
+    const cx = (lei.caixas && lei.caixas[k]) || {}, o = (lei.caixas && lei.caixas[ok]) || {};
+    if (cx.valv !== false || o.valv !== true) continue;
+    if (cx.nivel == null || !(cx.nivel < cfg.religaPct)) continue;
+    if (o.nivel == null || !(o.nivel >= cfg.trocaAte)) continue;
+    return { troca: k === 'terrea' ? 1 : 2, caixa: ok, nivel: o.nivel, para: k, nivelPara: cx.nivel, pede: true };
+  }
+  return null;
 }
 // o que muda no estado depois que a ação deu certo
 function aguaCheiaFeito(st, a, agora) {
@@ -37735,7 +37758,7 @@ async function aguaCheiaPasso(podeMandar) {
           if (!podeMandar) continue;
           await aguaDisjMandar(a.desligar, false, 'caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + ') e a bomba ainda ligada', 'caixa cheia');
         } else if (a.troca) {
-          const rt = await aguaTrocaPedir(a.troca, 'automático: caixa ' + nomeCx(a.caixa) + ' cheia', 'loja');
+          const rt = await aguaTrocaPedir(a.troca, a.pede ? 'automático: caixa ' + nomeCx(a.para) + ' pedindo água (' + pc(a.nivelPara) + ') e a ' + nomeCx(a.caixa) + ' cheia' : 'automático: caixa ' + nomeCx(a.caixa) + ' cheia', 'loja');
           if (!rt || !rt.ok) throw new Error('troca automática para a caixa ' + nomeCx(a.para) + ': ' + ((rt && rt.erro) || 'não foi possível'));
           aguaEvento({ tipo: 'troca_auto', valor: a.nivel, valor2: a.nivelPara, por: 'sistema',
             detalhe: ('caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + '): água mandada para a ' + nomeCx(a.para) + ' (' + pc(a.nivelPara) + ')').slice(0, 200),
