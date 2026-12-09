@@ -44,8 +44,9 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
   if (token.length < 20 || token.length > 64) notFound();
   const T = schema.contrachequeEnvio;
   const [e] = await db
-    .select({ id: T.id, calculo: T.calculo, cienciaEm: T.cienciaEm, abertoEm: T.abertoEm })
+    .select({ id: T.id, calculo: T.calculo, cienciaEm: T.cienciaEm, abertoEm: T.abertoEm, desligamento: schema.funcionario.dataDesligamento })
     .from(T)
+    .leftJoin(schema.funcionario, eq(schema.funcionario.id, T.funcionarioId))
     .where(eq(T.token, token));
   if (!e) notFound();
   if (!e.abertoEm) {
@@ -58,10 +59,24 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
   const desc = calc.rubricas.filter((r) => r.tipo === 'D');
   const minTotal = f.espelho.reduce((s, d) => s + d.min, 0);
   const notTotal = f.espelho.reduce((s, d) => s + d.noturnoMin, 0);
+  // Saiu no mês do recibo: o mês foi pago no termo de rescisão (TRCT). Recibo
+  // emitido antes da trava em contrachequesDoMes (11/2026)
+  // fica sem valor de pagamento e sem o "Recebi".
+  const desl = e.desligamento && e.desligamento.slice(0, 7) === f.competencia ? e.desligamento : null;
 
   return (
     <main className="min-h-screen bg-slate-100 px-3 py-5 text-slate-900 print:bg-white print:p-0">
       <div className="mx-auto max-w-2xl space-y-4">
+        {desl && (
+          <section className="rounded-lg border-2 border-red-400 bg-red-50 p-4 text-sm text-red-900">
+            <p className="font-bold">Este recibo não vale como pagamento.</p>
+            <p className="mt-1">
+              Você saiu em {fmtData(desl)}. O mês de {nomeCompetencia(f.competencia)} foi pago no termo de rescisão (TRCT), não por
+              este recibo de salário, que foi enviado por engano. Os valores abaixo não são o que você tem a receber. Dúvidas sobre a
+              rescisão: fale com o gerente.
+            </p>
+          </section>
+        )}
         <section className="rounded-lg border border-slate-300 bg-white p-4 shadow-sm print:shadow-none">
           <div className="flex items-start justify-between gap-3 border-b border-slate-300 pb-2">
             <div>
@@ -170,7 +185,11 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
         </section>
 
         <section className="rounded-lg border border-slate-300 bg-white p-4 text-center shadow-sm print:shadow-none">
-          <BotaoCiencia token={token} jaDeu={e.cienciaEm ? e.cienciaEm.toISOString() : null} />
+          {desl ? (
+            <p className="text-sm text-slate-600">Sem confirmação: o mês foi pago na rescisão.</p>
+          ) : (
+            <BotaoCiencia token={token} jaDeu={e.cienciaEm ? e.cienciaEm.toISOString() : null} />
+          )}
           <p className="mt-2 text-[11px] text-slate-500">
             Achou algo errado nas horas ou nos valores? Responda a mensagem do WhatsApp ou fale com o gerente antes de confirmar.
           </p>

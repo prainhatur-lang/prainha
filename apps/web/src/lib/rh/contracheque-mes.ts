@@ -163,6 +163,17 @@ export async function contrachequesDoMes(
       fora.push({ funcionarioId: f.id, nome: f.nome, motivo: 'sem salário na ficha' });
       return false;
     }
+    // Saiu no mês: o mês vai inteiro no termo de rescisão (TRCT), não em recibo
+    // de salário. Caso (Mar, 11/2026): garçom intermitente que saiu no mês
+    // recebeu recibo de novembro com um líquido que nunca foi pago assim.
+    if (f.dataDesligamento && f.dataDesligamento >= ini && f.dataDesligamento <= fim) {
+      fora.push({
+        funcionarioId: f.id,
+        nome: f.nome,
+        motivo: `saiu em ${f.dataDesligamento.split('-').reverse().join('/')}: o mês é pago na rescisão (TRCT)`,
+      });
+      return false;
+    }
     return true;
   });
 
