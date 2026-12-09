@@ -35864,6 +35864,27 @@ async function aguaPedePasso() {
 // até aqui nenhum alarme nascia do disjuntor inteligente da bomba; só a etiqueta "Disjuntor desligado" no cartão.
 // Agora a leitura do disjuntor (que a nuvem traz) abre alarme: desligado/desarmado, código de falha, fuga de corrente
 // ou fora da rede. Só LÊ: não comanda bomba nem disjuntor. Leitura velha (sem internet) não conclui nada e não fecha nada.
+// Para onde a água dos poços vai está cheio? Toda caixa com a válvula aberta (V1 térrea, V2 intermediária)
+// no nível de religar da caixa cheia (90%) ou acima. Leitura velha, válvula sem leitura ou nenhuma aberta: false.
+// INÍCIO aguaDestinoCheioDecidir
+function aguaDestinoCheioDecidir(v1, v2, terrea, inter, limite) {
+  if (v1 == null || v2 == null || (!v1 && !v2)) return false;
+  if (v1 && !(terrea != null && terrea >= limite)) return false;
+  if (v2 && !(inter != null && inter >= limite)) return false;
+  return true;
+}
+// FIM aguaDestinoCheioDecidir
+async function aguaDestinoCheio(c) {
+  try {
+    const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, extract(epoch FROM now() - criado_em) / 60 AS idade_min
+      FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
+    const maxMin = Number.isFinite(c.minutos_sem_comunicacao) ? c.minutos_sem_comunicacao : 10;
+    if (!u || !(Number(u.idade_min) <= maxMin)) return false;
+    const va = aguaTravaValvulas(Date.now());
+    const nv = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    return aguaDestinoCheioDecidir(va.v1, va.v2, nv(u.nivel_terrea), nv(u.nivel_intermediaria), aguaCheiaCfg(c).religaPct);
+  } catch { return false; }
+}
 async function aguaAvaliarDisjuntores() {
   if (!aguaPronta) return;
   const t = aguaTuya;
@@ -35873,6 +35894,7 @@ async function aguaAvaliarDisjuntores() {
   const fugaMax = Number.isFinite(c.disjuntor_fuga_ma) ? c.disjuntor_fuga_ma : 30;
   const esperaMin = Number.isFinite(c.disjuntor_critico_min) ? c.disjuntor_critico_min : 10;
   const bombas = await sql`SELECT id, nome FROM agua_bombas WHERE tuya_device_id IS NOT NULL ORDER BY id`;
+  const cheio = await aguaDestinoCheio(c);
   for (const b of bombas) {
     const x = t.bombas.find((y) => Number(y.id) === Number(b.id));
     // poço marcado em manutenção: o alarme do disjuntor dele fica calado até tirarem a marca.
@@ -35903,6 +35925,12 @@ async function aguaAvaliarDisjuntores() {
       continue;
     }
     // desligado pelo próprio rodízio (vez do outro poço, ou poço seco em espera): não é desarme
+    // poço desligado com a caixa cheia (dono, 09/12/2026: "O disjuntor 3 está desligado porque a caixa está cheia,
+    // não está pedindo água"): toda caixa com a válvula aberta está cheia, então desligar foi de propósito
+    if (desligado && !falha && !fuga && [1, 2, 3].includes(Number(b.id)) && cheio) {
+      await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
+      continue;
+    }
     if (desligado && !falha && !fuga && (aguaRodizioDesligou(b.id) || aguaSecoDesligou(b.id) || aguaCheiaDesligou(b.id) || aguaManDesligou(b.id))) {
       await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
       continue;
