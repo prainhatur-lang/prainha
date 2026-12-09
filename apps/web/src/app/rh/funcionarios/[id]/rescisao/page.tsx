@@ -11,8 +11,9 @@ import { db, schema } from '@concilia/db';
 import { and, desc, eq, ilike, isNull } from 'drizzle-orm';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
-import { calcularFolhaMensal } from '@/lib/rh/folha-mensal';
-import { admissaoNaFolha, horasDoMesPorCpf, inicioAposDiariaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { calcularFolhaMensal, type FolhaCalc } from '@/lib/rh/folha-mensal';
+import { contrachequeDaPessoa } from '@/lib/rh/contracheque-mes';
+import { horasDoMesPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
 import type { MesIntermitenteTrct } from '@/lib/rh/trct';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 import { faltasDoPonto, type FaltasDoPonto } from '@/lib/rh/trct-faltas';
@@ -82,41 +83,32 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
   // saiu com R$ 6,54 e as 188,78 h de novembro ficaram sem pagar.
   let mesIntermitente: MesIntermitenteTrct | null = null;
   let mesIntermitenteOutros: string[] = [];
-  if (f.cpf && f.regimeSalarial === 'intermitente_hora' && Number(f.salarioBase) > 0) {
-    const comp = afastamento.slice(0, 7);
-    const ini = `${comp}-01`;
-    try {
-      const [horas, feriados, aposDiaria] = await Promise.all([
-        horasDoMesPorCpf([f.cpf], ini, afastamento),
-        proximosFeriados(ini, 31).then((l) => l.map((x) => x.data)),
-        inicioAposDiariaPorCpf([f.cpf]),
-      ]);
-      const calc = calcularFolhaMensal({
-        regime: 'intermitente_hora',
-        salario: Number(f.salarioBase),
-        comp,
-        admissao: admissaoNaFolha(f.dataAdmissao, aposDiaria.get(f.cpf)),
-        desligamento: afastamento,
-        dias: horas.get(f.cpf) ?? [],
-        feriados,
-      });
-      const v = (cod: string) => Math.round(calc.rubricas.filter((r) => r.codigo === cod).reduce((s, r) => s + r.valor, 0) * 100) / 100;
-      mesIntermitente = {
-        horas: calc.horas,
-        valorHora: Number(f.salarioBase),
-        valorHoras: v('9435'),
-        dsr: v('9438'),
-        ferias: v('9442'),
-        terco: v('9443'),
-        decimo: v('9441'),
-      };
-      const PRINCIPAIS = new Set(['9435', '9438', '9442', '9443', '9441']);
-      mesIntermitenteOutros = calc.rubricas
-        .filter((r) => r.tipo === 'P' && !PRINCIPAIS.has(r.codigo) && r.valor > 0)
-        .map((r) => `${r.descricao}: R$ ${r.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-    } catch {
-      mesIntermitente = null;
-    }
+  // Dono 09/12/2026: "para fazer o TRCT, é obrigatório você verificar o
+  // contra-cheque". O contracheque do mês da saída (mesmas entradas do recibo:
+  // ponto, salário-família, ajuda de custo, faltas, feriado...) vai pra tela,
+  // lado a lado com o termo; o intermitente tira o mês dele.
+  let contrachequeSaida: FolhaCalc | null = null;
+  try {
+    contrachequeSaida = await contrachequeDaPessoa(f.id, afastamento.slice(0, 7), afastamento);
+  } catch {
+    contrachequeSaida = null;
+  }
+  if (f.regimeSalarial === 'intermitente_hora' && contrachequeSaida && contrachequeSaida.regime === 'intermitente_hora') {
+    const calc = contrachequeSaida;
+    const v = (cod: string) => Math.round(calc.rubricas.filter((r) => r.codigo === cod).reduce((s, r) => s + r.valor, 0) * 100) / 100;
+    mesIntermitente = {
+      horas: calc.horas,
+      valorHora: Number(f.salarioBase),
+      valorHoras: v('9435'),
+      dsr: v('9438'),
+      ferias: v('9442'),
+      terco: v('9443'),
+      decimo: v('9441'),
+    };
+    const PRINCIPAIS = new Set(['9435', '9438', '9442', '9443', '9441']);
+    mesIntermitenteOutros = calc.rubricas
+      .filter((r) => r.tipo === 'P' && !PRINCIPAIS.has(r.codigo) && r.valor > 0)
+      .map((r) => `${r.descricao}: R$ ${r.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
   }
 
   // Médias de hora extra e noturno (dono 02/12/2026): o que a pessoa recebeu de
@@ -285,6 +277,7 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             variaveisMeses,
             mesIntermitente,
             mesIntermitenteOutros,
+            contrachequeSaida,
             salFamilia,
             faltasPonto,
             bancoHoras,

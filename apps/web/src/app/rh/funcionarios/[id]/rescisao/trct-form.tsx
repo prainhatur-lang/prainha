@@ -16,7 +16,8 @@ import {
   type TipoRescisao,
 } from '@/lib/rh/trct';
 import type { FaltasDoPonto } from '@/lib/rh/trct-faltas';
-import { TETO_SALARIO_FAMILIA, diasDsr } from '@/lib/rh/folha-mensal';
+import { TETO_SALARIO_FAMILIA, diasDsr, type FolhaCalc } from '@/lib/rh/folha-mensal';
+import { conferirComContracheque } from '@/lib/rh/trct-contracheque';
 import { abaterFaltasNoBanco, valorHoraExtra50, type BancoTrct } from '@/lib/rh/trct-banco-conta';
 import { fmtHoras, fmtSaldo } from '@/lib/rh/banco-horas';
 
@@ -146,6 +147,8 @@ export function TrctForm(props: {
     mesIntermitente?: MesIntermitenteTrct | null;
     /** Outros proventos do mês na folha do intermitente (feriado, ajuda de custo...): lançar à mão. */
     mesIntermitenteOutros?: string[];
+    /** Contracheque do mês da saída (mesmas entradas do recibo). Obrigatório conferir o termo com ele (dono 09/12/2026). */
+    contrachequeSaida?: FolhaCalc | null;
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
     /** 13º do ano da saída em contas a pagar: o pago abate no termo; o aberto vira aviso. */
@@ -408,6 +411,12 @@ export function TrctForm(props: {
       variaveis,
     });
   }, [inicial.mesIntermitente, variaveis, salario, admissao, inicioAvos, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
+
+  // Dono 09/12/2026: o TRCT se faz vendo o contracheque do mês da saída.
+  const conferenciaCc = useMemo(() => {
+    if (!calc || !inicial.contrachequeSaida) return null;
+    return conferirComContracheque(calc, inicial.contrachequeSaida, intermitente);
+  }, [calc, inicial.contrachequeSaida, intermitente]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -784,6 +793,103 @@ export function TrctForm(props: {
             </ul>
           </div>
         )}
+
+        <div
+          className={`rounded-md border p-3 text-sm ${
+            !inicial.contrachequeSaida
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : conferenciaCc?.bate
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                : 'border-rose-300 bg-rose-50 text-rose-950'
+          }`}
+        >
+          <p className="font-medium">
+            Contracheque do mês da saída{afastamento ? ` (${afastamento.slice(5, 7)}/${afastamento.slice(0, 4)})` : ''} × termo
+          </p>
+          {!inicial.contrachequeSaida ? (
+            <p className="mt-1 text-xs">
+              ⚠️ Sem contracheque do mês (sem CPF, sem salário ou regime fora da folha mensal). O termo não pode ser pago
+              sem a conta do mês: confira na folha mensal antes.
+            </p>
+          ) : (
+            <>
+              <p className="mt-1 text-xs">
+                O mês da saída não tem recibo próprio: vai inteiro no termo. O que o termo paga pelo mês trabalhado tem que ser
+                o que o contracheque do mês daria (ponto, faltas, noturno, feriado, salário-família, ajuda de custo...).
+              </p>
+              <div className="mt-2 grid gap-3 md:grid-cols-2">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left">
+                      <th colSpan={3} className="pb-1">Contracheque</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inicial.contrachequeSaida.rubricas.map((r, i) => (
+                      <tr key={`cc-${i}`} className="border-t border-black/10">
+                        <td className="py-0.5 pr-2 font-mono">{r.codigo}</td>
+                        <td className="py-0.5 pr-2">{r.descricao}</td>
+                        <td className={`py-0.5 text-right font-mono ${r.tipo === 'D' ? 'text-rose-700' : ''}`}>
+                          {r.tipo === 'D' ? '−' : ''}
+                          {brl(r.valor)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="border-t border-black/20 font-medium">
+                      <td colSpan={2} className="py-0.5">Líquido do contracheque</td>
+                      <td className="py-0.5 text-right font-mono">{brl(inicial.contrachequeSaida.liquido)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left">
+                      <th colSpan={3} className="pb-1">Termo — verbas do mês</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(conferenciaCc?.linhasTermo ?? []).map((v, i) => (
+                      <tr key={`tr-${i}`} className="border-t border-black/10">
+                        <td className="py-0.5 pr-2 font-mono">{v.codigo}</td>
+                        <td className="py-0.5 pr-2">{v.descricao}</td>
+                        <td className="py-0.5 text-right font-mono">{brl(v.valor)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {conferenciaCc && (
+                <ul className="mt-2 space-y-0.5 text-xs">
+                  <li>
+                    Mês pelo contracheque (proventos − faltas): <b>{brl(conferenciaCc.mesContracheque)}</b> · mês pelo termo:{' '}
+                    <b>{brl(conferenciaCc.mesTermo)}</b>
+                    {Math.abs(conferenciaCc.diferencaMes) >= 0.05 && (
+                      <b className="text-rose-700"> → diferença {brl(conferenciaCc.diferencaMes)}</b>
+                    )}
+                  </li>
+                  <li>
+                    INSS do contracheque: {brl(conferenciaCc.inssContracheque)} · INSS do termo (mês + 13º):{' '}
+                    {brl(conferenciaCc.inssTermo)}
+                  </li>
+                  {conferenciaCc.diferencaLiquido != null && (
+                    <li>
+                      Intermitente — líquido do contracheque <b>{brl(conferenciaCc.liquidoContracheque)}</b> · líquido do termo{' '}
+                      <b>{brl(conferenciaCc.liquidoTermo)}</b>
+                      {Math.abs(conferenciaCc.diferencaLiquido) >= 0.05 && (
+                        <b className="text-rose-700"> → diferença {brl(conferenciaCc.diferencaLiquido)}</b>
+                      )}
+                    </li>
+                  )}
+                  <li className="font-medium">
+                    {conferenciaCc.bate
+                      ? '✓ O termo bate com o contracheque do mês.'
+                      : '⚠️ O termo NÃO bate com o contracheque do mês: ache a diferença antes de assinar ou pagar.'}
+                  </li>
+                </ul>
+              )}
+            </>
+          )}
+        </div>
 
         {inicial.variaveisMeses && (
           <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950">

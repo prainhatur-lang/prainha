@@ -327,3 +327,63 @@ async function batidasDoMesPorCpf(
   }
   return out;
 }
+
+/**
+ * Contracheque do mês de UMA pessoa, com as mesmas entradas do recibo
+ * (contrachequesDoMes): ponto, regime do mês pela agenda, salário-família, ajuda
+ * de custo, quebra de caixa, plano de saúde, consignado, diferença da CCT,
+ * atestados, faltas e feriado trabalhado. Não barra quem saiu no mês: é daqui
+ * que o TRCT tira o mês da saída (dono 09/12/2026: "para fazer o TRCT, é
+ * obrigatório verificar o contra-cheque... você tem que ver o cálculo correto").
+ * `desligamento`: a data da saída do termo (a ficha pode ainda não ter).
+ * null = sem CPF, sem salário ou regime fora da folha mensal.
+ */
+export async function contrachequeDaPessoa(
+  funcionarioId: string,
+  comp: string,
+  desligamento?: string | null,
+): Promise<FolhaCalc | null> {
+  const ini = `${comp}-01`;
+  const fim = ultimoDiaCompetencia(comp);
+  const [linha] = await db.select().from(schema.funcionario).where(eq(schema.funcionario.id, funcionarioId)).limit(1);
+  if (!linha?.cpf) return null;
+  const [f] = await comRegimeDoMes([linha], ini);
+  const cpf = linha.cpf;
+  if (f.regimeSalarial !== 'clt_mensal' && f.regimeSalarial !== 'intermitente_hora') return null;
+  if (!Number(f.salarioBase)) return null;
+  const cpfs = [cpf];
+  const [aposDiaria, horas, feriados, salFamilia, ajudaCusto, afast, quebraCaixa, planoSaude, difSalarial, faltas, consignado, feriadoTrab] =
+    await Promise.all([
+      inicioAposDiariaPorCpf(cpfs),
+      horasDoMesPorCpf(cpfs, ini, fim),
+      proximosFeriados(ini, 31).then((l) => l.map((x) => x.data)),
+      salarioFamiliaPorCpf(cpfs, comp),
+      ajudaCustoPorCpf(cpfs, comp),
+      afastamentosPorCpf(cpfs, ini, fim),
+      quebraCaixaPorCpf(cpfs, comp),
+      planoSaudePorCpf(cpfs, comp),
+      diferencaSalarialPorCpf(cpfs, comp),
+      faltasDoMesPorCpf(cpfs, ini, fim),
+      consignadoPorCpf(cpfs, comp),
+      feriadosAPagarPorCpf(cpfs, comp),
+    ]);
+  return calcularFolhaMensal({
+    regime: f.regimeSalarial as RegimeFolha,
+    salario: Number(f.salarioBase),
+    comp,
+    admissao: admissaoNaFolha(f.dataAdmissao, aposDiaria.get(cpf)),
+    desligamento: desligamento ?? f.dataDesligamento,
+    dias: horas.get(cpf) ?? [],
+    feriados,
+    salarioFamilia: salFamilia.get(cpf),
+    ajudaCusto: ajudaCusto.get(cpf),
+    quebraCaixa: quebraCaixa.get(cpf),
+    planoSaude: planoSaude.get(cpf),
+    consignado: consignado.get(cpf),
+    diferencaSalarial: difSalarial.get(cpf),
+    afastamentos: afast.get(cpf),
+    faltas: faltas.get(cpf),
+    feriadoTrabalhado: feriadoTrab.get(cpf) ?? null,
+    troca: f.trocaNoMes ?? null,
+  });
+}

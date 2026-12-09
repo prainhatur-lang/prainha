@@ -59,6 +59,12 @@ Fontes que a lib junta: `funcionario` (admissão, desligamento), `funcionario_re
 - **Diarista**: fora da folha; sem 13º pela folha.
 - **Afastado pelo INSS**: sem salário e sem avo nos dias com o INSS.
 - **Quem saiu**: 13º e férias vão dentro da rescisão (TRCT). Nunca pagar separado.
+- **TRCT = contracheque do mês da saída + verbas rescisórias** (dono 09/12/2026,
+  obrigatório): antes de dar qualquer valor de termo, calcular o contracheque do mês
+  da saída (`contrachequeDaPessoa` de `@/lib/rh/contracheque-mes`, passando a data
+  da saída) e conferir com `conferirComContracheque` (`@/lib/rh/trct-contracheque`).
+  O mês do termo tem que ser igual ao do contracheque; no intermitente, o líquido
+  inteiro. Diferença = achar a causa antes de responder, lançar ou pagar.
 - **Rescisão de intermitente**: não é contrato de experiência e não tem prazo —
   art. 479/480 NÃO se aplicam (nada de "metade dos dias que faltavam"). Convocação
   aceita e descumprida sem justo motivo = multa de 50% daquela convocação

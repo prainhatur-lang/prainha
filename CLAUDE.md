@@ -159,6 +159,15 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
   (`FERIADO_PRAZO_DIAS`, `FERIADO_AVISO_DIAS`) em `lib/rh/feriado-trabalhado.ts`; tela
   /rh/feriados (gerente marca a folga, vai pra escala); relatório diário avisa com 10
   dias. Folha nova passa o `feriadoTrabalhado` (`feriadosAPagarPorCpf`).
+- **TRCT se faz pelo contracheque do mês da saída:** o mês da saída não tem recibo
+  próprio, vai inteiro no termo — então o que o termo paga pelo mês trabalhado tem que
+  ser o que o contracheque daquele mês daria (ponto, faltas, noturno, feriado,
+  salário-família, ajuda de custo...). Não é trava: é como se faz a conta (dono
+  09/12/2026: "Para fazer o TRCT, é obrigatório você verificar o contra-cheque").
+  `contrachequeDaPessoa` (`lib/rh/contracheque-mes.ts`) calcula com as mesmas entradas
+  do recibo; `conferirComContracheque` (`lib/rh/trct-contracheque.ts`) compara, e a tela
+  da rescisão mostra os dois lado a lado (intermitente: líquido igual). Caso: Nicollas
+  (Mar) — termo 6,54, contracheque 1.843,40. Termo que não bate não se assina nem paga.
 - **Antes de qualquer conta, ler o histórico de vínculo:** intermitente é uma conta,
   CLT mensal é outra, e o cadastro só guarda o regime de HOJE (dono 30/11/2026: "sempre
   que for fazer essa conta, observe as mudanças que houveram"). 13º, folha, férias,
