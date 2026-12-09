@@ -35685,15 +35685,22 @@ async function aguaAvaliarTerreaVazia() {
 // algum lado) recomeça a contagem. Térrea abaixo de 10% fica com o alarme da térrea vazia (não repete).
 // E um aviso separado: superior abaixo de superior_liga (50%) com a bomba 4 desligada pelo botão.
 // Só AVISA: não liga nem desliga bomba, poço, disjuntor ou válvula.
+// Dono, 09/12/2026 ("Sim, corrige"): em 08/12 a intermediária passou a tarde entre 3% e 16% e nada tocou, porque o
+// poço 3 rodava, mas a V2 estava fechada desde a troca das 14:00: toda a água ia para a térrea. Poço rodando só
+// conta como atendendo a caixa cuja válvula está ABERTA (V1 térrea, V2 intermediária). Caixa abaixo de pede_agua_pct
+// com a válvula fechada e poço rodando por minutos_pede_agua → alarme próprio (pede_agua_valvula), dizendo para onde
+// a água está indo. Válvula sem leitura não conclui nem fecha. Só avisa: a troca continua com o gerente (botão Trocar).
 const AGUA_PEDE = { st: null, erro: null, lei: null };
-function aguaPedeNovo() { return { lido: 0, desde: 0, min: null, b4Desde: 0 }; }
+function aguaPedeNovo() { return { lido: 0, desde: 0, min: null, b4Desde: 0, vDesde: 0, vMin: null }; }
 // Decisão pura (sem banco nem rede). lei = { em, fresca, niveis: { terrea, intermediaria, superior },
-// pocos: { n: { roda: true|false|null } }, b4Botao }. cfg = { pct, terreaVazia, janMs, gapMs, subiu, superiorLiga, b4JanMs }.
-// Devolve [{ alarme: 'pede', caixas: [[k, nivel]], desde } | { fecha: 'pede' } | { alarme: 'b4', nivel } | { fecha: 'b4' }].
+// pocos: { n: { roda: true|false|null } }, b4Botao, valvulas: { terrea, intermediaria: true aberta|false fechada|null } }.
+// cfg = { pct, terreaVazia, janMs, gapMs, subiu, superiorLiga, b4JanMs }.
+// Devolve [{ alarme: 'pede', caixas: [[k, nivel]], desde } | { fecha: 'pede' } | { alarme: 'valv', caixas: [[k, nivel]], desde }
+// | { fecha: 'valv' } | { alarme: 'b4', nivel } | { fecha: 'b4' }].
 function aguaPedeDecidir(st, lei, cfg, agora) {
   const acts = [];
   if (!lei || !lei.fresca || !(lei.em > (st.lido || 0))) return acts; // leitura velha ou repetida: não conclui nem fecha
-  if (st.lido && lei.em - st.lido > cfg.gapMs) { st.desde = 0; st.min = null; st.b4Desde = 0; } // buraco de leitura: recomeça
+  if (st.lido && lei.em - st.lido > cfg.gapMs) { st.desde = 0; st.min = null; st.b4Desde = 0; st.vDesde = 0; st.vMin = null; } // buraco de leitura: recomeça
   st.lido = lei.em;
   const nv = lei.niveis || {};
   const baixas = [];
@@ -35711,6 +35718,22 @@ function aguaPedeDecidir(st, lei, cfg, agora) {
     for (const [k, v] of baixas) { const m = st.min[k]; if (m != null && v >= m + cfg.subiu) subiu = true; st.min[k] = m == null ? v : Math.min(m, v); }
     if (subiu) { st.desde = lei.em; st.min = {}; for (const [k, v] of baixas) st.min[k] = v; acts.push({ fecha: 'pede' }); }
     else if (lei.em - st.desde >= cfg.janMs) acts.push({ alarme: 'pede', caixas: baixas, desde: st.desde });
+  }
+  // poço rodando e a caixa baixa com a válvula FECHADA: a água vai toda para a outra caixa (dono, 09/12/2026).
+  // Aqui a térrea abaixo de terrea_vazia também entra: o alarme da térrea vazia fecha com qualquer poço rodando.
+  if (algumRoda || algumParado) { // sem leitura de nenhum poço não conclui nem fecha
+    const vs = lei.valvulas || {};
+    const baixasV = [];
+    for (const k of ['terrea', 'intermediaria']) { const v = nv[k]; if (v != null && Number.isFinite(v) && v < cfg.pct) baixasV.push([k, v]); }
+    const fechadas = algumRoda ? baixasV.filter(([k]) => vs[k] === false) : [];
+    const duvida = algumRoda && baixasV.some(([k]) => vs[k] == null);
+    if (fechadas.length) {
+      if (!st.vDesde) { st.vDesde = lei.em; st.vMin = {}; }
+      let subiu = false;
+      for (const [k, v] of fechadas) { const m = st.vMin[k]; if (m != null && v >= m + cfg.subiu) subiu = true; st.vMin[k] = m == null ? v : Math.min(m, v); }
+      if (subiu) { st.vDesde = lei.em; st.vMin = {}; for (const [k, v] of fechadas) st.vMin[k] = v; acts.push({ fecha: 'valv' }); }
+      else if (lei.em - st.vDesde >= cfg.janMs) acts.push({ alarme: 'valv', caixas: fechadas, desde: st.vDesde });
+    } else if (!duvida) { st.vDesde = 0; st.vMin = null; acts.push({ fecha: 'valv' }); } // válvula sem leitura: espera
   }
   const sup = nv.superior;
   if (sup != null && Number.isFinite(sup)) {
@@ -35774,6 +35797,11 @@ async function aguaPedePasso() {
     const lei = { em: Math.round(Number(u.em_ms)), fresca,
       niveis: { terrea: fresca ? nv(u.nivel_terrea) : null, intermediaria: fresca ? nv(u.nivel_intermediaria) : null, superior: fresca ? nv(u.nivel_superior) : null },
       pocos, b4Botao: aguaManDesligou(4) };
+    // válvulas das caixas (a mesma leitura que a caixa cheia usa): V1 térrea, V2 intermediária; null = sem leitura recente
+    const t = aguaTuya;
+    const valvEm = t ? Date.parse(t.valvulasEm || t.lidoEm || '') : NaN;
+    const valvOk = !!t && !t.erro && Number.isFinite(valvEm) && agora - valvEm <= 5 * 60000;
+    lei.valvulas = { terrea: valvOk ? aguaValvulaEstado(t, 1) : null, intermediaria: valvOk ? aguaValvulaEstado(t, 2) : null };
     S.lei = lei; S.erro = null;
     const pc = (v) => String(Math.round(v)) + '%';
     const nomeCx = { terrea: 'térrea', intermediaria: 'intermediária' };
@@ -35788,6 +35816,33 @@ async function aguaPedePasso() {
         await aguaAbrir('pede_agua', 'critico', tit, det);
         await sql`UPDATE agua_alarmes SET detalhe=${det} WHERE codigo='pede_agua' AND resolvido_em IS NULL AND detalhe IS DISTINCT FROM ${det}`;
       } else if (a.fecha === 'pede') await aguaFechar('pede_agua');
+      else if (a.alarme === 'valv') {
+        const hm = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+        const vNum = { terrea: 1, intermediaria: 2 };
+        const outra = (k) => (k === 'terrea' ? 'intermediaria' : 'terrea');
+        const rodam = pocosDb.filter((b) => pocos[Number(b.id)].roda === true).map((b) => b.nome);
+        const parados = pocosDb.filter((b) => pocos[Number(b.id)].roda !== true);
+        const partes = [];
+        for (const [k, v] of a.caixas) {
+          const n = vNum[k];
+          let quem = '';
+          if (AGUA_MOV.tabela) {
+            const m = (await sql`SELECT em, por, origem FROM agua_valvula_mov WHERE grupo='caixa' AND valvula=${n} AND para=false
+              ORDER BY id DESC LIMIT 1`)[0];
+            if (m) quem = ' (fechou às ' + hm(new Date(m.em).getTime()) + (m.por ? ', ' + m.por : m.origem === 'fora' ? ', fora do sistema' : '') + ')';
+          }
+          const nvO = lei.niveis[outra(k)];
+          partes.push('a ' + nomeCx[k] + ' está em ' + pc(v) + ', mas a V' + n + ' está fechada' + quem + ': a água vai toda para a ' +
+            nomeCx[outra(k)] + (nvO != null ? ', que está em ' + pc(nvO) : ''));
+        }
+        const det = 'Poço rodando (' + rodam.join(', ') + ') e caixa sem receber: ' + partes.join('; ') + '. Assim desde ' + hm(a.desde) + '. ' +
+          'Se a outra caixa tem folga, troque a válvula no botão Trocar desta tela. Se as duas estão baixas, falta poço' +
+          (parados.length ? ': ' + parados.map((b) => b.nome + ': ' + aguaPedeMotivo(b, pocos[Number(b.id)].roda, agora)).join('; ') : '') + '. ' +
+          'O sistema não troca válvula por este aviso.';
+        const tit = 'Caixa ' + a.caixas.map(([k]) => nomeCx[k]).join(' e ') + ' pedindo água com a válvula fechada';
+        await aguaAbrir('pede_agua_valvula', 'critico', tit, det);
+        await sql`UPDATE agua_alarmes SET detalhe=${det} WHERE codigo='pede_agua_valvula' AND resolvido_em IS NULL AND detalhe IS DISTINCT FROM ${det}`;
+      } else if (a.fecha === 'valv') await aguaFechar('pede_agua_valvula');
       else if (a.alarme === 'b4') {
         const s = AGUA_MAN.st && AGUA_MAN.st[4];
         await aguaAbrir('b4_botao_superior', 'aviso', 'Caixa superior em ' + pc(a.nivel) + ' e a bomba 4 desligada pelo botão',
