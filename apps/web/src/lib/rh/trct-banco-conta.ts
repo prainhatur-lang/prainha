@@ -16,6 +16,8 @@ export interface BancoTrct {
   ate: string;
   saldoMin: number;
   inicialMin: number | null;
+  /** Saldo negativo do Stelanto sem conferência, já tirado do saldoMin (dono 09/12/2026). */
+  stelantoPendenteMin?: number;
   acertosMin: number;
   contaDesde: string | null;
   jornadaNome: string | null;

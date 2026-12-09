@@ -136,6 +136,7 @@ export async function montarBancoHoras(
             dia: schema.bancoHorasLancamento.dia,
             minutos: schema.bancoHorasLancamento.minutos,
             tipo: schema.bancoHorasLancamento.tipo,
+            origem: schema.bancoHorasLancamento.origem,
             descricao: schema.bancoHorasLancamento.descricao,
           })
           .from(schema.bancoHorasLancamento)
@@ -244,6 +245,20 @@ export async function montarBancoHoras(
     const lancamentos = lancRows.filter((l) => l.funcionarioId === f.id);
     const inicial = lancamentos.find((l) => l.tipo === 'saldo_inicial') ?? null;
     const acertosMin = lancamentos.filter((l) => l.tipo !== 'saldo_inicial').reduce((s, l) => s + l.minutos, 0);
+    // Saldo NEGATIVO que veio do Stelanto sem o dono conferir e sem ajuste que o
+    // zere: não pode custar dinheiro a ninguém (dono 09/12/2026, "não pode haver
+    // esse tipo de erro jamais" — o Gabriel, da Mar, perdeu 2 dias e 2 DSR porque o
+    // Stelanto contou −23h50 de antes da admissão e de dias sem batida da equipe
+    // inteira na troca de ponto). A folha e o TRCT tiram esse valor antes de ver
+    // se o banco cobre a falta; a tela avisa.
+    const stelantoPendenteMin =
+      inicial &&
+      inicial.origem === 'stelanto' &&
+      inicial.minutos < 0 &&
+      !/conferido/i.test(inicial.descricao ?? '') &&
+      !lancamentos.some((l) => l.tipo !== 'saldo_inicial' && l.minutos === -inicial.minutos)
+        ? inicial.minutos
+        : 0;
 
     // A conta começa na virada, na primeira escala ou na admissão — o que vier por último.
     const primeiraVigencia = vigencias.map((v) => v.vigenteDesde).sort()[0] ?? null;
@@ -376,6 +391,7 @@ export async function montarBancoHoras(
       inicialMin: inicial?.minutos ?? null,
       inicialDia: inicial?.dia ?? null,
       inicialDescricao: inicial?.descricao ?? null,
+      stelantoPendenteMin,
       acertosMin,
       contaDesde: inicio,
       previstoMin,

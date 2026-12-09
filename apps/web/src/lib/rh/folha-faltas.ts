@@ -76,10 +76,12 @@ async function bancoDoMes(
   for (const c of cadastros) {
     try {
       const b = await montarBancoHoras(c.filialId, hojeBr(), mes, { funcionarioId: c.id });
-      const m = b.linhas.find((l) => l.id === c.id)?.mes;
+      const linha = b.linhas.find((l) => l.id === c.id);
+      const m = linha?.mes;
       if (!m) continue;
       achou = true;
-      saldoFimMin += m.saldoFimMin;
+      // Saldo negativo do Stelanto não conferido não trava a falta (dono 09/12/2026).
+      saldoFimMin += m.saldoFimMin - (linha.stelantoPendenteMin ?? 0);
       for (const d of m.semBatidaLista ?? []) tirou.set(d.dia, (tirou.get(d.dia) ?? 0) + d.min);
     } catch (e) {
       console.error('[folha-faltas] banco de horas:', e);

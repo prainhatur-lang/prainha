@@ -33,6 +33,8 @@ export interface LinhaPessoa {
   inicialMin: number | null;
   inicialDia: string | null;
   inicialDescricao: string | null;
+  /** Saldo negativo do Stelanto sem o dono conferir: não desconta falta na folha nem no TRCT. */
+  stelantoPendenteMin?: number;
   acertosMin: number;
   contaDesde: string;
   previstoMin: number;
@@ -617,6 +619,14 @@ export function BancoHorasManager({ filialId, hoje, podeLancar, podeAtestado: po
                             <>
                               <span className={corSaldo(l.inicialMin)}>{fmtSaldo(l.inicialMin)}</span>
                               <div className="text-[11px] text-slate-400">em {dmy(l.inicialDia)}</div>
+                              {(l.stelantoPendenteMin ?? 0) < 0 && (
+                                <div
+                                  className="text-[11px] font-medium text-amber-700"
+                                  title="Saldo negativo do Stelanto que ninguém conferiu: a folha e a rescisão não descontam falta por causa dele. Conferir e zerar ou confirmar."
+                                >
+                                  não conferido
+                                </div>
+                              )}
                             </>
                           )}
                         </td>

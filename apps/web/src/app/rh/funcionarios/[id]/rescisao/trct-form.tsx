@@ -715,6 +715,9 @@ export function TrctForm(props: {
               <li>
                 {banco.jornadaNome ? `${banco.jornadaNome} · ` : ''}
                 {banco.inicialMin != null ? `saldo inicial ${fmtSaldo(banco.inicialMin)}` : 'sem saldo inicial'}
+                {(banco.stelantoPendenteMin ?? 0) < 0
+                  ? ` (do Stelanto, não conferido: ${fmtSaldo(banco.stelantoPendenteMin ?? 0)} fica fora da conta)`
+                  : ''}
                 {banco.acertosMin !== 0 ? ` · acertos e pagamentos ${fmtSaldo(banco.acertosMin)}` : ''}
                 {banco.contaDesde ? ` · conta o ponto desde ${fmtData(banco.contaDesde)}` : ''}
               </li>

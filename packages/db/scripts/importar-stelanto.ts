@@ -285,17 +285,28 @@ async function main() {
       const dias = (completo.hist[u.uid] ?? []).filter((d) => d.d <= ate);
       const ultimo = dias[dias.length - 1];
       if (!ultimo) continue;
-      const semBatida = dias.filter((d) => (d.e ?? 0) > 0 && !d.t?.length && !(d.w ?? 0) && (d.bd ?? 0) < 0);
+      // Só conta da admissão em diante (dono 09/12/2026, caso Gabriel da Mar: o
+      // Stelanto cobrava 7h20 por dia desde 04/09 de quem entrou dia 18 ou 28).
+      const doVinculo = f.adm ? dias.filter((d) => d.d >= f.adm!) : dias;
+      const antes = f.adm ? dias.filter((d) => d.d < f.adm!) : [];
+      const segAntes = antes.length ? (antes[antes.length - 1]!.b ?? 0) : 0;
+      const semBatida = doVinculo.filter((d) => (d.e ?? 0) > 0 && !d.t?.length && !(d.w ?? 0) && (d.bd ?? 0) < 0);
       const segSemBatida = semBatida.reduce((s, d) => s + (d.bd ?? 0), 0);
-      const seg = ultimo.b ?? 0;
+      const segStelanto = ultimo.b ?? 0;
+      // Dia previsto sem NENHUMA batida não entra: falta, folga trocada ou ponto
+      // fora do ar (a Mar teve dias sem batida da equipe inteira) — quem decide é
+      // a conferência, não o import. O saldo novo nunca nasce com esses dias.
+      const seg = segStelanto - segAntes - segSemBatida;
       const minutos = Math.sign(seg) * Math.round(Math.abs(seg) / 60);
       const descricao =
         `Saldo do banco de horas no Stelanto em ${br(ultimo.d)} (${u.sh?.trim()}).` +
+        (segAntes !== 0 ? ` Sem ${hhmm(segAntes)} de antes da admissão (${br(f.adm!)}).` : '') +
         (semBatida.length
-          ? ` Inclui ${hhmm(segSemBatida)} de ${semBatida.length} dia(s) com jornada prevista e nenhuma batida.`
-          : '');
+          ? ` Sem ${hhmm(segSemBatida)} de ${semBatida.length} dia(s) com jornada prevista e nenhuma batida (conferir no Stelanto).`
+          : '') +
+        (seg !== segStelanto ? ` O Stelanto mostrava ${hhmm(segStelanto)}.` : '');
       saldos.push({ funcionario_id: fid, dia: ultimo.d, minutos, descricao });
-      console.log(`[saldo] ${f.nome.padEnd(42)} ${hhmm(seg).padStart(8)}  em ${br(ultimo.d)}  sem batida: ${semBatida.length}d ${hhmm(segSemBatida)}`);
+      console.log(`[saldo] ${f.nome.padEnd(42)} ${hhmm(seg).padStart(8)}  em ${br(ultimo.d)}  (Stelanto ${hhmm(segStelanto)}, antes da admissão ${hhmm(segAntes)}, sem batida: ${semBatida.length}d ${hhmm(segSemBatida)})`);
     }
     if (aplicar) {
       await sql`

@@ -27,8 +27,10 @@ export async function bancoDoTrct(funcionarioId: string, filialId: string, afast
   if (!v || regimeEm(v, afastamento) !== 'clt_mensal') return null;
   return {
     ate: somarDias(hoje, -1),
-    saldoMin: linha.saldoMin,
+    // Saldo negativo do Stelanto não conferido não trava a falta (dono 09/12/2026).
+    saldoMin: linha.saldoMin - (linha.stelantoPendenteMin ?? 0),
     inicialMin: linha.inicialMin,
+    stelantoPendenteMin: linha.stelantoPendenteMin ?? 0,
     acertosMin: linha.acertosMin,
     contaDesde: linha.contaDesde ?? null,
     jornadaNome: linha.jornadaNome ?? null,
