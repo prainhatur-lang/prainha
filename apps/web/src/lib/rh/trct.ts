@@ -123,6 +123,13 @@ export interface TrctInput {
   /** Contrato intermitente: sem prazo estipulado, arts. 479/480 não se aplicam. */
   intermitente?: boolean;
   /**
+   * Intermitente: o mês da saída pela folha (horas do ponto × valor da hora, DSR 1/6,
+   * férias + 1/3 e 13º proporcionais do mês). Com isso o termo NÃO trata o valor da
+   * hora como salário mensal (caso Nicollas, Mar, 30/11/2026: R$ 7,59/h virou "22 dias"
+   * = R$ 5,87 e as 188,78 h de novembro ficaram sem pagar). Sem valor = conta antiga.
+   */
+  mesIntermitente?: MesIntermitenteTrct | null;
+  /**
    * Virou CLT mensal depois de um período como intermitente: 13º e férias só contam
    * a partir daqui (o intermitente já recebeu os dois proporcionais a cada pagamento —
    * skill conta-trabalhista). Aviso e FGTS seguem pela admissão. Sem valor = admissão.
@@ -149,6 +156,16 @@ export interface TrctInput {
    * com o mês da saída. Entram pela média no 13º, férias + 1/3 e aviso indenizado.
    */
   variaveis?: VariavelTrct[];
+}
+
+export interface MesIntermitenteTrct {
+  horas: number;
+  valorHora: number;
+  valorHoras: number;
+  dsr: number;
+  ferias: number;
+  terco: number;
+  decimo: number;
 }
 
 export interface VariavelTrct {
@@ -313,7 +330,11 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const D = (codigo: string, descricao: string, referencia: string, valor: number) => {
     if (valor > 0) verbas.push({ codigo, descricao, referencia, valor: r2(valor), tipo: 'D' });
   };
-  const diaria = salario / 30;
+  // Intermitente com o mês pela folha: a base mensal é o que ele ganhou no mês
+  // (horas + DSR), nunca o valor da hora.
+  const mi = input.intermitente && input.mesIntermitente ? input.mesIntermitente : null;
+  const baseMensal = mi ? r2(mi.valorHoras + mi.dsr) : salario;
+  const diaria = baseMensal / 30;
 
   // Saldo de salário.
   const [aa, mm, dd] = afastamento.split('-').map(Number);
@@ -325,13 +346,21 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const dsrPerdidos = Math.max(0, Math.floor(input.dsrPerdidos ?? 0));
   const faltasDsr = Math.min(diasMes, faltas + dsrPerdidos);
   const diasSaldo = diasMes - faltasDsr;
-  const saldo = r2(diaria * diasSaldo);
-  P(
-    '50',
-    'Saldo de salário',
-    faltasDsr > 0 ? `${diasSaldo} dias (${diasMes} − ${faltas} falta(s) − ${dsrPerdidos} DSR)` : `${diasSaldo} dias`,
-    saldo,
-  );
+  const saldo = mi ? r2(mi.valorHoras + mi.dsr) : r2(diaria * diasSaldo);
+  const brlH = (x: number) => x.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (mi) {
+    // Intermitente recebe pelas horas do ponto (as faltas já não viraram hora).
+    P('50', 'Saldo de salário (horas do mês, intermitente)', `${brlH(mi.horas)} h × R$ ${brlH(mi.valorHora)}`, mi.valorHoras);
+    P('59', 'DSR sobre as horas (1/6)', '1/6', mi.dsr);
+    avisos.push('Intermitente: o mês da saída vai pelas horas do ponto (mesma conta da folha), com férias + 1/3 e 13º proporcionais do mês.');
+  } else {
+    P(
+      '50',
+      'Saldo de salário',
+      faltasDsr > 0 ? `${diasSaldo} dias (${diasMes} − ${faltas} falta(s) − ${dsrPerdidos} DSR)` : `${diasSaldo} dias`,
+      saldo,
+    );
+  }
 
   // Extras tributáveis entram no saldo (INSS/FGTS/IR).
   let extrasTrib = 0;
@@ -355,7 +384,11 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   if (tipoTemAviso(tipo)) {
     if (tipo === 'pedido_demissao') {
       diasAviso = 30;
-      if (input.aviso === 'nao_cumprido') D('103', 'Aviso prévio não cumprido (art. 487 §2)', '30 dias', salario);
+      if (input.aviso === 'nao_cumprido' && mi) {
+        // Intermitente: o aviso (Portaria 349/2018, art. 5º) é pela média dos últimos
+        // 12 meses, não pelo mês da saída — o termo não desconta sozinho.
+        avisos.push('Intermitente com aviso não cumprido: o termo NÃO desconta o aviso sozinho (a base é a média dos últimos 12 meses, Portaria 349/2018). Se for descontar, lance à mão nos descontos.');
+      } else if (input.aviso === 'nao_cumprido') D('103', 'Aviso prévio não cumprido (art. 487 §2)', '30 dias', salario);
       if (input.aviso === 'indenizado') avisos.push('No pedido de demissão a empresa não paga aviso: use "não cumprido" ou "dispensado".');
     } else {
       diasAviso = Math.min(90, 30 + 3 * anos);
@@ -404,7 +437,7 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   let a13Trab = perdeProporcionais ? 0 : avos13(baseAvos, afastamento);
   let a13Proj = perdeProporcionais ? 0 : avos13(baseAvos, fimProjetado);
   // Mês da saída: o avo só vale com 15 dias de trabalho (faltas não contam).
-  if (faltas > 0 && a13Trab > 0) {
+  if (faltas > 0 && a13Trab > 0 && !mi) {
     const diasCorridos = diasEntre(deSaldo, afastamento) + 1;
     if (diasCorridos >= 15 && diasCorridos - faltas < 15) {
       a13Trab -= 1;
@@ -418,9 +451,14 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const compAf = afastamento.slice(0, 7);
   const brl = (x: number) => x.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  const decSal = r2((salario / 12) * a13Trab);
-  const decAvisoSal = r2((salario / 12) * Math.max(0, a13Proj - a13Trab));
-  P('63', '13º salário proporcional', `${a13Trab}/12`, decSal);
+  if (mi) {
+    // O intermitente recebe 13º e férias a cada pagamento: aqui só os do mês da saída.
+    a13Trab = 0;
+    a13Proj = 0;
+  }
+  const decSal = mi ? r2(mi.decimo) : r2((salario / 12) * a13Trab);
+  const decAvisoSal = r2((baseMensal / 12) * Math.max(0, a13Proj - a13Trab));
+  P('63', mi ? '13º salário proporcional do mês (intermitente)' : '13º salário proporcional', mi ? 'do mês' : `${a13Trab}/12`, decSal);
   P('70', '13º salário (aviso prévio indenizado)', `${a13Proj - a13Trab}/12`, decAvisoSal);
   const total13 = a13Trab > 0 ? somaVars(`${aa}-01`, compAf) : 0;
   const media13 = a13Trab > 0 ? r2(total13 / a13Trab) : 0;
@@ -431,19 +469,19 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const dec = r2(decSal + decMedia);
   const decAviso = r2(decAvisoSal + decAvisoMedia);
 
-  const fer = perdeProporcionais ? { avos: 0, inicioPeriodo: baseAvos } : avosFerias(baseAvos, afastamento);
-  const ferProj = perdeProporcionais ? fer : avosFerias(baseAvos, fimProjetado);
+  const fer = perdeProporcionais || mi ? { avos: 0, inicioPeriodo: baseAvos } : avosFerias(baseAvos, afastamento);
+  const ferProj = perdeProporcionais || mi ? fer : avosFerias(baseAvos, fimProjetado);
   const faltasFerias = Math.max(0, Math.floor(input.faltasFerias ?? faltas));
   const diasFerias = diasFeriasArt130(faltasFerias);
   const fatorFerias = diasFerias / 30;
-  if (diasFerias < 30) avisos.push(`${faltasFerias} falta(s) no período aquisitivo: férias de ${diasFerias} dias (art. 130 da CLT).`);
-  const feriasProp = r2((salario / 12) * fer.avos * fatorFerias);
+  if (diasFerias < 30 && !mi) avisos.push(`${faltasFerias} falta(s) no período aquisitivo: férias de ${diasFerias} dias (art. 130 da CLT).`);
+  const feriasProp = mi ? r2(mi.ferias) : r2((salario / 12) * fer.avos * fatorFerias);
   const avosProjExtra = ferProj.inicioPeriodo === fer.inicioPeriodo ? Math.max(0, ferProj.avos - fer.avos) : 12 - fer.avos + ferProj.avos;
-  const feriasAviso = r2((salario / 12) * avosProjExtra * fatorFerias);
+  const feriasAviso = r2((baseMensal / 12) * avosProjExtra * fatorFerias);
   const venc = Math.max(0, Math.min(2, input.feriasVencidas ?? 0));
   const feriasVenc = r2(salario * venc);
   P('66', 'Férias vencidas', `${venc} período(s)`, feriasVenc);
-  P('65', 'Férias proporcionais', diasFerias < 30 ? `${fer.avos}/12 de ${diasFerias} dias` : `${fer.avos}/12`, feriasProp);
+  P('65', mi ? 'Férias proporcionais do mês (intermitente)' : 'Férias proporcionais', mi ? 'do mês' : diasFerias < 30 ? `${fer.avos}/12 de ${diasFerias} dias` : `${fer.avos}/12`, feriasProp);
   P('71', 'Férias (aviso prévio indenizado)', `${avosProjExtra}/12`, feriasAviso);
   // Médias nas férias: período aquisitivo em curso (total ÷ avos) e, nas
   // vencidas, a média de cada período completo (total ÷ 12).
@@ -464,12 +502,14 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   P('71', 'Média de hora extra e noturno nas férias (aviso)', `${avosProjExtra}/12 da média de R$ ${brl(mediaFerias)}`, feriasAvisoMedia);
   const feriasMedias = r2(feriasVencMedia + feriasPropMedia + feriasAvisoMedia);
   const tercoMedias = r2(feriasMedias / 3);
-  P('68', 'Terço constitucional de férias', '1/3', r2((feriasVenc + feriasProp + feriasAviso + feriasMedias) / 3));
+  P('68', 'Terço constitucional de férias', '1/3', mi ? r2(mi.terco + (feriasVenc + feriasAviso + feriasMedias) / 3) : r2((feriasVenc + feriasProp + feriasAviso + feriasMedias) / 3));
   if (tipo === 'justa_causa' && venc === 0 && anos >= 1) avisos.push('Justa causa ainda paga férias vencidas, se houver: confira se tem período não gozado.');
   if (anos >= 1 && venc === 0 && !perdeProporcionais) avisos.push(`Tem ${anos} ano(s) de casa: confira se há férias vencidas não gozadas.`);
 
   // Descontos legais.
-  const baseInss = r2(saldo + extrasTrib);
+  // Intermitente: férias + 1/3 do mês entram no INSS como na folha do contador
+  // (rubricas 9442/9443), pro termo bater com o contracheque do mês.
+  const baseInss = mi ? r2(saldo + extrasTrib + mi.ferias + mi.terco) : r2(saldo + extrasTrib);
   const inss = calcularInss(baseInss);
   D('112.1', 'Previdência social', '', inss);
   const baseInss13 = dec;
@@ -488,7 +528,7 @@ export function calcularTrct(input: TrctInput): TrctCalc {
   const fgtsMes = tr2((baseInss + avisoIndenizado) * 0.08);
   const fgts13 = tr2((dec + decAviso) * 0.08);
   const meses = Math.max(0, Math.round(diasEntre(admissao, afastamento) / 30.4375));
-  const saldoFgtsEstimado = r2(salario * 0.08 * Math.max(0, meses - 1) + (salario / 12) * 0.08 * Math.max(0, meses - 1) + fgtsMes + fgts13);
+  const saldoFgtsEstimado = r2(baseMensal * 0.08 * Math.max(0, meses - 1) + (baseMensal / 12) * 0.08 * Math.max(0, meses - 1) + fgtsMes + fgts13);
   const multaFgtsPct =
     tipo === 'sem_justa_causa' || tipo === 'experiencia_empregador' ? 0.4 : tipo === 'acordo' ? 0.2 : 0;
   const baseMulta = input.saldoFgts && input.saldoFgts > 0 ? input.saldoFgts : saldoFgtsEstimado;

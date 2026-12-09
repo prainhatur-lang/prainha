@@ -12,7 +12,8 @@ import { and, desc, eq, ilike, isNull } from 'drizzle-orm';
 import { AppHeader } from '@/components/app-header';
 import { hojeBr } from '@/lib/datas';
 import { calcularFolhaMensal } from '@/lib/rh/folha-mensal';
-import { horasDoMesPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import { admissaoNaFolha, horasDoMesPorCpf, inicioAposDiariaPorCpf, salarioFamiliaPorCpf } from '@/lib/rh/folha-mensal-dados';
+import type { MesIntermitenteTrct } from '@/lib/rh/trct';
 import { proximosFeriados } from '@/lib/reservas/feriados';
 import { faltasDoPonto, type FaltasDoPonto } from '@/lib/rh/trct-faltas';
 import { bancoDoTrct } from '@/lib/rh/trct-banco';
@@ -72,6 +73,49 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
     } catch {
       noturno = 0;
       noturnoPartes = null;
+    }
+  }
+
+  // Intermitente: o mês da saída pelas horas do ponto, na mesma conta da folha
+  // (horas × valor da hora, DSR 1/6, férias + 1/3 e 13º do mês). Antes o termo
+  // tratava o valor da hora como salário mensal: Nicollas (Mar, saída 29/11/2026)
+  // saiu com R$ 6,54 e as 188,78 h de novembro ficaram sem pagar.
+  let mesIntermitente: MesIntermitenteTrct | null = null;
+  let mesIntermitenteOutros: string[] = [];
+  if (f.cpf && f.regimeSalarial === 'intermitente_hora' && Number(f.salarioBase) > 0) {
+    const comp = afastamento.slice(0, 7);
+    const ini = `${comp}-01`;
+    try {
+      const [horas, feriados, aposDiaria] = await Promise.all([
+        horasDoMesPorCpf([f.cpf], ini, afastamento),
+        proximosFeriados(ini, 31).then((l) => l.map((x) => x.data)),
+        inicioAposDiariaPorCpf([f.cpf]),
+      ]);
+      const calc = calcularFolhaMensal({
+        regime: 'intermitente_hora',
+        salario: Number(f.salarioBase),
+        comp,
+        admissao: admissaoNaFolha(f.dataAdmissao, aposDiaria.get(f.cpf)),
+        desligamento: afastamento,
+        dias: horas.get(f.cpf) ?? [],
+        feriados,
+      });
+      const v = (cod: string) => Math.round(calc.rubricas.filter((r) => r.codigo === cod).reduce((s, r) => s + r.valor, 0) * 100) / 100;
+      mesIntermitente = {
+        horas: calc.horas,
+        valorHora: Number(f.salarioBase),
+        valorHoras: v('9435'),
+        dsr: v('9438'),
+        ferias: v('9442'),
+        terco: v('9443'),
+        decimo: v('9441'),
+      };
+      const PRINCIPAIS = new Set(['9435', '9438', '9442', '9443', '9441']);
+      mesIntermitenteOutros = calc.rubricas
+        .filter((r) => r.tipo === 'P' && !PRINCIPAIS.has(r.codigo) && r.valor > 0)
+        .map((r) => `${r.descricao}: R$ ${r.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+    } catch {
+      mesIntermitente = null;
     }
   }
 
@@ -239,6 +283,8 @@ export default async function RescisaoPage(props: { params: Promise<{ id: string
             feriadosMes,
             reflexoDsrExtras: f.regimeSalarial === 'clt_mensal',
             variaveisMeses,
+            mesIntermitente,
+            mesIntermitenteOutros,
             salFamilia,
             faltasPonto,
             bancoHoras,

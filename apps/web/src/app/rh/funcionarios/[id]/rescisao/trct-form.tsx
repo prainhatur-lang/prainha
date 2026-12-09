@@ -12,6 +12,7 @@ import {
   tipoTemAviso,
   type AvisoPrevio,
   type ExtraTrct,
+  type MesIntermitenteTrct,
   type TipoRescisao,
 } from '@/lib/rh/trct';
 import type { FaltasDoPonto } from '@/lib/rh/trct-faltas';
@@ -141,6 +142,10 @@ export function TrctForm(props: {
     reflexoDsrExtras?: boolean;
     /** Hora extra e noturno de cada mês anterior ao da saída (pra média do 13º, férias e aviso). null = não se aplica. */
     variaveisMeses?: { comp: string; valor: number; fonte: 'contracheque' | 'ponto'; detalhe: string }[] | null;
+    /** Intermitente: o mês da saída pela folha (horas do ponto). null = conta antiga pelo salário. */
+    mesIntermitente?: MesIntermitenteTrct | null;
+    /** Outros proventos do mês na folha do intermitente (feriado, ajuda de custo...): lançar à mão. */
+    mesIntermitenteOutros?: string[];
     salFamilia: { cotas: number; valorCota: number } | null;
     faltasPonto: FaltasDoPonto | null;
     /** 13º do ano da saída em contas a pagar: o pago abate no termo; o aberto vira aviso. */
@@ -389,6 +394,7 @@ export function TrctForm(props: {
       fimExperiencia: fimExp || null,
       descontarArt480: art480,
       intermitente,
+      mesIntermitente: intermitente ? inicial.mesIntermitente ?? null : null,
       inicioAvos: inicioAvos || null,
       feriasVencidas: Number(feriasVenc) || 0,
       adiantamento13: num(adiant13),
@@ -401,7 +407,7 @@ export function TrctForm(props: {
       faltasFerias: faltasFerias.trim() ? Number(faltasFerias) || 0 : undefined,
       variaveis,
     });
-  }, [variaveis, salario, admissao, inicioAvos, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
+  }, [inicial.mesIntermitente, variaveis, salario, admissao, inicioAvos, afastamento, tipo, aviso, fimExp, art480, intermitente, feriasVenc, adiant13, dependentes, saldoFgts, extras, salFamiliaValor, faltas, dsrPerdidos, faltasFerias, valor561Banco, horas561, reflexoDsr561, dsrSaida]);
 
   // Campo 23: remuneração do mês anterior ao afastamento (proporcional se entrou nele).
   const remAnteriorAuto = useMemo(() => {
@@ -532,6 +538,23 @@ export function TrctForm(props: {
             <input className={input} value={dependentes} onChange={(e) => setDependentes(e.target.value)} inputMode="numeric" />
           </label>
         </div>
+        {intermitente && inicial.mesIntermitente && (
+          <p className="rounded border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-800">
+            Intermitente: o “salário” acima é o valor da HORA. O mês da saída entra pelas horas do ponto, como na folha:{' '}
+            {inicial.mesIntermitente.horas.toLocaleString('pt-BR')} h ={' '}
+            R$ {inicial.mesIntermitente.valorHoras.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {' '}+ DSR, férias + 1/3 e 13º do mês.
+            {(inicial.mesIntermitenteOutros ?? []).length > 0 && (
+              <> Lance à mão em “outros proventos” o que mais a folha do mês tem: {(inicial.mesIntermitenteOutros ?? []).join('; ')}.</>
+            )}
+          </p>
+        )}
+        {intermitente && !inicial.mesIntermitente && (
+          <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            ⚠️ Intermitente sem as horas do mês (sem CPF ou sem ponto): o termo está tratando o valor da hora como salário
+            mensal. Não pague por este termo sem conferir as horas do mês na folha.
+          </p>
+        )}
         {admissao && afastamento && afastamento < admissao && (
           <p className="rounded border border-rose-300 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700">
             ⚠️ Afastamento ({fmtData(afastamento)}) antes da admissão ({fmtData(admissao)}): a data de saída está errada,
