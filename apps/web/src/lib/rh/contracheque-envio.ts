@@ -259,7 +259,7 @@ export async function enviarContracheques(filialId: string, ids: string[], userI
   for (const l of linhas) {
     const foto = l.calculo as PessoaComContracheque['foto'];
     const nome = foto.nome;
-    const texto = textoContracheque(nome, l.competencia, foto.casa, l.token);
+    const texto = textoContracheque(nome, l.competencia, foto.empregador || foto.casa, l.token);
     if (!l.telefone) {
       out.push({ id: l.id, nome, ok: false, motivo: 'SEM_CELULAR' });
       continue;
@@ -294,7 +294,7 @@ export async function enviarContracheques(filialId: string, ids: string[], userI
               parameters: [
                 { type: 'text', text: primeiroNome(nome) || 'tudo bem' },
                 { type: 'text', text: nomeCompetencia(l.competencia) },
-                { type: 'text', text: foto.casa },
+                { type: 'text', text: foto.empregador || foto.casa },
               ],
             },
             { type: 'button', sub_type: 'url', index: String(modelo.botaoUrl), parameters: [{ type: 'text', text: l.token }] },

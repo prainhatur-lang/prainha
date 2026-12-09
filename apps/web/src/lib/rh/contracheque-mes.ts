@@ -17,7 +17,7 @@
 // contracheque — não entra aqui.
 
 import { db, schema } from '@concilia/db';
-import { and, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { comRegimeDoMes } from '@/lib/rh/regime-no-mes';
 import { feriadosAPagarPorCpf } from '@/lib/rh/feriado-trabalhado';
 import { faltasDoMesPorCpf } from '@/lib/rh/folha-faltas';
@@ -70,6 +70,9 @@ export interface FotoContracheque {
   casa: string;
   empresa: string;
   cnpj: string | null;
+  /** Quem paga, pelo nome do dia a dia (E.B. Serviços, Prainha Bar, Lelis...):
+   *  vai na mensagem. Ausente nas fotos antigas (usa a casa). */
+  empregador?: string;
   nome: string;
   cpf: string | null;
   matricula: string | null;
@@ -111,6 +114,21 @@ export async function contrachequesDoMes(
 
   const [fil] = await db.select({ nome: schema.filial.nome }).from(schema.filial).where(eq(schema.filial.id, filialId));
   const casa = fil?.nome ?? '';
+
+  // Empregador pelo CNPJ de registro: o nome do cadastro de empresas (filial) e
+  // a razão social como o contador escreve (a ficha tem "EB SERVIÇOS" e
+  // "E.B.SERVICOS" pro mesmo CNPJ). Quem recebe pela E.B. recebe da E.B.
+  const nomePorCnpj = new Map<string, string>();
+  for (const r of await db.select({ nome: schema.filial.nome, cnpj: schema.filial.cnpj }).from(schema.filial)) {
+    const c = (r.cnpj ?? '').replace(/\D/g, '');
+    if (c.length === 14 && !/^0+$/.test(c)) nomePorCnpj.set(c, r.nome);
+  }
+  const razaoPorCnpj = new Map<string, string>();
+  for (const r of (await db.execute(sql`
+    SELECT DISTINCT ON (regexp_replace(cnpj, '\D', '', 'g')) regexp_replace(cnpj, '\D', '', 'g') AS cnpj, empresa
+      FROM folha_contador WHERE cnpj IS NOT NULL AND empresa IS NOT NULL
+     ORDER BY regexp_replace(cnpj, '\D', '', 'g'), competencia DESC
+  `)) as unknown as { cnpj: string; empresa: string }[]) razaoPorCnpj.set(r.cnpj, r.empresa);
 
   const todos = await comRegimeDoMes(
     await db
@@ -221,6 +239,7 @@ export async function contrachequesDoMes(
 
     // 12x36 vem da jornada; fora isso, o regime do mês decide (a última folha do
     // contador pode estar com o vínculo antigo).
+    const cnpjReg = (f.cnpjRegistro ?? '').replace(/\D/g, '');
     const tipo: TipoContracheque = tipos.get(f.id) === '12x36' ? '12x36' : regime === 'intermitente_hora' ? 'intermitente' : 'clt';
     dentro.push({
       funcionarioId: f.id,
@@ -232,8 +251,9 @@ export async function contrachequesDoMes(
         versao: 1,
         competencia: comp,
         casa,
-        empresa: f.empresaRegistro || casa,
+        empresa: razaoPorCnpj.get(cnpjReg) || f.empresaRegistro || casa,
         cnpj: f.cnpjRegistro ?? null,
+        empregador: nomePorCnpj.get(cnpjReg) || f.empresaRegistro || casa,
         nome: f.nome,
         cpf: f.cpf ?? null,
         matricula: f.matriculaFolha ?? null,

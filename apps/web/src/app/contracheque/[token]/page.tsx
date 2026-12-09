@@ -67,7 +67,7 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
             <div>
               <p className="text-sm font-bold">{f.empresa}</p>
               {f.cnpj && <p className="text-[11px] text-slate-600">CNPJ {fmtCnpj(f.cnpj)}</p>}
-              {f.empresa !== f.casa && <p className="text-[11px] text-slate-600">{f.casa}</p>}
+              {f.empresa !== f.casa && <p className="text-[11px] text-slate-600">Local de trabalho: {f.casa}</p>}
             </div>
             <div className="text-right">
               <p className="text-sm font-bold">Recibo de pagamento de salário</p>

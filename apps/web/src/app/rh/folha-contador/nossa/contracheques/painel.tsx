@@ -8,6 +8,7 @@ export interface LinhaContracheque {
   funcionarioId: string;
   nome: string;
   tipo: string;
+  empregador?: string;
   telefone: string | null;
   liquido: number;
   proventos: number;
@@ -243,7 +244,7 @@ export function PainelContracheques({
                 <td className="px-3 py-2">
                   <div className="font-medium text-slate-900">{l.nome}</div>
                   <div className="text-xs text-slate-500">
-                    {TIPO[l.tipo] ?? l.tipo} · {l.diasComPonto} dia(s) de ponto
+                    {TIPO[l.tipo] ?? l.tipo}{l.empregador ? ` · ${l.empregador}` : ''} · {l.diasComPonto} dia(s) de ponto
                   </div>
                   {l.avisos.map((a, i) => (
                     <div key={i} className="text-xs text-amber-700">⚠ {a}</div>
