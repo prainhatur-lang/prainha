@@ -523,6 +523,26 @@ export class InterPixRecusado extends Error {
 }
 
 /**
+ * Descrição do Pix dentro do limite do Inter (dono 09/12/2026: "A descrição
+ * informada não pode ser maior que 140 caracteres [PIXP72]" no repasse da Mar
+ * pra E.B.). O texto já era cortado em 140 letras, mas o banco conta mais que
+ * isso quando tem "—", "º", acento: tira os acentos, troca os sinais por
+ * ASCII e corta em 140 bytes, com folga.
+ */
+export function descricaoPixInter(texto: string): string {
+  const ascii = texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[º°]/g, 'o')
+    .replace(/ª/g, 'a')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return ascii.slice(0, 140).trim();
+}
+
+/**
  * Manda o Pix pra uma chave. Lança `InterPixRecusado` quando o banco recusou
  * (4xx: nada saiu). Qualquer outro erro (rede, timeout, 5xx) é AMBÍGUO: o Pix
  * pode ter saído — quem chama trata como pendente, nunca como "não pagou".
@@ -541,7 +561,7 @@ export async function incluirPagamentoPixInter(
   }
   const body = JSON.stringify({
     valor: p.valor.toFixed(2),
-    ...(p.descricao ? { descricao: p.descricao.slice(0, 140) } : {}),
+    ...(p.descricao ? { descricao: descricaoPixInter(p.descricao) } : {}),
     destinatario: { tipo: 'CHAVE', chave: p.chave },
   });
   const { status, data } = await requestJson<InterPixIncluirResposta>({
@@ -582,7 +602,7 @@ export async function incluirPagamentoPixInterConta(
   }
   const body = JSON.stringify({
     valor: p.valor.toFixed(2),
-    ...(p.descricao ? { descricao: p.descricao.slice(0, 140) } : {}),
+    ...(p.descricao ? { descricao: descricaoPixInter(p.descricao) } : {}),
     destinatario: {
       tipo: 'DADOS_BANCARIOS',
       nome: p.nome.slice(0, 100),
@@ -768,7 +788,7 @@ export async function incluirPagamentoPixCopiaColaInter(
   }
   const body = JSON.stringify({
     valor: p.valor.toFixed(2),
-    ...(p.descricao ? { descricao: p.descricao.slice(0, 140) } : {}),
+    ...(p.descricao ? { descricao: descricaoPixInter(p.descricao) } : {}),
     destinatario: { tipo: 'PIX_COPIA_E_COLA', pixCopiaECola: p.pixCopiaECola.trim() },
   });
   const { status, data } = await requestJson<InterPixIncluirResposta>({
