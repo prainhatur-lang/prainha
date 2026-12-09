@@ -167,6 +167,12 @@ export default async function FolhaContadorPage(props: { searchParams: Promise<S
               🖨️ Imprimir nossa folha
             </a>{' '}
             <a
+              href={`/rh/folha-contador/nossa/contracheques?filialId=${filial.id}&comp=${comp}`}
+              className="mt-2 inline-block rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
+            >
+              📲 Enviar contracheques pelo WhatsApp
+            </a>{' '}
+            <a
               href={`/rh/decimo-terceiro?filialId=${filial.id}`}
               className="mt-2 inline-block rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >

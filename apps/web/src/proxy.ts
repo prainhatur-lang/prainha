@@ -291,7 +291,9 @@ export async function proxy(request: NextRequest) {
     // recibo avulso enviado pelo celular (link assinado, sem login)
     path.startsWith('/recibo/') ||
     // comprovante de pagamento mandado pro contador por e-mail (link assinado)
-    path.startsWith('/comprovante-pagamento/');
+    path.startsWith('/comprovante-pagamento/') ||
+    // contracheque do mês pelo WhatsApp (token na URL, sem login; 09/12/2026)
+    path.startsWith('/contracheque/');
 
   if (!user && !isPublicRoute) {
     const url = request.nextUrl.clone();
