@@ -121,7 +121,7 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
           <div className="mt-2 grid grid-cols-2 gap-2 border-t border-slate-200 pt-2 text-[11px] sm:grid-cols-4">
             <div><span className="text-slate-500">Salário base</span><br />{brl(f.salarioBase)}{clt ? '' : '/h'}</div>
             <div><span className="text-slate-500">Base INSS</span><br />{brl(calc.baseInss)}</div>
-            <div><span className="text-slate-500">Base FGTS</span><br />{brl(Math.round((calc.fgts / 0.08) * 100) / 100)}</div>
+            <div><span className="text-slate-500">Base FGTS</span><br />{brl(Math.abs(calc.baseInss * 0.08 - calc.fgts) < 0.011 ? calc.baseInss : Math.round((calc.fgts / 0.08) * 100) / 100)}</div>
             <div><span className="text-slate-500">FGTS do mês (depósito)</span><br />{brl(calc.fgts)}</div>
           </div>
           {calc.avisos.length > 0 && <p className="mt-2 text-[11px] text-amber-700">{calc.avisos.join(' ')}</p>}
