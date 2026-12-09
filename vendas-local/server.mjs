@@ -35902,7 +35902,7 @@ async function aguaAvaliarDisjuntores() {
     const man = (await sql`SELECT manutencao_desde, manutencao_por, extract(epoch FROM now() - manutencao_desde) / 86400 AS dias
       FROM agua_bombas WHERE id=${b.id} AND manutencao_desde IS NOT NULL`)[0];
     if (man) {
-      for (const k of ['disjuntor_sem_sinal', 'disjuntor_bomba', 'disjuntor_bomba_critico']) await aguaFechar(k, b.id);
+      for (const k of ['disjuntor_sem_sinal', 'disjuntor_bomba', 'disjuntor_bomba_critico', 'disjuntor_cheia']) await aguaFechar(k, b.id);
       const prazo = Number.isFinite(c.manutencao_aviso_dias) ? c.manutencao_aviso_dias : 7;
       if (Number(man.dias) >= prazo) {
         await aguaAbrir('manutencao_longa', 'aviso', b.nome + ': em manutenção há ' + Math.floor(Number(man.dias)) + ' dias',
@@ -35921,20 +35921,25 @@ async function aguaAvaliarDisjuntores() {
     const fuga = Number(x.fugaMa) >= fugaMax ? Number(x.fugaMa) : 0;
     const desligado = x.ligado === false;
     if (!desligado && !falha && !fuga) {
-      if (x.ligado === true) { await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id); }
+      if (x.ligado === true) { await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id); await aguaFechar('disjuntor_cheia', b.id); }
       continue;
     }
     // desligado pelo próprio rodízio (vez do outro poço, ou poço seco em espera): não é desarme
-    // poço desligado com a caixa cheia (dono, 09/12/2026: "O disjuntor 3 está desligado porque a caixa está cheia,
-    // não está pedindo água"): toda caixa com a válvula aberta está cheia, então desligar foi de propósito
+    // desligado pela trava "uma bomba por válvula" (09/12/2026): foi o sistema, não é desarme
+    if (desligado && !falha && !fuga && (aguaRodizioDesligou(b.id) || aguaSecoDesligou(b.id) || aguaCheiaDesligou(b.id) || aguaManDesligou(b.id) || aguaTravaDesligou(b.id))) {
+      await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id); await aguaFechar('disjuntor_cheia', b.id);
+      continue;
+    }
+    // desligado por fora do sistema (quadro ou app) com a caixa cheia (dono, 09/12/2026: "se foi desligado
+    // propositalmente, tem que ficar acusado lá ... é porque a caixa está cheia, então não precisaria ter o alarme"):
+    // fica o AVISO de que está desligado, sem o crítico de desarme/curto. Caixa baixou de 90%: volta a contar o de sempre.
     if (desligado && !falha && !fuga && [1, 2, 3].includes(Number(b.id)) && cheio) {
       await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
+      await aguaAbrir('disjuntor_cheia', 'aviso', b.nome + ': disjuntor desligado com a caixa cheia',
+        'O disjuntor foi desligado fora do sistema (no quadro ou no aplicativo) e a caixa que recebe a água está cheia: não está pedindo água agora. Se foi de propósito, está certo. Quando a caixa baixar de 90% e ele continuar desligado, vira alarme de disjuntor desligado.', b.id);
       continue;
     }
-    if (desligado && !falha && !fuga && (aguaRodizioDesligou(b.id) || aguaSecoDesligou(b.id) || aguaCheiaDesligou(b.id) || aguaManDesligou(b.id))) {
-      await aguaFechar('disjuntor_bomba', b.id); await aguaFechar('disjuntor_bomba_critico', b.id);
-      continue;
-    }
+    await aguaFechar('disjuntor_cheia', b.id);
     const abertos = await sql`SELECT codigo, extract(epoch FROM now() - aberto_em) / 60 AS min FROM agua_alarmes
       WHERE codigo IN ('disjuntor_bomba', 'disjuntor_bomba_critico') AND bomba_id=${b.id} AND resolvido_em IS NULL`;
     const critico = abertos.some((a) => a.codigo === 'disjuntor_bomba_critico');
