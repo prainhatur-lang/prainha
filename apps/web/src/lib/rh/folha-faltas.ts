@@ -20,12 +20,22 @@
 // (minutos POSITIVOS, devolve ao banco o que a folha cobrou) com dia dentro do mês:
 // as horas que as horas a mais não cobriram saem como horas na folha (`descontoMin`).
 //
+// Falta paga pelo SALDO do banco de horas (dono 09/12/2026, caso Cláudio nov/26: "tinha
+// umas horas a mais, então a gente precisava bater essas horas, banco de horas. Não é
+// para descontar"): a falta que sobrou depois das folgas trabalhadas sai do banco de
+// horas da pessoa, se o saldo no fim do mês cobre. O banco já tirou o dia sem batida
+// (lista "sem batida" de /rh/banco-horas), então aqui só se confere que, com as faltas
+// tiradas, o saldo do fim do mês fica >= 0 — a mais antiga primeiro. A coberta não
+// desconta o dia nem o DSR da semana (sem outra falta descontada). O que o saldo não
+// cobre segue descontando como antes. Sem linha nova no banco: ele já está certo.
+//
 // O TRCT segue com a conta dele (lib/rh/trct-faltas.ts) — aqui é só a folha mensal.
 
 import { db, schema } from '@concilia/db';
 import { and, gte, inArray, isNull, lte } from 'drizzle-orm';
-import { diasAtrasBr } from '@/lib/datas';
+import { diasAtrasBr, hojeBr } from '@/lib/datas';
 import { trocasForaDaEscala } from '@/lib/rh/troca-folga';
+import { montarBancoHoras } from '@/lib/rh/banco-horas-linhas';
 
 export interface FaltasFolha {
   /** Dias de falta que sobraram depois da compensação (YYYY-MM-DD). */
@@ -36,6 +46,8 @@ export interface FaltasFolha {
   compensadas: { falta: string; folga: string; porHoras?: boolean }[];
   /** Minutos que faltaram e saem como horas na folha (linhas `desconto_folha` do banco). */
   descontoMin?: number;
+  /** Saldo do banco de horas no fim do mês (minutos), quando foi consultado pra pagar falta (09/12/2026). */
+  bancoSaldoFimMin?: number;
 }
 
 /** Tipos do banco de horas usados aqui (07/12/2026). */
@@ -52,6 +64,30 @@ function segundaDa(data: string): string {
   return mais(data, -dow);
 }
 
+/** Banco de horas do mês somando os cadastros da pessoa: saldo no fim e o que tirou de cada dia sem batida. */
+async function bancoDoMes(
+  cadastros: { id: string; filialId: string }[],
+  mes: string,
+): Promise<{ saldoFimMin: number; tirou: Map<string, number> } | null> {
+  if (cadastros.length === 0) return null;
+  let achou = false;
+  let saldoFimMin = 0;
+  const tirou = new Map<string, number>();
+  for (const c of cadastros) {
+    try {
+      const b = await montarBancoHoras(c.filialId, hojeBr(), mes, { funcionarioId: c.id });
+      const m = b.linhas.find((l) => l.id === c.id)?.mes;
+      if (!m) continue;
+      achou = true;
+      saldoFimMin += m.saldoFimMin;
+      for (const d of m.semBatidaLista ?? []) tirou.set(d.dia, (tirou.get(d.dia) ?? 0) + d.min);
+    } catch (e) {
+      console.error('[folha-faltas] banco de horas:', e);
+    }
+  }
+  return achou ? { saldoFimMin, tirou } : null;
+}
+
 export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string): Promise<Map<string, FaltasFolha>> {
   const saida = new Map<string, FaltasFolha>();
   if (cpfs.length === 0) return saida;
@@ -63,11 +99,18 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
   if (de > ate) return saida;
 
   const funcs = await db
-    .select({ id: schema.funcionario.id, cpf: schema.funcionario.cpf })
+    .select({ id: schema.funcionario.id, cpf: schema.funcionario.cpf, filialId: schema.funcionario.filialId })
     .from(schema.funcionario)
     .where(inArray(schema.funcionario.cpf, cpfs));
   const cpfDoFunc = new Map<string, string>();
   for (const f of funcs) if (f.cpf) cpfDoFunc.set(f.id, f.cpf);
+  const cadastrosDoCpf = new Map<string, { id: string; filialId: string }[]>();
+  for (const f of funcs) {
+    if (!f.cpf || !f.filialId) continue;
+    const l = cadastrosDoCpf.get(f.cpf) ?? [];
+    l.push({ id: f.id, filialId: f.filialId });
+    cadastrosDoCpf.set(f.cpf, l);
+  }
   const ids = [...cpfDoFunc.keys()];
   if (ids.length === 0) return saida;
 
@@ -224,6 +267,29 @@ export async function faltasDoMesPorCpf(cpfs: string[], ini: string, fim: string
       if (folgaDoMes) r.compensadas.push({ falta: f, folga: folgaDoMes });
       else if (compensaHoras.has(`${cpf}|${f}`)) r.compensadas.push({ falta: f, folga: f, porHoras: true });
       else restam.push(f);
+    }
+    // Falta que sobrou: paga pelo saldo do banco de horas, se cobre (dono 09/12/2026).
+    const restamNoMes = restam.filter(noMes);
+    if (restamNoMes.length > 0) {
+      const banco = await bancoDoMes(cadastrosDoCpf.get(cpf) ?? [], ini.slice(0, 7));
+      if (banco) {
+        r.bancoSaldoFimMin = banco.saldoFimMin;
+        // Saldo sem as faltas que o banco já tirou; cada falta coberta gasta o que o banco tirou dela.
+        let saldo = banco.saldoFimMin + restamNoMes.reduce((s, f) => s + (banco.tirou.get(f) ?? 0), 0);
+        const pagas = new Set<string>();
+        for (const f of restamNoMes) {
+          const custo = banco.tirou.get(f);
+          if (custo === undefined || saldo - custo < 0) break;
+          saldo -= custo;
+          pagas.add(f);
+          r.compensadas.push({ falta: f, folga: f, porHoras: true });
+        }
+        if (pagas.size > 0) {
+          const ficam = restam.filter((f) => !pagas.has(f));
+          restam.length = 0;
+          restam.push(...ficam);
+        }
+      }
     }
     // O que sobra desconta o dia; cada semana que ficou com falta perde 1 DSR.
     const semanasComFalta = new Set<string>();
