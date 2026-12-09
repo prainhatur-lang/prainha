@@ -37805,6 +37805,8 @@ h1,h2{font-family:var(--cond);font-weight:600;margin:0;line-height:1.1}h1{font-s
 .caixas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .cx-nome{font-family:var(--cond);font-size:20px;font-weight:600;line-height:1.1}
 .cx-uso{font-size:12px;color:var(--muted);min-height:34px;margin-top:2px}
+/* dono, 09/12/2026: as três caixas na mesma linha — nome, uso, tanque, litros e etiqueta alinhados entre si, mesmo com a descrição da térrea quebrando em mais linhas */
+@supports (grid-template-rows:subgrid){div.caixas{grid-template-rows:repeat(6,auto);row-gap:0}.caixas>div{display:grid;grid-row:span 6;grid-template-rows:subgrid;align-content:start}}
 .tanque{position:relative;height:170px;margin-top:6px;border:2px solid var(--ink);border-top:0;border-radius:0 0 8px 8px;background:var(--water-soft);overflow:hidden}
 .agua{position:absolute;left:0;right:0;bottom:0;background:var(--water)}
 .minimo{position:absolute;left:0;right:0;border-top:2px dashed var(--crit)}
