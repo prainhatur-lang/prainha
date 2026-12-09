@@ -160,7 +160,10 @@ export async function funcionarioContaInterDasContas(contaIds: string[]): Promis
  *   1. conta origem FOLHA, fora da folha semanal, em aberto e fora de borderô;
  *   2. código de salário ou 13º da pessoa (fc:/fe:/fec:/d13:/d13e: terminando
  *      no CPF) — repasse da casa pra E.B./Lelis não entra, segue pela chave;
- *   3. fornecedor com esse mesmo CPF, de funcionário ATIVO; e
+ *   3. fornecedor com esse mesmo CPF, de funcionário (ativo ou que já saiu —
+ *      dono 09/12/2026, complemento de novembro do Nicollas da Mar, desligado
+ *      em 29/11: "mas vc tem o pix dele nao tem?"; a mesma conta Inter já
+ *      recebeu o termo pela regra da rescisão); e
  *   4. uma única conta Inter em conta_inter_folha pra esse CPF.
  * Um Pix por conta. Quem tem chave no cadastro continua indo pela chave.
  */
@@ -193,7 +196,7 @@ export async function folhaPessoaContaInterDasContas(contaIds: string[]): Promis
        )
        AND cp.codigo_referencia LIKE '%:' || ci.cpf
        AND EXISTS (SELECT 1 FROM funcionario fu
-                    WHERE fu.ativo AND regexp_replace(coalesce(fu.cpf, ''), '[^0-9]', '', 'g') = ci.cpf)
+                    WHERE regexp_replace(coalesce(fu.cpf, ''), '[^0-9]', '', 'g') = ci.cpf)
      GROUP BY cp.id, ci.cpf
   `)) as unknown as Array<{ id: string; cpf: string; nome: string; conta: string; contas: number }>;
   for (const r of rows) {
