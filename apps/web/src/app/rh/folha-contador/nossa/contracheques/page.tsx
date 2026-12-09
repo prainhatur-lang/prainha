@@ -72,7 +72,7 @@ export default async function ContrachequesPage(props: { searchParams: Promise<S
       })
       .from(T)
       .where(and(eq(T.filialId, filial.id), eq(T.competencia, comp))),
-    estadoModeloContracheque(),
+    estadoModeloContracheque(true),
   ]);
   const porPessoa = new Map(gravados.map((g) => [g.funcionarioId, g]));
   const naoEnviar = await telefonesForaDosEnvios(mes.dentro.map((p) => p.telefone).filter((t): t is string => !!t));
