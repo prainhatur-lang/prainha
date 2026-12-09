@@ -36886,12 +36886,20 @@ function aguaTravaLigado(n) {
   const x = t.bombas.find((y) => Number(y.id) === 1);
   return x && !x.erro && x.online !== false && typeof x.ligado === 'boolean' ? x.ligado : null;
 }
+// corrente do poço 1 (só vem pela internet), de no máximo 2 min e meio; null = sem leitura
+function aguaTravaAmp1(agora) {
+  const t = aguaTuya; const em = t ? Date.parse(t.lidoEm || '') : NaN;
+  if (!t || t.erro || !Number.isFinite(em) || agora - em > 150000 || !Array.isArray(t.bombas)) return null;
+  const x = t.bombas.find((y) => Number(y.id) === 1);
+  return x && !x.erro && x.online !== false && x.correnteA != null && Number.isFinite(Number(x.correnteA)) ? Number(x.correnteA) : null;
+}
 // pode ligar o poço n agora? salvo = o poço que vai ser desligado logo em seguida (troca do rodízio)
 function aguaTravaPode(n, salvo = 0) {
   if (!AGUA_TRAVA.cfg.ativo || ![1, 2, 3].includes(n)) return { ok: true };
   const va = aguaTravaValvulas(Date.now());
   const limite = aguaTroca ? 1 : Math.max(1, va.abertas);
-  const outros = [1, 2, 3].filter((m) => m !== n && m !== salvo && !AGUA_TRAVA.manut.has(m) && aguaTravaLigado(m) === true);
+  const p1parado = !!(AGUA_TRAVA.st && AGUA_TRAVA.st.p1parado); // poço 1 ligado sem partir: não ocupa a válvula
+  const outros = [1, 2, 3].filter((m) => m !== n && m !== salvo && !AGUA_TRAVA.manut.has(m) && aguaTravaLigado(m) === true && !(m === 1 && p1parado));
   if (outros.length + 1 <= limite) return { ok: true };
   const vt = aguaTroca ? 'A troca das válvulas está em andamento'
     : (va.abertas === 1 ? 'Só a ' + AGUA_VALVULA_NOME[va.v1 === true ? 1 : 2] + ' está aberta'
@@ -36901,6 +36909,7 @@ function aguaTravaPode(n, salvo = 0) {
     erro: vt + ' e o ' + qs + (outros.length > 1 ? ' já estão ligados' : ' já está ligado') + ': uma bomba de poço por válvula aberta. Desligue ' + (outros.length > 1 ? 'um deles' : 'o ' + qs) + ' antes' + (va.abertas < 2 && !aguaTroca ? ', ou abra a outra válvula pela troca' : '') + '.' };
 }
 // INÍCIO aguaTravaDecidir — decisão pura (sem banco nem rede), testável à parte.
+const AGUA_TRAVA_P1_PARADO_MS = 15 * 60000;
 // lei = { troca, abertas, conhecidas, vez, cheia, min: {n: minutos}, pocos: {n: {ligado, amp, manut, fora}} }
 function aguaTravaDecidir(st, lei, cfg) {
   const P = [2, 3];
@@ -36911,7 +36920,15 @@ function aguaTravaDecidir(st, lei, cfg) {
   for (const n of P) if (st.p[n].off && L(n).ligado === true) st.p[n] = { off: false, em: 0 }; // ligaram por fora: larga
   if (!cfg.ativo || lei.troca || lei.conhecidas < 2) { st.boa = 0; return null; }
   const limite = Math.max(1, lei.abertas);
-  const lig = [1, 2, 3].filter((n) => L(n).ligado === true && !L(n).manut);
+  // poço 1 com o disjuntor ligado e sem puxar corrente há AGUA_TRAVA_P1_PARADO_MS (dono, 09/12/2026: "sim"):
+  // não está mandando água, então não ocupa a válvula — o 2 ou o 3 pode rodar no lugar dele. Se ele partir
+  // (corrente acima do zero), volta a contar na hora e o excesso desliga o 2/3 como sempre. Sem leitura da
+  // corrente dele (internet), conta como ligado.
+  const a1 = L(1).amp;
+  if (L(1).ligado === true && !L(1).manut && a1 != null && a1 <= cfg.zero && lei.agora) { if (!st.z1) st.z1 = lei.agora; }
+  else st.z1 = 0;
+  st.p1parado = !!(st.z1 && lei.agora - st.z1 >= AGUA_TRAVA_P1_PARADO_MS);
+  const lig = [1, 2, 3].filter((n) => L(n).ligado === true && !L(n).manut && !(n === 1 && st.p1parado));
   if (lig.length > limite) {
     st.boa = 0;
     const roda = (n) => (L(n).amp != null && L(n).amp > cfg.zero ? 1 : 0);
@@ -36961,11 +36978,11 @@ async function aguaTravaPasso() {
       const l = AGUA_DISJ.lidos.get(n);
       const dps = l && l.ok && l.dps && agora - l.em < 150000 ? l.dps : null;
       pocos[n] = { ligado: aguaTravaLigado(n), manut: manut.has(n),
-        amp: n !== 1 && dps && Number.isFinite(Number(dps['18'])) ? Number(dps['18']) / 100 : null,
+        amp: n !== 1 ? (dps && Number.isFinite(Number(dps['18'])) ? Number(dps['18']) / 100 : null) : aguaTravaAmp1(agora),
         fora: aguaSecoFora(n) || aguaCheiaDesligou(n) || aguaManDesligou(n) || aguaRodizioDesligou(n) };
     }
     const rs = AGUA_ROD.st;
-    const lei = { troca: !!aguaTroca, abertas: va.abertas, conhecidas: va.conhecidas, pocos,
+    const lei = { agora, troca: !!aguaTroca, abertas: va.abertas, conhecidas: va.conhecidas, pocos,
       vez: rs ? rs.vez || 0 : 0, min: { 2: rs && rs.p && rs.p[2] ? rs.p[2].min || 0 : 0, 3: rs && rs.p && rs.p[3] ? rs.p[3].min || 0 : 0 },
       cheia: [1, 2, 3].some((n) => aguaCheiaDesligou(n)) };
     const d = aguaTravaDecidir(T.st, lei, T.cfg);
