@@ -9,6 +9,8 @@ import { and, count, desc, eq, gte, inArray, isNull, lte, sql, sum, ne } from 'd
 import { AppHeader } from '@/components/app-header';
 import { brl, formatDateTime, int } from '@/lib/format';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
+import { fiadoDosPedidos, type FiadoDoPedido } from '@/lib/link-pagamento-fiado';
+import { LinkPagamentoFiado } from '@/components/link-pagamento-fiado';
 
 export const dynamic = 'force-dynamic';
 
@@ -113,6 +115,10 @@ export default async function PedidosPage(props: { searchParams: Promise<SP> }) 
     .orderBy(desc(schema.pedido.dataFechamento))
     .limit(PAGE_SIZE)
     .offset(page * PAGE_SIZE);
+  // fiado não pago = vermelho + link de pagamento (dono 09/12/2026)
+  const fiado = await fiadoDosPedidos(
+    pedidos.map((p) => ({ filialId: p.filialId, codigoExterno: p.codigoExterno })),
+  ).catch(() => new Map<string, FiadoDoPedido>());
 
   // Mesmo período nas outras casas do usuário, lado a lado.
   const comparativo =
@@ -688,8 +694,10 @@ export default async function PedidosPage(props: { searchParams: Promise<SP> }) 
                   </td>
                 </tr>
               ) : (
-                pedidos.map((p) => (
-                  <tr key={p.id} className="border-t border-slate-100">
+                pedidos.map((p) => {
+                  const fd = fiado.get(`${p.filialId}:${Number(p.codigoExterno)}`);
+                  return (
+                  <tr key={p.id} className={`border-t ${fd?.emAberto ? 'border-red-200 bg-red-50' : 'border-slate-100'}`}>
                     <td className="px-4 py-2 font-mono text-xs text-slate-700">
                       {formatDateTime(p.dataFechamento)}
                     </td>
@@ -724,8 +732,19 @@ export default async function PedidosPage(props: { searchParams: Promise<SP> }) 
                     <td className="px-4 py-2 text-right font-mono text-xs text-rose-600">
                       {Number(p.totalDesconto ?? 0) > 0 ? `-${brl(p.totalDesconto)}` : '—'}
                     </td>
-                    <td className="px-4 py-2 text-right font-mono text-sm font-medium text-slate-900">
+                    <td className={`px-4 py-2 text-right font-mono text-sm font-medium ${fd?.emAberto ? 'text-red-700' : 'text-slate-900'}`}>
                       {brl(p.valorTotal)}
+                      {fd && (
+                        <div className="mt-1 flex justify-end font-sans">
+                          <LinkPagamentoFiado
+                            filialId={p.filialId}
+                            codigoExterno={Number(p.codigoExterno)}
+                            emAberto={fd.emAberto}
+                            clienteNome={fd.clienteNome}
+                            situacaoLink={fd.link?.situacao ?? null}
+                          />
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-2">
                       {p.notaEmitida ? (
@@ -737,7 +756,8 @@ export default async function PedidosPage(props: { searchParams: Promise<SP> }) 
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

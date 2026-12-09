@@ -16,6 +16,7 @@ import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { createCieloCardPayment, friendlyCieloError, cieloRecusaPorLimite, MSG_SEM_LIMITE } from '@/lib/cielo';
 import { registrarCartaoNoOrcamento } from '@/lib/orcamentos-server';
 import { eciAutenticado, LINK_PG_MAX_TENTATIVAS, MSG_SEM_3DS, situacaoLinkPagamento } from '@/lib/link-pagamento';
+import { baixarFiadoDoLink, confirmarPixDoLink } from '@/lib/link-pagamento-fiado';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -84,6 +85,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ token: str
       .set({ erro: `sem 3DS (ECI ${threeDS?.Eci || '—'})` })
       .where(and(eq(schema.linkPagamento.id, link.id), eq(schema.linkPagamento.status, 'aberto')));
     return NextResponse.json({ error: MSG_SEM_3DS, motivo: 'sem3ds' }, { status: 402 });
+  }
+
+  // Link com Pix (fiado): se o QR já foi pago, não cobra o cartão por cima.
+  if (link.pixPaymentId) {
+    const pagoNoPix = await confirmarPixDoLink(link.id).catch(() => false);
+    if (pagoNoPix) return NextResponse.json({ ok: true, pago: true, jaPago: true });
   }
 
   // Pega o link: só UM pedido passa daqui, mesmo com dois cliques ou duas abas.
@@ -168,6 +175,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ token: str
     if (pego.orcamentoId) {
       await registrarCartaoNoOrcamento(pego.orcamentoId).catch((e) =>
         console.error('Link de pagamento', pego.numero, '— aceite do orçamento falhou:', e),
+      );
+    }
+    // Link do fiado: a baixa entra sozinha na conta corrente do cliente.
+    if (pego.clienteCodigoExterno != null) {
+      await baixarFiadoDoLink(pego.id, 'cartao').catch((e) =>
+        console.error('Link de pagamento', pego.numero, '— baixa no fiado falhou (cron tenta de novo):', e),
       );
     }
     return NextResponse.json({ ok: true, pago: true });

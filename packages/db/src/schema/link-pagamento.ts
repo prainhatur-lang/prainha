@@ -11,7 +11,7 @@
 //    autenticado) a cobrança nem é enviada, em qualquer valor. O ECI fica
 //    gravado: em disputa, é a prova de que a casa tinha a proteção.
 
-import { pgTable, uuid, text, timestamp, varchar, integer, serial, numeric, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, timestamp, varchar, integer, serial, numeric, index, boolean } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { filial } from './tenant';
 
@@ -57,10 +57,22 @@ export const linkPagamento = pgTable(
     criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
     canceladoEm: timestamp('cancelado_em', { withTimezone: true }),
     canceladoPor: varchar('cancelado_por', { length: 160 }),
+    /** Link do FIADO (09/12/2026): pedido (pedido.codigo_externo) e cliente
+     *  (cliente.codigo_externo) da conta corrente. Pago, a baixa entra sozinha
+     *  no fiado (fiado_lancamento) e o id fica em fiadoLancamentoId. */
+    pedidoCodigoExterno: integer('pedido_codigo_externo'),
+    clienteCodigoExterno: integer('cliente_codigo_externo'),
+    /** Aceita Pix além do cartão (só os links do fiado, por enquanto). */
+    aceitaPix: boolean('aceita_pix').notNull().default(false),
+    pixPaymentId: varchar('pix_payment_id', { length: 60 }),
+    pixQrcode: text('pix_qrcode'),
+    pixQrcodeImg: text('pix_qrcode_img'),
+    fiadoLancamentoId: uuid('fiado_lancamento_id'),
   },
   (t) => [
     index('link_pagamento_filial_criado_idx').on(t.filialId, t.criadoEm),
     index('link_pagamento_reserva_idx').on(t.reservaId),
     index('link_pagamento_orcamento_idx').on(t.orcamentoId),
+    index('link_pagamento_pedido_idx').on(t.filialId, t.pedidoCodigoExterno),
   ],
 );

@@ -78,11 +78,13 @@ export default async function CobrancaPage({ params }: { params: Promise<{ token
             referencia={`LP${link.numero}`}
             totalCents={Math.round(Number(link.valor) * 100)}
             msgSem3ds={MSG_SEM_3DS}
+            aceitaPix={link.aceitaPix}
           />
         </div>
         <p className="mt-5 text-center text-xs leading-relaxed text-[#8a7a64]">
-          Pagamento processado pela Cielo. Este link vale para um único pagamento e exige a
-          confirmação do seu banco (3-D Secure).
+          {link.aceitaPix
+            ? 'Pix ou cartão: escolha um só. No cartão, pagamento processado pela Cielo, com a confirmação do seu banco (3-D Secure).'
+            : 'Pagamento processado pela Cielo. Este link vale para um único pagamento e exige a confirmação do seu banco (3-D Secure).'}
           <br />
           Seus dados de cartão não ficam guardados no sistema da casa.
         </p>

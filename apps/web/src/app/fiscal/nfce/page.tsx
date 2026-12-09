@@ -13,6 +13,8 @@ import { FiltroDocumento } from './filtro-documento';
 import { EmitirPedido } from './emitir-pedido';
 import { EmitirLote } from './emitir-lote';
 import { XmlsDownload } from './xmls-download';
+import { fiadoDosPedidos, type FiadoDoPedido } from '@/lib/link-pagamento-fiado';
+import { LinkPagamentoFiado } from '@/components/link-pagamento-fiado';
 
 /** Cobertura fiscal: pedido fechado do espelho × nota do Concilia × nota que o
  *  Consumer emitiu (nf_venda). O que sobra é "sem nota" — o que o contador
@@ -255,6 +257,20 @@ export default async function NfcePage({
       : undefined,
   );
   const dBr = (v: string) => v.split('-').reverse().join('/');
+  // fiado não pago = vermelho + link de pagamento (dono 09/12/2026)
+  const codDaNota = (chave: string | null) => {
+    const m = /^fb:(\d+)$/.exec(chave ?? '');
+    return m ? Number(m[1]) : null;
+  };
+  const fiado = await fiadoDosPedidos([
+    ...semNota.map((p) => ({ filialId: p.filial_id, codigoExterno: Number(p.codigo_externo) })),
+    ...notas.flatMap((n) => {
+      const c = codDaNota(n.pedidoChave);
+      return c == null ? [] : [{ filialId: n.filialId, codigoExterno: c }];
+    }),
+  ]).catch(() => new Map<string, FiadoDoPedido>());
+  const fiadoDe = (filialId: string, cod: number | string | null) =>
+    cod == null ? undefined : fiado.get(`${filialId}:${Number(cod)}`);
 
   return (
     <main className="min-h-screen bg-slate-50">
@@ -414,14 +430,25 @@ export default async function NfcePage({
               }))}
             />
             <div className="mt-2 grid grid-cols-1 gap-1">
-              {semNota.map((p) => (
+              {semNota.map((p) => {
+                const fd = fiadoDe(p.filial_id, p.codigo_externo);
+                return (
                 // chave = o pedido (não a posição): quando um pedido ganha nota e sai
                 // da lista, o "✓ nota N" não pode escorregar pro pedido de baixo
-                <div key={`${p.filial_id}:${p.codigo_externo}`} className="flex items-center justify-between gap-2 rounded border border-slate-100 px-3 py-1.5 text-xs">
-                  <span className="min-w-0 truncate text-slate-700">
+                <div key={`${p.filial_id}:${p.codigo_externo}`} className={`flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-1.5 text-xs ${fd?.emAberto ? 'border-red-300 bg-red-50' : 'border-slate-100'}`}>
+                  <span className={`min-w-0 truncate ${fd?.emAberto ? 'font-semibold text-red-800' : 'text-slate-700'}`}>
                     {nomePorFilial.get(p.filial_id) ?? ''} · {p.numero ? `mesa/comanda ${p.numero}` : `pedido ${p.codigo_externo}`} · {p.fechado_em}
                   </span>
-                  <span className="flex shrink-0 items-center gap-2">
+                  <span className="flex shrink-0 flex-wrap items-center gap-2">
+                    {fd && (
+                      <LinkPagamentoFiado
+                        filialId={p.filial_id}
+                        codigoExterno={Number(p.codigo_externo)}
+                        emAberto={fd.emAberto}
+                        clienteNome={fd.clienteNome}
+                        situacaoLink={fd.link?.situacao ?? null}
+                      />
+                    )}
                     <span className="font-mono text-slate-900">{brl(Number(p.valor))}</span>
                     <EmitirPedido
                       filialId={p.filial_id}
@@ -431,7 +458,8 @@ export default async function NfcePage({
                     />
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
             <p className="mt-2 text-[11px] text-slate-500">
               O <b>Emitir</b> monta a nota do que o sistema já sincronizou da loja — funciona mesmo
@@ -545,11 +573,13 @@ export default async function NfcePage({
               </tr>
             </thead>
             <tbody>
-              {notas.map((n) => (
+              {notas.map((n) => {
+                const fd = fiadoDe(n.filialId, codDaNota(n.pedidoChave));
+                return (
                 <tr
                   key={n.id}
                   data-doc={n.destDocumento ?? nfePorCupom.get(n.id)?.dest?.documento ?? ''}
-                  className="border-t border-slate-100 align-top"
+                  className={`border-t align-top ${fd?.emAberto ? 'border-red-200 bg-red-50' : 'border-slate-100'}`}
                 >
                   <td className="px-3 py-2 whitespace-nowrap text-slate-600">
                     {dataBr(n.autorizadaEm ?? n.criadoEm)}
@@ -588,8 +618,19 @@ export default async function NfcePage({
                       </a>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono text-slate-900">
+                  <td className={`px-3 py-2 text-right font-mono ${fd?.emAberto ? 'font-semibold text-red-700' : 'text-slate-900'}`}>
                     {brl(Number(n.valorTotal))}
+                    {fd && (
+                      <div className="mt-1 flex justify-end">
+                        <LinkPagamentoFiado
+                          filialId={n.filialId}
+                          codigoExterno={codDaNota(n.pedidoChave)!}
+                          emAberto={fd.emAberto}
+                          clienteNome={fd.clienteNome}
+                          situacaoLink={fd.link?.situacao ?? null}
+                        />
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 font-mono text-slate-600">
                     {n.destDocumento
@@ -607,7 +648,8 @@ export default async function NfcePage({
                     />
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {notas.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-3 py-8 text-center text-slate-500">

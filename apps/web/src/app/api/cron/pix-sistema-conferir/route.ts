@@ -12,6 +12,7 @@ import { filiaisComPixAberto, sincronizarPixAbertos } from '@/lib/pix-pagamento'
 import { filiaisComContaConsumoAberta, sincronizarContasConsumo } from '@/lib/conta-consumo-pagamento';
 import { enviarComprovantesBaixaPendentes } from '@/lib/comprovante-contador-baixa';
 import { avisarRescisoesPagasPendentes } from '@/lib/rh/rescisao-aviso-esocial';
+import { conferirPixLinksFiadoAbertos } from '@/lib/link-pagamento-fiado';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -72,5 +73,12 @@ export async function GET(req: Request) {
   } catch (e) {
     rescisaoEsocial = { erro: e instanceof Error ? e.message : String(e) };
   }
-  return NextResponse.json({ ok: true, casas: saida, contaConsumo, borderoAvulso, comprovanteContador, rescisaoEsocial });
+  // link de pagamento do fiado: Pix pago com a página fechada também baixa (09/12/2026)
+  let linkFiado: unknown = null;
+  try {
+    linkFiado = await conferirPixLinksFiadoAbertos();
+  } catch (e) {
+    linkFiado = { erro: e instanceof Error ? e.message : String(e) };
+  }
+  return NextResponse.json({ ok: true, casas: saida, contaConsumo, borderoAvulso, comprovanteContador, rescisaoEsocial, linkFiado });
 }
