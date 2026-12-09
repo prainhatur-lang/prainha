@@ -19,6 +19,7 @@ import { rodarConciliacaoBanco } from '@/lib/conciliacao-banco';
 import { hojeBr, diasAtrasBr } from '@/lib/datas';
 import { extratoEmpresaConfigurado, sincronizarExtratoEmpresa } from '@/lib/extrato-empresa';
 import { baixarArquivosSalarioPeloExtrato } from '@/lib/rh/folha-salario-baixa';
+import { baixarSaidasDeMutuoPeloExtrato } from '@/lib/mutuo-saida-baixa';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -73,5 +74,13 @@ export async function GET(req: Request) {
     folhaSalario = { erro: (e as Error).message };
   }
 
-  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), resultados, empresaEb, folhaSalario });
+  // Entrega de empréstimo (mútuo) que ficou aberta e já está nos dois extratos: baixa.
+  let mutuoSaida;
+  try {
+    mutuoSaida = await baixarSaidasDeMutuoPeloExtrato();
+  } catch (e) {
+    mutuoSaida = { erro: (e as Error).message };
+  }
+
+  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), resultados, empresaEb, folhaSalario, mutuoSaida });
 }

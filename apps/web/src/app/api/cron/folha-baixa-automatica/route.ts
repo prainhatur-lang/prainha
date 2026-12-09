@@ -7,6 +7,7 @@
 
 import { NextResponse } from 'next/server';
 import { baixarArquivosSalarioPeloExtrato } from '@/lib/rh/folha-salario-baixa';
+import { baixarSaidasDeMutuoPeloExtrato } from '@/lib/mutuo-saida-baixa';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -18,5 +19,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   }
   const r = await baixarArquivosSalarioPeloExtrato({ sincronizar: true });
-  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), ...r });
+  // mesma passada: entrega de empréstimo (mútuo) aberta que já está nos dois extratos
+  let mutuoSaida;
+  try {
+    mutuoSaida = await baixarSaidasDeMutuoPeloExtrato();
+  } catch (e) {
+    mutuoSaida = { erro: (e as Error).message };
+  }
+  return NextResponse.json({ ok: true, executadoEm: new Date().toISOString(), ...r, mutuoSaida });
 }
