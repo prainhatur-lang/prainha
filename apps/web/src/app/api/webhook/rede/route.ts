@@ -9,6 +9,7 @@
 //
 // Auth opcional: se REDE_WEBHOOK_SECRET estiver setada, exige o header
 // `authorization` igual (a Rede permite combinar um valor no piloto).
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextRequest, NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
   try {
-    const origin = new URL(request.url).origin;
+    const origin = origemDoPedido(request);
     const [reserva] = await db.select().from(schema.reserva).where(eq(schema.reserva.pagamentoId, paymentId)).limit(1);
     if (!reserva) { await processarOrcamento(paymentId, origin); return NextResponse.json({ ok: true }); }
     const p = await queryPayment(paymentId, reserva.filialId);

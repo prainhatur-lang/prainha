@@ -4,6 +4,7 @@
 // dispara a mensagem de confirmação no WhatsApp — mesma que a reserva sem
 // taxa recebe no /confirmar.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -41,7 +42,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       if (cielo.status !== 'pendente') {
         status = cielo.status;
         if (status === 'pago') {
-          const origin = new URL(request.url).origin;
+          const origin = origemDoPedido(request);
           await marcarReservaPaga(reserva.id, origin);
         } else {
           await db.update(schema.reserva).set({ pagamentoStatus: status }).where(eq(schema.reserva.id, reserva.id));

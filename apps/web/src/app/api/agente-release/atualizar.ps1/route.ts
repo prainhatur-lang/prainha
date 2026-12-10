@@ -1,3 +1,4 @@
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { VERSAO_RELEASE } from '../route';
 
@@ -6,7 +7,7 @@ import { VERSAO_RELEASE } from '../route';
  *  agente.cjs, reinicia o serviço, valida o boot e mostra o resultado. */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const baseUrl = `${url.protocol}//${url.host}`;
+  const baseUrl = origemDoPedido(req);
   const versao = VERSAO_RELEASE;
   const bundleUrl = `${baseUrl}/agente-release/agente-v${versao}.cjs`;
 

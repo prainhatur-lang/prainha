@@ -4,6 +4,7 @@
 // Não fala com o TikTok. As fotos passam por /api/marketing/midia, que já
 // entrega JPEG no tamanho do TikTok (até 1080p).
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
     const ig = await chaveValida(filialId, 'instagram');
     if (!ig) return erro('O Instagram desta casa não está conectado.', 409);
     const m = await midiaPostInstagram(ig.accessToken, postId);
-    const base = baseDoApp(req.url);
+    const base = baseDoApp(origemDoPedido(req));
     const ehFoto = m.fotos.length > 0 && (m.tipo === 'CAROUSEL_ALBUM' || m.tipo === 'IMAGE' || !m.videos.length);
     if (ehFoto) {
       const fotos = m.fotos.filter(cdnDaMeta).map((u) => linkMidia(base, u));

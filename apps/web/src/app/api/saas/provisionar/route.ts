@@ -11,6 +11,7 @@
 // E-mail que já tem login aqui: a senha NÃO muda (senão um cadastro público
 // tomaria a conta de outro); a loja nova só entra no acesso dele.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { db, schema } from '@concilia/db';
@@ -187,7 +188,7 @@ export async function POST(req: Request) {
   }
   invalidarCachePermissoes(usu.id);
 
-  const base = (process.env.SAAS_LOGIN_URL || new URL(req.url).origin).replace(/\/+$/, '');
+  const base = (process.env.SAAS_LOGIN_URL || origemDoPedido(req)).replace(/\/+$/, '');
   return NextResponse.json({
     ok: true,
     organizacaoId: fil.organizacaoId,

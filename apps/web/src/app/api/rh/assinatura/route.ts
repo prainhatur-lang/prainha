@@ -8,6 +8,7 @@
 // Pedir/cancelar = mesma permissão de subir o documento (entrada =
 // funcionario.update, saída = funcionario.desligar); ver = funcionario.read.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db, schema } from '@concilia/db';
@@ -119,7 +120,7 @@ export async function POST(req: Request) {
     .where(eq(schema.filial.id, doc.filialId))
     .limit(1);
 
-  const origem = new URL(req.url).origin;
+  const origem = origemDoPedido(req);
   const montar = (token: string, id: string) => {
     const link = `${origem}/op/assinar/${token}`;
     const primeiro = (pessoa?.nome ?? '').trim().split(/\s+/)[0] ?? '';

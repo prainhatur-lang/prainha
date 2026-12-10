@@ -5,6 +5,7 @@
 // /api/* não passa pelo login do proxy: quem confere login e permissão é esta
 // rota. O `state` do cookie garante que a volta nasceu do clique em "Ligar".
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
@@ -37,7 +38,7 @@ function igual(a: string, b: string): boolean {
 
 export async function GET(request: Request) {
   const voltar = (aviso: string) => {
-    const res = NextResponse.redirect(new URL(`/avaliacoes?google=${aviso}#google`, request.url));
+    const res = NextResponse.redirect(new URL(`/avaliacoes?google=${aviso}#google`, origemDoPedido(request)));
     res.cookies.set(COOKIE, '', { path: '/api/avaliacoes/google', maxAge: 0 });
     return res;
   };
@@ -46,7 +47,7 @@ export async function GET(request: Request) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.redirect(new URL('/login', request.url));
+  if (!user) return NextResponse.redirect(new URL('/login', origemDoPedido(request)));
   if (!(await podeUsuario(user.id, 'avaliacao.configurar'))) return voltar('sem-permissao');
   if (!googleConfigurado() || !segredoConfigurado()) return voltar('falta-env');
 
@@ -61,7 +62,7 @@ export async function GET(request: Request) {
   let refreshToken = '';
   let accessToken = '';
   try {
-    const t = await trocarCodigo(code, uriDeRetorno(url.origin));
+    const t = await trocarCodigo(code, uriDeRetorno(origemDoPedido(request)));
     if (!t.escopoOk) return voltar('sem-escopo');
     refreshToken = t.refreshToken;
     accessToken = t.accessToken;

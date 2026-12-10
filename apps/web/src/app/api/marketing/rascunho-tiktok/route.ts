@@ -6,6 +6,7 @@
 // (/api/marketing/midia), com a legenda junto.
 // Precisa do escopo video.upload na ligação do TikTok.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { exigirPermApi } from '@/lib/exigir-perm';
 import { filiaisDoUsuario } from '@/lib/filiais';
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
     let publishId: string;
     let tipo: 'video' | 'fotos';
     if (m.fotos.length && (m.tipo === 'CAROUSEL_ALBUM' || m.tipo === 'IMAGE' || !m.videos.length)) {
-      const base = baseDoApp(req.url);
+      const base = baseDoApp(origemDoPedido(req));
       const fotos = m.fotos.filter(cdnDaMeta).map((u) => linkMidia(base, u));
       if (!fotos.length) return erro('Não achei as fotos deste post no Instagram.', 422);
       publishId = await rascunhoFotosTiktok(tt.accessToken, fotos, m.legenda);

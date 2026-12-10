@@ -6,6 +6,7 @@
 //
 // GET ?f&e&s          → { templates, cozinheiros, ops (últimas 36h) }
 // POST {f,e,s,...}    → cria a OP e devolve { opId, link, whatsapp }
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -118,7 +119,7 @@ export async function GET(request: Request) {
     .orderBy(desc(schema.ordemProducao.criadoEm))
     .limit(40);
 
-  const base = url.origin;
+  const base = origemDoPedido(request);
   return NextResponse.json({
     ok: true,
     templates: tpls
@@ -271,7 +272,7 @@ export async function POST(request: Request) {
     opId = op!.id;
   }
 
-  const link = `${new URL(request.url).origin}/op/${token}`;
+  const link = `${origemDoPedido(request)}/op/${token}`;
   const primeiro = (b.cozinheiro ?? '').trim().split(/\s+/)[0] ?? '';
   const msg = [
     `${primeiro ? primeiro + ', p' : 'P'}rodução pra fazer:`,

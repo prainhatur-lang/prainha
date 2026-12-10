@@ -7,6 +7,7 @@
 // Quem publica é o mesmo motor da tela Publicar (lib/marketing/publicar.ts):
 // na hora pelo processarPost, ou pelo cron de 5 em 5 min quando agendado.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -153,6 +154,6 @@ export async function PATCH(req: Request) {
   if (!aprovado) return erro('Esse post já saiu da fila; recarregue a página.', 409);
   if (futuro) return NextResponse.json({ post: aprovado });
   // horário vazio ou já passou: sai agora
-  const fim = await processarPost(aprovado.id, baseDoApp(req.url), { ateMs: ate() });
+  const fim = await processarPost(aprovado.id, baseDoApp(origemDoPedido(req)), { ateMs: ate() });
   return NextResponse.json({ post: fim ?? aprovado });
 }

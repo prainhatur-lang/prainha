@@ -2,6 +2,7 @@
 // o toque e leva o cliente pro destino da campanha (site/reserva da casa).
 // Público: o token identifica o convidado; token desconhecido só redireciona.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { and, eq, sql } from 'drizzle-orm';
@@ -35,5 +36,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       console.error('convite: falha ao registrar o toque', e);
     }
   }
-  return NextResponse.redirect(new URL(destino, request.url), 302);
+  return NextResponse.redirect(new URL(destino, origemDoPedido(request)), 302);
 }

@@ -2,6 +2,7 @@
 // cartão (crédito/débito) com 3DS autenticado no browser. Público (token do
 // pedido). Cartão é síncrono: a resposta já diz se pagou.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq, sql } from 'drizzle-orm';
@@ -105,7 +106,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
       .where(eq(schema.deliveryPedido.id, pedido.id));
 
     if (resultado.status === 'pago') {
-      const origin = new URL(request.url).origin;
+      const origin = origemDoPedido(request);
       await marcarDeliveryPedidoPago(pedido.id, origin);
       return NextResponse.json({ ok: true, pago: true });
     }

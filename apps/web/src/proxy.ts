@@ -70,6 +70,8 @@ export async function proxy(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.hostname = hostname.slice(4);
     url.port = '';
+    // em servidor próprio (Oracle) o nextUrl vem como http interno; na Vercel já é https
+    url.protocol = 'https';
     return NextResponse.redirect(url, 308);
   }
   if (CONCILIA_HOSTS.has(hostname) && request.nextUrl.pathname === '/') {

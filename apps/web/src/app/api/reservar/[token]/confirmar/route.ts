@@ -1,6 +1,7 @@
 // POST /api/reservar/[token]/confirmar — valida o OTP e cria a reserva.
 // Publico. Body: { telefone, codigo, nome, espaco, data, hora, pessoas, observacao }
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { valorTaxaLounge } from '@/lib/reservas/taxa-lounge';
 import { ehFeriadoOuProlongado } from '@/lib/reservas/feriados';
 import { loungesVaziosAgora } from '@/lib/reservas/cobrar-taxa';
@@ -394,7 +395,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   // remetente/template configurado). confirmacaoZap diz se realmente foi enviada.
   let confirmacaoZap = false;
   try {
-    const origin = new URL(request.url).origin;
+    const origin = origemDoPedido(request);
     const [a, mes, d] = data.split('-');
     confirmacaoZap = await enviarConfirmacaoReserva(telefone, {
       nome,

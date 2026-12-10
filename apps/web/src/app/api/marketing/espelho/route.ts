@@ -2,6 +2,7 @@
 // "Instagram → TikTok automático" da casa. Ao ligar, só vale pra post feito
 // dali em diante. `agora: true` = roda já pra esta casa (sem esperar o cron).
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -26,7 +27,7 @@ export async function POST(req: Request) {
   if (b.agora) {
     const [c] = await db.select().from(E).where(eq(E.filialId, filialId)).limit(1);
     if (!c?.ativo) return NextResponse.json({ error: 'Ligue o automático primeiro.' }, { status: 409 });
-    const r = await espelharCasa(filialId, c.desde, baseDoApp(req.url), Date.now() + 240_000);
+    const r = await espelharCasa(filialId, c.desde, baseDoApp(origemDoPedido(req)), Date.now() + 240_000);
     return NextResponse.json({ ok: true, enviados: r });
   }
 

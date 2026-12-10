@@ -3,6 +3,7 @@
 // não pagar 2 vezes"): ENVIADO = subiu no Inter (segue travado no Pagar por Pix
 // até a baixa); DESCARTADO = não enviou, quem estava nele volta a poder receber Pix.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { exigirPermApi } from '@/lib/exigir-perm';
 import { marcarArquivoSalario } from '@/lib/rh/folha-salario-arquivo';
@@ -21,7 +22,7 @@ export async function POST(req: Request) {
   }
   const ok = await marcarArquivoSalario(id, status, auth.user.email ?? auth.user.id);
   if (!ok) return NextResponse.json({ error: 'Arquivo não encontrado ou já resolvido.' }, { status: 404 });
-  const volta = new URL('/rh/folha-contador/pagamentos', req.url);
+  const volta = new URL('/rh/folha-contador/pagamentos', origemDoPedido(req));
   if (/^\d{4}-\d{2}$/.test(comp)) volta.searchParams.set('comp', comp);
   return NextResponse.redirect(volta, 303);
 }

@@ -5,6 +5,7 @@
 //   PATCH { filialId, id, acao: 'reagendar', agendadoPara }  troca o horário de um AGENDADO
 // Publicar = lib/marketing/publicar.ts (o mesmo que o cron usa pros agendados).
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -98,7 +99,7 @@ export async function POST(req: Request) {
     .returning();
   if (!p) return erro('Não consegui salvar o post.', 500);
   if (agendadoPara) return NextResponse.json({ post: p });
-  const fim = await processarPost(p.id, baseDoApp(req.url), { ateMs: ate() });
+  const fim = await processarPost(p.id, baseDoApp(origemDoPedido(req)), { ateMs: ate() });
   return NextResponse.json({ post: fim ?? p });
 }
 
@@ -151,7 +152,7 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ post: novo });
   }
   if (b.acao === 'refazer' || b.acao === 'publicar') {
-    const fim = await processarPost(p.id, baseDoApp(req.url), { refazer: b.acao === 'refazer', ateMs: ate() });
+    const fim = await processarPost(p.id, baseDoApp(origemDoPedido(req)), { refazer: b.acao === 'refazer', ateMs: ate() });
     if (!fim) return erro('Esse post já está sendo publicado. Espere uns minutos e recarregue.', 409);
     return NextResponse.json({ post: fim });
   }

@@ -5,6 +5,7 @@
 // lança (a baixa é depois que o lote sair do Inter). Desde 30/11/2026 o arquivo
 // gerado fica REGISTRADO (folha_arquivo_lote): quem está nele não recebe Pix.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { gerarArquivoFolhaInter } from '@/lib/rh/arquivo-folha-inter-xlsx';
 import { exigirPermApi } from '@/lib/exigir-perm';
@@ -58,7 +59,7 @@ export async function GET(req: Request) {
 
   // Registro e travas (dono 30/11/2026: "evitar pagamentos errados"). Recusou → volta pra tela com o motivo.
   const recusa = (aviso: AvisoDecimo) =>
-    NextResponse.redirect(new URL(`/rh/decimo-terceiro/pagamentos?ano=${ano}&parcela=${parcela}&aviso=${aviso}`, req.url), 303);
+    NextResponse.redirect(new URL(`/rh/decimo-terceiro/pagamentos?ano=${ano}&parcela=${parcela}&aviso=${aviso}`, origemDoPedido(req)), 303);
   const filialPagadora = await filialDoCnpj(pagador.cnpj);
   if (!filialPagadora) return NextResponse.json({ error: 'empresa que paga não encontrada' }, { status: 404 });
   const itens = pagar.flatMap((l) => l.itens.map((i) => ({ contaId: i.contaId, nome: l.nome, valor: i.valor })));

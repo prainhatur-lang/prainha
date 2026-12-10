@@ -3,6 +3,7 @@
 // (polling do cliente; não depende só do webhook). Também expira pedidos
 // pendentes antigos de forma preguiçosa.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq, sql } from 'drizzle-orm';
@@ -41,7 +42,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     try {
       const cielo = await queryPayment(p.pagamentoId, p.filialId);
       if (cielo.status === 'pago') {
-        const origin = new URL(request.url).origin;
+        const origin = origemDoPedido(request);
         await marcarDeliveryPedidoPago(p.id, origin);
         p.status = 'pago';
         p.pagamentoStatus = 'pago';

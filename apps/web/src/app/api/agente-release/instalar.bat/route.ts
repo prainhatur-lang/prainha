@@ -1,3 +1,4 @@
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextRequest, NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -31,7 +32,7 @@ export async function GET(req: NextRequest) {
   }
 
   const url = new URL(req.url);
-  const baseUrl = `${url.protocol}//${url.host}`;
+  const baseUrl = origemDoPedido(req);
   const ps1Url = `${baseUrl}/api/agente-release/instalar.ps1?filial=${encodeURIComponent(filial.id)}&token=${encodeURIComponent(filial.token)}`;
 
   // Nome de arquivo amigavel

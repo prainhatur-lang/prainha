@@ -2,6 +2,7 @@
 // reserva já feita (telefone/balcão) e, se pedir, manda no WhatsApp do
 // cliente. GET — reconsulta a operadora (botão "Conferir pagamento").
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -111,7 +112,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const r = await reservaDoUsuario(user.id, id);
   if (!r) return NextResponse.json({ error: 'reserva não encontrada' }, { status: 404 });
   try {
-    const status = await conferirPagamentoReserva(id, new URL(_req.url).origin);
+    const status = await conferirPagamentoReserva(id, origemDoPedido(_req));
     return NextResponse.json({ ok: true, status });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });

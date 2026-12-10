@@ -3,6 +3,7 @@
 // /api/* não passa pelo login do proxy: login e permissão são conferidos aqui,
 // e o `state` assinado garante que a volta nasceu do clique em "Conectar".
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { podeUsuario } from '@/lib/permissoes-runtime';
@@ -22,7 +23,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ rede: strin
   const filialId = estado?.filialId ?? '';
   const voltar = (aviso: string) =>
     NextResponse.redirect(
-      new URL(`/marketing?${new URLSearchParams({ filialId, rede, aviso }).toString()}`, request.url),
+      new URL(`/marketing?${new URLSearchParams({ filialId, rede, aviso }).toString()}`, origemDoPedido(request)),
     );
   if (!ehRede(rede) || !estado || estado.rede !== rede) return voltar('estado');
 
@@ -30,7 +31,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ rede: strin
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.redirect(new URL('/login', request.url));
+  if (!user) return NextResponse.redirect(new URL('/login', origemDoPedido(request)));
   if (user.id !== estado.userId) return voltar('estado');
   if (!(await podeUsuario(user.id, 'atendimento.config'))) return voltar('sem-permissao');
   const casas = await filiaisDoUsuario(user.id);
@@ -39,7 +40,7 @@ export async function GET(request: Request, ctx: { params: Promise<{ rede: strin
   if (url.searchParams.get('error')) return voltar('negado');
   const code = url.searchParams.get('code') ?? '';
   if (!code) return voltar('erro');
-  const retorno = uriDeRetornoRede(rede, url.origin);
+  const retorno = uriDeRetornoRede(rede, origemDoPedido(request));
 
   try {
     if (rede === 'instagram') {

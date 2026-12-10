@@ -5,6 +5,7 @@
 // Diferente do Pix (assíncrono, precisa polling), a Cielo autoriza+captura
 // cartão na hora: a resposta desse POST já diz se pagou ou não.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -111,7 +112,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
       .where(eq(schema.reserva.id, reserva.id));
 
     if (resultado.status === 'pago') {
-      const origin = new URL(request.url).origin;
+      const origin = origemDoPedido(request);
       await marcarReservaPaga(reserva.id, origin);
       return NextResponse.json({ ok: true, pago: true });
     }

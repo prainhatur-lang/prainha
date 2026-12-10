@@ -3,6 +3,7 @@
 // /api/* não passa pelo login do proxy: login e Admin são conferidos aqui; o
 // `state` do cookie garante que a volta nasceu do clique em "Ligar conta".
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
@@ -25,7 +26,7 @@ function igual(a: string, b: string): boolean {
 
 export async function GET(request: Request) {
   const voltar = (aviso: string) => {
-    const res = NextResponse.redirect(new URL(`/compras/mercadolivre?ml=${aviso}`, request.url));
+    const res = NextResponse.redirect(new URL(`/compras/mercadolivre?ml=${aviso}`, origemDoPedido(request)));
     res.cookies.set(COOKIE, '', { path: '/api/mercadolivre', maxAge: 0 });
     return res;
   };
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.redirect(new URL('/login', request.url));
+  if (!user) return NextResponse.redirect(new URL('/login', origemDoPedido(request)));
   if (!(await ehAdmin(user.id))) return voltar('sem-permissao');
   if (!mlConfigurado() || !segredoConfigurado()) return voltar('falta-env');
 
@@ -47,7 +48,7 @@ export async function GET(request: Request) {
   if (!code) return voltar('erro');
 
   try {
-    const t = await mlTrocarCodigo(code, mlUriDeRetorno(url.origin));
+    const t = await mlTrocarCodigo(code, mlUriDeRetorno(origemDoPedido(request)));
     await mlSalvarConta(t, user.id);
   } catch (e) {
     console.error('[mercadolivre] ligar conta falhou:', e instanceof Error ? e.message : e);

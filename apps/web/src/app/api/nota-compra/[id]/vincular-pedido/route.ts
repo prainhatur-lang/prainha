@@ -2,6 +2,7 @@
 // Vincula manualmente uma NF a um pedido_compra (quando auto-match nao pegou).
 // Reusa a logica de tentarMatchPedidoComNota mas com pedido_compra forcado.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { db, schema } from '@concilia/db';
@@ -93,5 +94,5 @@ export async function POST(
     .where(eq(schema.pedidoCompra.id, pedidoCompraId));
 
   // Redireciona de volta pra pagina da nota
-  return NextResponse.redirect(new URL(`/movimento/entrada-notas/${notaId}`, req.url), 303);
+  return NextResponse.redirect(new URL(`/movimento/entrada-notas/${notaId}`, origemDoPedido(req)), 303);
 }

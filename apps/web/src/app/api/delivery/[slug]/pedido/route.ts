@@ -7,6 +7,7 @@
 // Se gerar o Pix falhar, o pedido fica pendente e a página de status
 // permite tentar de novo (POST /pix) — expira sozinho em 40 min.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq, sql } from 'drizzle-orm';
@@ -48,7 +49,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   if (b.pagamentoMetodo === 'na_entrega') {
     // Sem dinheiro na frente: confirma agora (vai pra fila do caixa) e o
     // entregador recebe na porta pela maquininha.
-    await marcarDeliveryPedidoPago(r.pedido.id, new URL(request.url).origin, { naEntrega: true });
+    await marcarDeliveryPedidoPago(r.pedido.id, origemDoPedido(request), { naEntrega: true });
     return NextResponse.json({ ok: true, token: r.pedido.token, numero: r.pedido.numero, totalCentavos: r.pedido.totalCentavos });
   }
 

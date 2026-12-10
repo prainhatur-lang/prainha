@@ -5,6 +5,7 @@
 //
 // Registrar a URL no Backoffice Cielo > Configurações > Notificação.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextRequest, NextResponse } from 'next/server';
 import { db, schema } from '@concilia/db';
 import { eq } from 'drizzle-orm';
@@ -99,7 +100,7 @@ export async function POST(request: NextRequest) {
     const [reserva] = await db.select().from(schema.reserva).where(eq(schema.reserva.pagamentoId, paymentId)).limit(1);
     if (!reserva) {
       // Não é reserva — pode ser orçamento de evento ou pedido de delivery.
-      await processarOrcamento(paymentId, new URL(request.url).origin);
+      await processarOrcamento(paymentId, origemDoPedido(request));
       return NextResponse.json({ ok: true });
     }
 
@@ -115,7 +116,7 @@ export async function POST(request: NextRequest) {
         const st = r.status === 'reembolsado' ? 'reembolsado' : 'estorno_falhou_100';
         await db.update(schema.reserva).set({ pagamentoStatus: st }).where(eq(schema.reserva.id, reserva.id));
       } else {
-        const origin = new URL(request.url).origin;
+        const origin = origemDoPedido(request);
         await marcarReservaPaga(reserva.id, origin);
       }
     } else if (cielo.status !== reserva.pagamentoStatus && cielo.status !== 'pendente') {

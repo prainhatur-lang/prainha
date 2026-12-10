@@ -2,6 +2,7 @@
 // da tela /marketing → Publicar que já venceram e termina os Reels que o
 // Instagram ainda estava processando. Auth: Bearer CRON_SECRET.
 
+import { origemDoPedido } from '@/lib/origem-pedido';
 import { NextResponse } from 'next/server';
 import { baseDoApp } from '@/lib/marketing/ligacao';
 import { postsPendentes, processarPost } from '@/lib/marketing/publicar';
@@ -16,7 +17,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   }
   const fimDoPedido = Date.now() + 250_000;
-  const base = baseDoApp(req.url);
+  const base = baseDoApp(origemDoPedido(req));
   const saida: Array<{ id: string; status: string }> = [];
   for (const id of await postsPendentes()) {
     const resta = fimDoPedido - Date.now();
