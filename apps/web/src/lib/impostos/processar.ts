@@ -289,7 +289,10 @@ export async function lancarGuia(
   // sistema já captaria o Pix... pra gente poder pagar"): o Pix lido da guia vai
   // na conta que paga a guia INTEIRA, e aí ela aparece em Pagar conta. Repasse e
   // parte de guia dividida não levam: o Pix cobra o valor da guia toda.
-  const pixGuia = barras ? null : pixValido((guia.lido as Record<string, unknown> | null)?.pixCopiaECola);
+  // Dono 10/12/2026: "paga tudo pelo Pix — o código pode não vir, o Pix vem
+  // sempre": o Pix vai na conta mesmo quando a guia também tem código de barras
+  // (o código segue gravado como antes; quem paga escolhe).
+  const pixGuia = pixValido((guia.lido as Record<string, unknown> | null)?.pixCopiaECola);
   const obsGuiaInteira = pixGuia ? `${obsBase}\nPix copia-e-cola: ${pixGuia}` : obsBase;
 
   // Fornecedor e categoria por casa (fora da transação: só lê ou cria cadastro).

@@ -150,7 +150,7 @@ export default async function ContaPagarPage(props: { params: Promise<{ id: stri
   // Código pra pagar (Pix copia-e-cola da guia / linha do boleto) que está na
   // observação — dono 02/12/2026: "o sistema deveria trazer o código do Pix, o QR
   // Code... essa conta eu não consigo pagar". Só com saldo em aberto.
-  const codigoPagavel = !quitada && saldo > 0 ? codigoPagavelDaConta(conta.descricao, conta.observacao) : null;
+  const codigoPagavel = !quitada && saldo > 0 ? codigoPagavelDaConta(conta.descricao, conta.observacao, conta.dataVencimento) : null;
   const codigoEhPix = !!codigoPagavel?.startsWith('000201');
   const qrPixSvg =
     codigoPagavel && codigoEhPix

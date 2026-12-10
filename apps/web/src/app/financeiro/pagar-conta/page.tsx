@@ -99,7 +99,7 @@ export default async function PagarContaPage(props: { searchParams: Promise<SP> 
       vencimento: c.dataVencimento,
       // guia do contador / boleto lançado já traz o código na observação;
       // repasse entre casas não paga a guia (quem paga é a pagadora)
-      codigo: emAndamento.has(c.id) ? null : codigoPagavelDaConta(c.descricao, c.observacao),
+      codigo: emAndamento.has(c.id) ? null : codigoPagavelDaConta(c.descricao, c.observacao, c.dataVencimento),
     }));
   const linhas: PagamentoLinha[] = pagamentos.map((p) => ({
     id: p.id,
