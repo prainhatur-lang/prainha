@@ -39140,7 +39140,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var on=amp!=null?amp>cz:!!(tb&&tb._rede&&tb.ligado===true),t='off',r=(tv&&tb.ligado===true)?'Disjuntor ligado · parada':'Desligada';
    if(sq&&sq.alerta){t='crit';r='Rodando sem água'}
    else if(b.falha){t='crit';r='Desarmada'}
-   else if(on){t='on';r='Ligada'}
+   else if(on){t='on';r=amp==null?'Ligada · sem leitura de corrente':'Ligada'}
    else if(sq&&(sq.travado||sq.desligado)){t='crit';r='Poço sem água'}
    else if(rq&&rq.travado){t='crit';r='Travada: não partiu'}
    else if(tb&&!tb.erro&&tb.falha){t='crit';r='Falha no disjuntor'}
@@ -39187,7 +39187,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var fr=[],dst=[];if(e1===true)dst.push('caixa térrea (V1)');if(e2===true)dst.push('caixa intermediária (V2)');
    if(nOn)fr.push((nOn>1?'Poços '+lg.join(' e ')+' ligados':'Poço '+lg[0]+' ligado')+(dst.length?', mandando água para a '+dst.join(' e a ')+'.':(e1==null||e2==null?'. As válvulas estão sem leitura.':'. <b class="critico">Nenhuma válvula aberta.</b>')));
    else fr.push('Nenhum poço ligado agora'+(dst.length?'. Válvula aberta: '+dst.join(' e ')+'.':'.'));
-   fr.push(f4?'Bomba 4 ligada: tirando água da térrea e mandando para a superior.':'Bomba 4 parada: nada subindo para a superior agora.');
+   fr.push(f4?(bo(4).amp==null?'Bomba 4 com o disjuntor ligado, mas sem leitura de corrente: não dá para afirmar daqui que está bombeando.':'Bomba 4 ligada: tirando água da térrea e mandando para a superior.'):'Bomba 4 parada: nada subindo para a superior agora.');
    if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
    CAIXAS.forEach(function(k){var t=tend(k[0]);if(t&&t.s)fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
    if(!d.tendencia&&l)fr.push('Enchendo ou secando aparece depois de uns 10 minutos de leitura.');
