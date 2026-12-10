@@ -36143,6 +36143,7 @@ async function apiAguaEstado() {
     valvulas: { podeComandar: aguaTrocaPode() },
     rodizio: aguaRodizioRetrato(),
     trava: aguaTravaRetrato(),
+    duas: aguaDuasRetrato(),
     seco: aguaSecoRetrato(),
     cheia: aguaCheiaRetrato(),
     disjuntor: aguaManRetrato(),
@@ -37105,6 +37106,21 @@ function aguaDuasDecidir(st, lei, cfg) {
   return { reforcar: livres[0], lig, tt, ti, dm: Math.round(dm) };
 }
 // FIM aguaDuasDecidir
+// Duas caixas abaixo do limite e a regra sem poço pra ligar (dono, 10/12/2026: os poços 2 e 3 estavam
+// desligados pelo botão e a tela não dizia por que a segunda bomba não entrava). Não liga nada: só avisa.
+function aguaDuasSemPoco(lei, cfg) {
+  if (!cfg.ativo || lei.troca || lei.f1 || lei.conhecidas < 2 || lei.abertas < 1) return false;
+  if (lei.terrea == null || lei.inter == null || !(lei.terrea < lei.pct && lei.inter < lei.pct)) return false;
+  const lig = [1, 2, 3].filter((n) => lei.pocos[n] && lei.pocos[n].ligado === true && !lei.pocos[n].manut);
+  if (lig.length >= 2) return false;
+  return ![2, 3].some((n) => lei.pocos[n] && lei.pocos[n].ligado === false && !lei.pocos[n].manut && lei.pocos[n].livre);
+}
+function aguaDuasRetrato() {
+  const D = AGUA_DUAS;
+  if (!aguaTrocaPode() || !D.st) return null;
+  return { semPoco: D.semPoco ? { em: new Date(D.semPoco.em).toISOString(), texto: D.semPoco.texto } : null,
+    ultimo: D.st.ult ? { em: new Date(D.st.ult.em).toISOString(), texto: D.st.ult.texto } : null, erro: D.erro || null };
+}
 // reforço em curso (3 bombas com as duas válvulas abertas): a trava aceita 3
 function aguaDuasReforco() {
   const s = AGUA_DUAS.st;
@@ -37169,6 +37185,19 @@ async function aguaDuasPasso() {
     const d = aguaDuasDecidir(D.st, lei, cfg);
     const cx = 'térrea ' + lei.terrea + '% e intermediária ' + lei.inter + '%';
     const nm = (n) => nomes[n] || 'Poço ' + n;
+    // sem poço pra ligar: diz na tela e em alarme por que cada um não entra (não liga nada)
+    if (!d && aguaDuasSemPoco(lei, cfg)) {
+      D.semN = (D.semN || 0) + 1;
+      if (D.semN >= 2) {
+        const bs = await sql`SELECT id, nome, manutencao_desde, manutencao_motivo FROM agua_bombas WHERE id IN (2, 3) ORDER BY id`;
+        const det = ('Duas caixas pedindo água (' + cx + ', limite ' + pct + '%) e o sistema não tem segundo poço pra ligar. ' +
+          bs.filter((b) => pocos[Number(b.id)].ligado !== true).map((b) => b.nome + ': ' + aguaPedeMotivo(b, null, agora)).join('; ') +
+          '. O sistema não religa poço desligado à mão nem liga o poço 1.').slice(0, 600);
+        if (!D.semPoco || D.semPoco.texto !== det) D.semPoco = { em: (D.semPoco && D.semPoco.em) || agora, texto: det };
+        await aguaAbrir('duas_sem_poco', 'aviso', 'Duas caixas pedindo água e sem segundo poço pra ligar', det);
+        await sql`UPDATE agua_alarmes SET detalhe=${det} WHERE codigo='duas_sem_poco' AND resolvido_em IS NULL AND detalhe IS DISTINCT FROM ${det}`;
+      }
+    } else if (D.semN || D.semPoco) { D.semN = 0; D.semPoco = null; await aguaFechar('duas_sem_poco'); }
     if (d && d.abrir) {
       const v = d.abrir, o = v === 1 ? 2 : 1;
       let r = null, abriu = false;
@@ -38901,6 +38930,10 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(tr.ultimo)h+='<div class="peq">Último movimento: '+esc(tr.ultimo.texto)+' ('+hora(tr.ultimo.em)+')</div>';
    if(tr.erro)h+='<div class="peq"><b class="critico">'+esc(tr.erro)+'</b></div>';
    h+='</div>'}
+  // duas caixas pedindo e sem poço pra ligar: diz por quê (dono, 10/12/2026)
+  if(d.duas&&d.duas.semPoco){
+   h+='<div style="margin-top:12px;padding:10px;border:2px solid #c0392b;border-radius:8px"><div class="linha"><b class="critico">Duas caixas pedindo água: falta poço pra ligar</b></div>';
+   h+='<div class="peq">'+esc(d.duas.semPoco.texto)+' (desde '+hora(d.duas.semPoco.em)+')</div></div>'}
   // proteção de bomba a seco (dono, 06/12/2026) — nasce desligada; botão liga/desliga
   if(d.seco){var se=d.seco,dq=OCUPADO?' disabled':'',virg=function(v){return String(v).replace('.',',')};
    h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Proteção de bomba a seco</b><span class="tag '+(se.ativa?'ok':'fraco')+'">'+(se.ativa?'Ligada':'Desligada')+'</span></div>';
