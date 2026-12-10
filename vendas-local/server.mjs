@@ -34615,6 +34615,10 @@ async function initAgua() {
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('trava_uma_por_valvula', 1, 'Uma bomba de poço por válvula aberta (1 liga)')
     ON CONFLICT (chave) DO NOTHING`;
+  // duas caixas pedindo água: abre a segunda válvula e liga o segundo poço (dono, 10/12/2026): nasce LIGADA
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('duas_caixas_ativa', 1, 'Térrea e intermediária pedindo água: abre a segunda válvula e liga o segundo poço (1 liga)')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('filtro1_lavagem_seg', 180, 'Tempo de lavagem do filtro 1, em segundos')
     ON CONFLICT (chave) DO NOTHING`;
@@ -36851,6 +36855,7 @@ async function aguaDisjRodada() {
     await aguaSecoPasso();
     await aguaRodizioPasso();
     await aguaTravaPasso();
+    await aguaDuasPasso();
     await aguaF1AutoPasso().catch((e) => console.error('[agua] lavagem automática do filtro 1:', e && e.message));
   } catch (e) { console.error('[agua] leitura dos disjuntores pela rede falhou:', e && e.message); }
   finally { AGUA_DISJ.rodando = false; }
@@ -37025,6 +37030,179 @@ function aguaTravaRetrato() {
   return { ativa: !!T.cfg.ativo, abertas: va.conhecidas === 2 ? va.abertas : null, erro: T.erro || null,
     desligados: [2, 3].filter((n) => st.p && st.p[n] && st.p[n].off),
     ultimo: st.ult ? { em: new Date(st.ult.em).toISOString(), texto: st.ult.texto } : null };
+}
+// ---- DUAS CAIXAS PEDINDO ÁGUA: ABRE A SEGUNDA VÁLVULA E LIGA O SEGUNDO POÇO (dono, 10/12/2026) ----
+// "Temos 2 caixas pedindo água e somente uma válvula aberta com uma bomba ligada. O certo é abrir a segunda
+// válvula e ligar a segunda bomba." Térrea e intermediária abaixo de pede_agua_pct (leitura fresca, duas
+// rodadas seguidas), só uma válvula aberta e um poço só ligado: abre a válvula fechada SEM fechar a outra
+// (abrir nunca deixa as duas fechadas) e, depois do giro, liga um segundo poço — com duas abertas cabem duas
+// bombas, a trava continua valendo. Só liga o 2 ou o 3, e só se o próprio sistema o desligou (trava das
+// válvulas ou vez do rodízio): desligado à mão, a seco, caixa cheia, manutenção ou poço travado fica como
+// está; o poço 1 nunca é ligado aqui. Sem poço livre, não abre. Saída: quando uma caixa enche, a troca da
+// caixa cheia fecha a válvula dela e, antes de fechar, desliga o poço que sobra (aguaDuasAntesDeFechar):
+// nunca duas bombas pra uma válvula, nem durante o giro. Nasce LIGADA (agua_config duas_caixas_ativa = 1).
+const AGUA_DUAS = { st: null, salvo: '', erro: null, intervaloMs: 10 * 60000, ligarMs: 5 * 60000 };
+// INÍCIO aguaDuasDecidir — decisão pura (sem banco nem rede), testável à parte.
+// lei = { agora, troca, f1, abertas, conhecidas, v1, v2, terrea, inter, pct, giroMs,
+//         pocos: {n: {ligado, manut, livre}} } — livre = desligado pelo próprio sistema, sem marca que segure
+function aguaDuasDecidir(st, lei, cfg) {
+  const L = (n) => (lei.pocos && lei.pocos[n]) || {};
+  if (st.lig && (L(st.lig).ligado === false || (lei.conhecidas === 2 && lei.abertas < 2))) st.lig = 0;
+  if (!cfg.ativo || lei.troca || lei.f1 || lei.conhecidas < 2) { st.boa = 0; return null; }
+  const pede = lei.terrea != null && lei.inter != null && lei.terrea < lei.pct && lei.inter < lei.pct;
+  if (!pede) { st.boa = 0; return null; }
+  const lig = [1, 2, 3].filter((n) => L(n).ligado === true && !L(n).manut);
+  const livres = [2, 3].filter((n) => L(n).ligado === false && !L(n).manut && L(n).livre);
+  if (lig.length !== 1 || !livres.length) { st.boa = 0; return null; }
+  if (lei.abertas === 1) {
+    if (st.abriuEm && lei.agora - st.abriuEm < (cfg.intervaloMs || 0)) return null; // tentou há pouco
+    st.boa = (st.boa || 0) + 1;
+    if (st.boa < 2) return null;
+    return { abrir: lei.v1 === true ? 2 : 1, lig, poco: livres[0] };
+  }
+  st.boa = 0;
+  if (lei.abertas !== 2) return null;
+  if (st.abriuEm && lei.agora - st.abriuEm < (lei.giroMs || 0)) return null; // a válvula ainda está girando
+  if (st.ligEm && lei.agora - st.ligEm < (cfg.ligarMs || 0)) return null; // tentou ligar há pouco
+  return { ligar: livres[0], lig };
+}
+// FIM aguaDuasDecidir
+// o poço que esta regra ligou, com as duas válvulas abertas: o rodízio não o tira pela vez
+function aguaDuasSegura() {
+  const s = AGUA_DUAS.st;
+  return !!(s && s.lig && aguaTravaLigado(s.lig) !== false && aguaTravaValvulas(Date.now()).abertas === 2);
+}
+async function aguaDuasCarregar() {
+  const D = AGUA_DUAS;
+  if (D.st) return;
+  let st = null;
+  try { st = JSON.parse((await cfgGet('agua_duas', '')) || 'null'); } catch { st = null; }
+  if (!st || typeof st !== 'object' || Array.isArray(st)) st = { boa: 0, lig: 0, abriuEm: 0, ligEm: 0, ult: null };
+  D.st = st; D.salvo = JSON.stringify(st);
+}
+async function aguaDuasSalvar() {
+  const D = AGUA_DUAS;
+  if (!D.st) return;
+  const t = JSON.stringify(D.st);
+  if (t !== D.salvo) { await cfgSet('agua_duas', t); D.salvo = t; }
+}
+async function aguaDuasPasso() {
+  if (!aguaTrocaPode() || !aguaPronta) return;
+  const D = AGUA_DUAS;
+  try {
+    await aguaDuasCarregar();
+    const c = await aguaCfg();
+    const cfg = { ativo: c.duas_caixas_ativa !== 0, intervaloMs: D.intervaloMs, ligarMs: D.ligarMs };
+    const agora = Date.now();
+    const va = aguaTravaValvulas(agora);
+    const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, extract(epoch FROM now() - criado_em) / 60 AS idade_min
+      FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
+    const maxMin = Number.isFinite(c.minutos_sem_comunicacao) ? c.minutos_sem_comunicacao : 10;
+    const pct = Number.isFinite(c.pede_agua_pct) ? c.pede_agua_pct : 40;
+    const nv = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    const fr = !!u && Number(u.idade_min) <= maxMin;
+    const manut = new Set(); const nomes = {};
+    for (const b of await sql`SELECT id, nome, manutencao_desde FROM agua_bombas WHERE id IN (1, 2, 3)`) {
+      nomes[Number(b.id)] = b.nome; if (b.manutencao_desde) manut.add(Number(b.id));
+    }
+    const rs = AGUA_ROD.st;
+    const p1parado = !!(AGUA_TRAVA.st && AGUA_TRAVA.st.p1parado);
+    const pocos = {};
+    for (const n of [1, 2, 3]) {
+      const s = rs && rs.p ? rs.p[n] : null;
+      const lg = aguaTravaLigado(n);
+      pocos[n] = { ligado: n === 1 && lg === true && p1parado ? false : lg, manut: manut.has(n),
+        livre: n !== 1 && !aguaSecoFora(n) && !aguaManDesligou(n) && !aguaCheiaDesligou(n)
+          && !(s && (s.trav || s.off === 'seco' || s.off === 'falha'))
+          && (aguaTravaDesligou(n) || !!(s && s.off === 'vez')) };
+    }
+    const lei = { agora, troca: !!aguaTroca, f1: !!AGUA_F1.ativo, abertas: va.abertas, conhecidas: va.conhecidas, v1: va.v1, v2: va.v2,
+      terrea: fr ? nv(u.nivel_terrea) : null, inter: fr ? nv(u.nivel_intermediaria) : null, pct,
+      giroMs: Math.min(300, Math.max(3, Number(c.valvula_giro_seg) || 120)) * 1000, pocos };
+    const d = aguaDuasDecidir(D.st, lei, cfg);
+    const cx = 'térrea ' + lei.terrea + '% e intermediária ' + lei.inter + '%';
+    const nm = (n) => nomes[n] || 'Poço ' + n;
+    if (d && d.abrir) {
+      const v = d.abrir, o = v === 1 ? 2 : 1;
+      let r = null, abriu = false;
+      // ocupa a vaga da troca: nenhuma troca começa enquanto a segunda válvula abre
+      aguaTroca = { id: null, destino: v, fase: 'abrir', por: 'duas caixas', iniciada: agora, giroAte: 0, duas: true };
+      try {
+        for (let i = 0; i < 3 && !abriu; i++) {
+          r = await aguaValvula('abrir', v);
+          abriu = !!r && r.ok === true && aguaValvulaEstado(r, v) === true;
+          if (r && r.cota) break;
+          if (!abriu && i < 2) await aguaEspera(AGUA_TROCA.passoMs);
+        }
+      } finally { aguaTroca = null; }
+      D.st.abriuEm = Date.now(); D.st.boa = 0;
+      const txt = (abriu
+        ? 'Duas caixas pedindo água (' + cx + ') com só a ' + AGUA_VALVULA_NOME[o] + ' aberta: ' + AGUA_VALVULA_NOME[v] + ' aberta, a ' + AGUA_VALVULA_NOME[o] + ' segue aberta. Depois do giro liga o ' + nm(d.poco).toLowerCase() + '.'
+        : 'Duas caixas pedindo água (' + cx + '): ' + AGUA_VALVULA_NOME[v] + ' não confirmou a abertura (' + ((r && r.erro) || 'sem confirmação') + '). Nada foi fechado.').slice(0, 300);
+      D.st.ult = { em: Date.now(), texto: txt.slice(0, 200) };
+      await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+        VALUES ('abrir_segunda', 'duas caixas', 'loja', now(), ${txt}, ${abriu})`;
+      aguaEvento({ tipo: 'duas_caixas', valor: lei.terrea, valor2: lei.inter, por: 'duas caixas', detalhe: txt,
+        dados: { abrir: v, ok: abriu, ligados: d.lig, poco: d.poco } });
+      if (abriu) await aguaFechar('duas_caixas');
+      else await aguaAbrir('duas_caixas', 'aviso', 'Duas caixas pedindo água: a segunda válvula não abriu', txt + ' Tenta de novo em ' + Math.round(D.intervaloMs / 60000) + ' minutos.');
+    } else if (d && d.ligar) {
+      const n = d.ligar;
+      const txt = ('Duas caixas pedindo água (' + cx + ') e as duas válvulas abertas: ' + nm(n).toLowerCase() + ' ligado junto com o poço ' + d.lig[0] + ' — uma bomba por válvula aberta.').slice(0, 200);
+      D.st.ligEm = agora;
+      try { await aguaDisjMandar(n, true, txt, 'duas caixas'); }
+      catch (e) {
+        const er = String((e && e.message) || e).slice(0, 160);
+        await aguaAbrir('duas_caixas', 'aviso', 'Duas caixas pedindo água: o segundo poço não ligou', nm(n) + ': ' + er + ' Tenta de novo em ' + Math.round(D.ligarMs / 60000) + ' minutos.');
+        throw e;
+      }
+      D.st.lig = n;
+      // quem tinha desligado larga o poço: a trava e a vez do rodízio
+      if (AGUA_TRAVA.st && AGUA_TRAVA.st.p && AGUA_TRAVA.st.p[n] && AGUA_TRAVA.st.p[n].off) AGUA_TRAVA.st.p[n] = { off: false, em: 0 };
+      D.st.ult = { em: Date.now(), texto: txt };
+      aguaEvento({ tipo: 'duas_caixas', bomba: n, valor: lei.terrea, valor2: lei.inter, por: 'duas caixas', detalhe: txt,
+        dados: { ligou: n, ligados: d.lig.concat([n]), v1: va.v1, v2: va.v2 } });
+      await aguaFechar('duas_caixas');
+    }
+    D.erro = null;
+  } catch (e) {
+    D.erro = String((e && e.message) || e).slice(0, 200);
+    console.error('[agua] duas caixas:', D.erro);
+  } finally { try { await aguaDuasSalvar(); } catch {} }
+}
+// antes de a troca fechar a válvula o (sobra uma aberta): desliga os poços além de um — nunca duas bombas
+// pra uma válvula, nem durante o giro. Sai primeiro o que esta regra ligou, depois o que não está rodando.
+// O poço 1 nunca é desligado (se ele estiver ligado, saem o 2 e o 3). Sem conseguir, a troca não fecha.
+async function aguaDuasAntesDeFechar(o) {
+  if (!AGUA_TRAVA.cfg.ativo) return { ok: true };
+  const ate = Date.now() + 120000;
+  while (AGUA_DISJ.rodando && Date.now() < ate) await aguaEspera(500);
+  if (AGUA_DISJ.rodando) return { ok: false, erro: 'os disjuntores estavam ocupados e o poço que sobra não foi desligado' };
+  AGUA_DISJ.rodando = true;
+  try {
+    const p1parado = !!(AGUA_TRAVA.st && AGUA_TRAVA.st.p1parado);
+    const lig = [1, 2, 3].filter((m) => !AGUA_TRAVA.manut.has(m) && aguaTravaLigado(m) === true && !(m === 1 && p1parado));
+    if (lig.length <= 1) return { ok: true };
+    const zero = AGUA_TRAVA.cfg.zero != null ? AGUA_TRAVA.cfg.zero : 0.3;
+    const amp = (n) => { const l = AGUA_DISJ.lidos.get(n); const v = l && l.ok && l.dps ? Number(l.dps['18']) : NaN; return Number.isFinite(v) ? v / 100 : null; };
+    const roda = (n) => (amp(n) != null && amp(n) > zero ? 1 : 0);
+    const dl = AGUA_DUAS.st ? AGUA_DUAS.st.lig : 0;
+    const sai = [2, 3].filter((n) => lig.includes(n))
+      .sort((a, b) => ((b === dl ? 1 : 0) - (a === dl ? 1 : 0)) || (roda(a) - roda(b)) || (b - a))
+      .slice(0, lig.length - 1);
+    for (const n of sai) {
+      const txt = ('Antes de fechar a ' + AGUA_VALVULA_NOME[o] + ' (' + lig.length + ' poços ligados: ' + lig.map((m) => 'poço ' + m).join(', ') + '): poço ' + n + ' desligado — uma bomba de poço por válvula aberta.').slice(0, 200);
+      await aguaDisjMandar(n, false, txt, 'trava das válvulas');
+      if (AGUA_TRAVA.st) { if (!AGUA_TRAVA.st.p) AGUA_TRAVA.st.p = {}; AGUA_TRAVA.st.p[n] = { off: true, em: Date.now() }; AGUA_TRAVA.st.ult = { em: Date.now(), texto: txt }; }
+      if (AGUA_DUAS.st && AGUA_DUAS.st.lig === n) AGUA_DUAS.st.lig = 0;
+      aguaEvento({ tipo: 'trava_valvula', bomba: n, valor: 1, valor2: lig.length, por: 'trava das válvulas', detalhe: txt,
+        dados: { desligou: true, antesDeFechar: o, ligados: lig } });
+    }
+    try { await aguaTravaSalvar(); await aguaDuasSalvar(); } catch {}
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, erro: String((e && e.message) || e).slice(0, 160) };
+  } finally { AGUA_DISJ.rodando = false; }
 }
 // ---- RODÍZIO DOS POÇOS PELOS DISJUNTORES (dono, 05/12/2026: "Sim, com 2 e 3") ----
 // As boias armam os contatores dos três poços juntos; o rodízio é o sistema deixar ligado o disjuntor
@@ -37268,6 +37446,8 @@ async function aguaRodizioPasso() {
       }
     }
     let d = aguaRodizioDecidir(R.st, lei, cfg, agora);
+    // duas caixas pedindo (dono, 10/12/2026): com as duas válvulas abertas, o segundo poço não sai pela vez
+    if (d && !d.alarme && !d.seco && d.tipo === 'vez' && d.desligar && aguaDuasSegura()) d = !d.ligar && d.vez && d.vez !== R.st.vez ? { vez: d.vez, motivo: 'Vez do poço ' + d.vez + '.' } : null;
     if (d && !d.alarme && d.ligar && !aguaTravaPode(d.ligar, d.desligar).ok) d = null; // uma bomba por válvula: espera
     if (d && d.alarme) {
       await aguaAbrir('rodizio_sem_reserva', 'critico', (nomes[d.n] || 'Poço ' + d.n) + (d.sobe ? ': rodando e a caixa não sobe, sem poço reserva' : ': corrente baixa e sem poço reserva'), d.motivo + ' Confira os poços no quadro.', d.n);
@@ -38121,7 +38301,10 @@ async function aguaTrocaPassos(t) {
   t.erro = '';
   t.giroAte = abrirEm + giro * 1000;
   while (Date.now() < t.giroAte) await aguaEspera(Math.min(1000, Math.max(50, t.giroAte - Date.now())));
-  // 4) fechar a outra (a nuvem confere de novo que a de destino está aberta)
+  // 4) fechar a outra (a nuvem confere de novo que a de destino está aberta). Antes, só um poço ligado:
+  // nunca duas bombas pra uma válvula, nem durante o giro (dono, 10/12/2026)
+  const so = await aguaDuasAntesDeFechar(o);
+  if (!so.ok) return { ok: false, texto: D + ' aberta e ' + O + ' continua aberta: ' + so.erro + '. Desligue um poço e refaça a troca.' };
   t.fase = 'fechar';
   const ate = Date.now() + AGUA_TROCA.desistirMs;
   for (;;) {
