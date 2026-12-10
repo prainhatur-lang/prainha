@@ -28,8 +28,7 @@ export async function POST(req: Request) {
   const f = e.calculo as FotoContracheque;
   const texto =
     `${f.nome} confirmou o recebimento do contracheque de ${nomeCompetencia(f.competencia)} da ${f.empresa}` +
-    ` (proventos ${brl(f.calc.proventos)}, descontos ${brl(f.calc.descontos)}, líquido ${brl(f.calc.liquido)})` +
-    ` e das horas registradas no ponto (${f.calc.diasComPonto} dias).`;
+    ` (proventos ${brl(f.calc.proventos)}, descontos ${brl(f.calc.descontos)}, líquido ${brl(f.calc.liquido)}).`;
   const agora = new Date();
   const [r] = await db
     .update(T)

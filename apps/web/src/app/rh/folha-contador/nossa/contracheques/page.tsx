@@ -128,7 +128,7 @@ export default async function ContrachequesPage(props: { searchParams: Promise<S
             </Link>
             <h1 className="text-xl font-bold text-slate-900">📲 Contracheques pelo WhatsApp</h1>
             <p className="text-sm text-slate-600">
-              {filial.nome} · {nomeCompetencia(comp)} · só CLT, intermitente e 12x36. Cada pessoa recebe o link do recibo do mês com as horas do ponto e confirma que recebeu.
+              {filial.nome} · {nomeCompetencia(comp)} · só CLT, intermitente e 12x36. Cada pessoa recebe o link do recibo do mês e confirma que recebeu.
             </p>
           </div>
           <div className="flex flex-wrap gap-1 text-xs">

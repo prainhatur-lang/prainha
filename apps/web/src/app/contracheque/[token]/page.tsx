@@ -1,7 +1,8 @@
 // /contracheque/[token] — o contracheque do mês que vai pelo WhatsApp (dono
 // 09/12/2026). PÚBLICA, sem login: a defesa é o token (24 bytes aleatórios).
-// Mostra o recibo (CLT art. 464), o espelho das batidas do ponto e o botão
-// "Recebi" (ciência). Grava a primeira abertura. A foto do cálculo é a que
+// Mostra o recibo (CLT art. 464) e o botão "Recebi" (ciência). SEM o espelho
+// do ponto: o dono pediu o contracheque, não o ponto (10/12/2026) — o espelho
+// segue guardado na foto, mas não vai pra pessoa. Grava a primeira abertura. A foto do cálculo é a que
 // foi gerada em /rh/folha-contador/nossa/contracheques.
 
 import type { Metadata } from 'next';
@@ -30,12 +31,6 @@ const fmtCpf = (cpf: string | null) => {
   return c.length === 11 ? `${c.slice(0, 3)}.***.***-${c.slice(9)}` : '—';
 };
 const ref = (n: number) => (n ? n.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) : '');
-const hm = (min: number) => {
-  const m = Math.round(min);
-  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`;
-};
-const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
-const diaSemana = (iso: string) => SEMANA[new Date(`${iso}T12:00:00Z`).getUTCDay()];
 const ROTULO_TIPO: Record<string, string> = { clt: 'CLT mensalista', intermitente: 'Intermitente', '12x36': 'CLT 12x36' };
 
 export default async function ContrachequePublicoPage(props: { params: Promise<{ token: string }> }) {
@@ -57,8 +52,6 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
   const clt = f.regime === 'clt_mensal';
   const prov = calc.rubricas.filter((r) => r.tipo === 'P');
   const desc = calc.rubricas.filter((r) => r.tipo === 'D');
-  const minTotal = f.espelho.reduce((s, d) => s + d.min, 0);
-  const notTotal = f.espelho.reduce((s, d) => s + d.noturnoMin, 0);
   // Saiu no mês do recibo: o mês foi pago no termo de rescisão (TRCT). Recibo
   // emitido antes da trava em contrachequesDoMes (11/2026)
   // fica sem valor de pagamento e sem o "Recebi".
@@ -142,48 +135,6 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
           {calc.avisos.length > 0 && <p className="mt-2 text-[11px] text-amber-700">{calc.avisos.join(' ')}</p>}
         </section>
 
-        <section className="rounded-lg border border-slate-300 bg-white p-4 shadow-sm print:break-before-page print:shadow-none">
-          <h2 className="text-sm font-bold">Horas registradas no ponto — {nomeCompetencia(f.competencia)}</h2>
-          <p className="mt-0.5 text-[11px] text-slate-600">
-            {calc.diasComPonto} dia{calc.diasComPonto === 1 ? '' : 's'} com ponto · {hm(minTotal)} contadas
-            {notTotal ? ` · ${hm(notTotal)} noturnas (22h às 5h)` : ''}. O dia do ponto vira às 05:00: saída de madrugada conta no dia anterior.
-          </p>
-          <div className="overflow-x-auto">
-            <table className="mt-2 w-full border-collapse text-[12px]">
-              <thead>
-                <tr className="border-b border-slate-400 text-left text-[10px] uppercase text-slate-600">
-                  <th className="py-1 pr-2">Dia</th>
-                  <th className="py-1 pr-2">Batidas</th>
-                  <th className="py-1 pr-2 text-right">Horas</th>
-                  <th className="py-1 text-right">Noturnas</th>
-                </tr>
-              </thead>
-              <tbody>
-                {f.espelho.map((d) => (
-                  <tr key={d.dia} className="border-b border-slate-100 align-top">
-                    <td className="whitespace-nowrap py-1 pr-2">{fmtData(d.dia).slice(0, 5)} <span className="text-slate-500">{diaSemana(d.dia)}</span></td>
-                    <td className="py-1 pr-2">
-                      {d.batidas.length
-                        ? d.batidas.map((b, i) => (
-                            <span key={i} className={`mr-1.5 inline-block font-mono ${b.tipo === 'saida' ? 'text-slate-500' : ''}`}>
-                              {b.tipo === 'entrada' ? '▸' : '◂'}{b.hora}{b.casa ? ` (${b.casa})` : ''}
-                            </span>
-                          ))
-                        : <span className="text-slate-500">{d.fonte === 'stelanto' ? 'registro do ponto antigo' : '—'}</span>}
-                    </td>
-                    <td className="py-1 pr-2 text-right">{d.min ? hm(d.min) : <span className="text-amber-700">não contou</span>}</td>
-                    <td className="py-1 text-right">{d.noturnoMin ? hm(d.noturnoMin) : ''}</td>
-                  </tr>
-                ))}
-                {f.espelho.length === 0 && (
-                  <tr><td colSpan={4} className="py-2 text-slate-500">Nenhuma batida no mês.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          <p className="mt-2 text-[10px] text-slate-500">▸ entrada · ◂ saída. Dia que “não contou” tem batida faltando (entrada sem saída, por exemplo).</p>
-        </section>
-
         <section className="rounded-lg border border-slate-300 bg-white p-4 text-center shadow-sm print:shadow-none">
           {desl ? (
             <p className="text-sm text-slate-600">Sem confirmação: o mês foi pago na rescisão.</p>
@@ -191,7 +142,7 @@ export default async function ContrachequePublicoPage(props: { params: Promise<{
             <BotaoCiencia token={token} jaDeu={e.cienciaEm ? e.cienciaEm.toISOString() : null} />
           )}
           <p className="mt-2 text-[11px] text-slate-500">
-            Achou algo errado nas horas ou nos valores? Responda a mensagem do WhatsApp ou fale com o gerente antes de confirmar.
+            Achou algo errado nos valores? Responda a mensagem do WhatsApp ou fale com o gerente antes de confirmar.
           </p>
           <div className="mt-3 print:hidden">
             <BotaoImprimirContracheque />

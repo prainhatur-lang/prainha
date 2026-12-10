@@ -40,7 +40,7 @@ export function BotaoCiencia({ token, jaDeu }: { token: string; jaDeu: string | 
   return (
     <div>
       <p className="mb-2 text-[12px] text-slate-600">
-        Ao tocar em “Recebi”, você confirma que recebeu este contracheque e viu as horas registradas no ponto.
+        Ao tocar em “Recebi”, você confirma que recebeu este contracheque.
       </p>
       <button
         onClick={confirmar}

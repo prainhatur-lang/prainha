@@ -31,7 +31,7 @@ export const limparTokenContracheque = (t: string) =>
   decodeURIComponent(t || '').replace(/^(\{\{\d+\}\})+/, '').trim();
 
 const CORPO =
-  'Olá, {{1}}! Seu contracheque de {{2}} da {{3}} está disponível. Toque em "Ver contracheque" para conferir as horas registradas no ponto e os valores, e confirme que recebeu.';
+  'Olá, {{1}}! Seu contracheque de {{2}} da {{3}} está disponível. Toque em "Ver contracheque" para conferir os valores e confirme que recebeu.';
 const EXEMPLO_CORPO = [['Gabriel', 'novembro/2026', 'Prainha Mar']];
 
 export const primeiroNome = (nome: string) => {
@@ -42,7 +42,7 @@ export const primeiroNome = (nome: string) => {
 export function textoContracheque(nome: string, comp: string, casa: string, tk: string): string {
   return (
     `Olá, ${primeiroNome(nome)}! Seu contracheque de ${nomeCompetencia(comp)} da ${casa} está disponível: ${linkContracheque(tk)}\n\n` +
-    'Confira as horas registradas no ponto e os valores, e toque em "Recebi" para confirmar. Qualquer dúvida, é só responder esta mensagem.'
+    'Confira os valores e toque em "Recebi" para confirmar. Qualquer dúvida, é só responder esta mensagem.'
   );
 }
 
