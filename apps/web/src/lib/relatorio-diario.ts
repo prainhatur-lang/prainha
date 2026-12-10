@@ -1068,6 +1068,27 @@ export async function montarRelatorioCasa(
   if (permuta.estornado >= 0.01) {
     atencao.push(`${reais(permuta.estornado)} de crédito de permuta estornado no dia`);
   }
+  // Estorno de reserva que a operadora negou e o reprocesso não resolve
+  // (João Paulo, 11/11 → 10/12/2026: um mês "em processamento" sem ninguém
+  // saber). Aparece TODO dia até alguém devolver na mão.
+  const estornosTravados = await q<{ nome: string | null; valor: number; dias: number; metade: boolean }>(sql`
+    SELECT cliente_nome AS nome, coalesce(pagamento_valor, 0)::float8 AS valor,
+           greatest(0, (current_date - (atualizado_em AT TIME ZONE 'America/Sao_Paulo')::date))::int AS dias,
+           (pagamento_status = 'estorno_falhou_50') AS metade
+      FROM reserva
+     WHERE filial_id = ${F} AND pagamento_status LIKE 'estorno_falhou%'
+       AND atualizado_em < now() - interval '2 days'
+     ORDER BY atualizado_em
+  `).catch(() => [] as Array<{ nome: string | null; valor: number; dias: number; metade: boolean }>);
+  if (estornosTravados.length) {
+    const total = estornosTravados.reduce((t, e) => t + (e.metade ? e.valor / 2 : e.valor), 0);
+    atencao.push(
+      `Estorno de reserva TRAVADO na operadora (${reais(total)}): ${estornosTravados
+        .slice(0, 6)
+        .map((e) => `${(e.nome ?? 'cliente').split(' ').slice(0, 2).join(' ')} ${reais(e.metade ? e.valor / 2 : e.valor)} há ${e.dias} dias`)
+        .join(', ')} — o cliente não recebeu; devolver na mão e marcar "taxa devolvida" na reserva`,
+    );
+  }
   if (jornadasLongas.length) {
     atencao.push(
       `Jornada acima de 11 h: ${jornadasLongas

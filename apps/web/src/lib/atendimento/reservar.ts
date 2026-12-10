@@ -742,6 +742,8 @@ export async function consultarEstornoWhatsApp(filialId: string, telefone: strin
       pagamentoStatus: schema.reserva.pagamentoStatus,
       pagamentoId: schema.reserva.pagamentoId,
       pagamentoValor: schema.reserva.pagamentoValor,
+      /** dias desde a última mudança — no estorno_falhou, desde que a operadora negou */
+      diasParado: sql<number>`greatest(0, (current_date - (${schema.reserva.atualizadoEm} AT TIME ZONE 'America/Sao_Paulo')::date))::int`,
     })
     .from(schema.reserva)
     .where(
@@ -788,6 +790,7 @@ export async function consultarEstornoWhatsApp(filialId: string, telefone: strin
           : 'O valor volta pelo MESMO meio em que foi pago (cartão = estorno na fatura; Pix = volta pra conta de origem). Não é preciso informar chave Pix.';
 
     const st = r.pagamentoStatus ?? '';
+    const diasTravado = Number(r.diasParado ?? 0);
     const situacao =
       st === 'estornado' || st === 'reembolsado'
         ? `ESTORNO INTEGRAL de R$ ${valor} JÁ PROCESSADO e aprovado.${confirmadoCielo} ${comoVolta}`
@@ -795,6 +798,8 @@ export async function consultarEstornoWhatsApp(filialId: string, telefone: strin
           ? `ESTORNO DE 50% (R$ ${(Number(valor) / 2).toFixed(2)}) JÁ PROCESSADO — o restante foi retido pela regra de cancelamento entre 24h e 48h.${confirmadoCielo} ${comoVolta}`
           : st === 'retido'
             ? `Taxa RETIDA: o cancelamento foi com menos de 24h de antecedência, então os R$ ${valor} não retornam (regra combinada na reserva). Explique com carinho.`
+            : st.startsWith('estorno_falhou') && diasTravado >= 3
+              ? `ESTORNO ATRASADO — a operadora NÃO liberou a devolução de R$ ${st === 'estorno_falhou_50' ? (Number(valor) / 2).toFixed(2) : valor} e já são ${diasTravado} dias. O dinheiro AINDA NÃO voltou pro cliente. PROIBIDO dizer "em processamento", "o banco leva alguns dias" ou dar novo prazo. Peça desculpas pela demora, diga com clareza que a devolução automática não saiu e que a equipe financeira vai devolver o valor diretamente, e chame transferir_para_humano AGORA com o motivo "estorno travado na operadora há ${diasTravado} dias — devolver R$ ${st === 'estorno_falhou_50' ? (Number(valor) / 2).toFixed(2) : valor} na mão".`
             : st.startsWith('estorno_falhou')
               ? `Estorno EM PROCESSAMENTO: o sistema reprocessa automaticamente todo dia até a operadora aprovar. ${comoVolta} Se o cliente insistir que demorou demais, transfira pra equipe.`
               : st === 'pago'
