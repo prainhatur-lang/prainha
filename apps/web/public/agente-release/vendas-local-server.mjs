@@ -36121,8 +36121,22 @@ async function apiAguaEstado() {
   const placaUrl = await aguaPlacaUrl();
   const retro = await sql`SELECT * FROM agua_retrolavagens ORDER BY id DESC LIMIT 8`;
   const cmds = await sql`SELECT * FROM agua_comandos ORDER BY id DESC LIMIT 8`;
+  // enchendo ou secando: a leitura de agora contra a de uns 10 minutos atrás (dono, 10/12/2026)
+  let tendencia = null;
+  try {
+    const a = l ? (await sql`SELECT nivel_terrea, nivel_intermediaria, nivel_superior, criado_em FROM agua_leituras
+      WHERE id < ${l.id} AND criado_em <= (SELECT criado_em FROM agua_leituras WHERE id = ${l.id}) - interval '10 minutes'
+      ORDER BY id DESC LIMIT 1`)[0] : null;
+    const min = a ? (new Date(l.criado_em).getTime() - new Date(a.criado_em).getTime()) / 60000 : 0;
+    if (a && min >= 5 && min <= 45) {
+      const df = (x, y) => (aguaN(x) == null || aguaN(y) == null ? null : Math.round((aguaN(x) - aguaN(y)) * 10) / 10);
+      tendencia = { minutos: Math.round(min), terrea: df(l.nivel_terrea, a.nivel_terrea),
+        intermediaria: df(l.nivel_intermediaria, a.nivel_intermediaria), superior: df(l.nivel_superior, a.nivel_superior) };
+    }
+  } catch (e) { console.error('[agua] tendência das caixas:', e && e.message); }
   return {
     ok: true,
+    tendencia,
     agora: new Date().toISOString(),
     leitura: l ? {
       criadoEm: new Date(l.criado_em).toISOString(),
@@ -38372,6 +38386,51 @@ function aguaDisjIniciar() {
   aguaManCarregar().catch(() => {});
   setInterval(() => { aguaSecoRapido().catch(() => {}); }, 10000);
 }
+// dono, 10/12/2026 ("se eu quiser abrir as 2 válvulas, eu consigo abrir, porque aqui no momento eu não consigo"):
+// abre UMA válvula sem fechar a outra. Só abre — daqui não sai fechamento nenhum, então não tem como
+// deixar as duas fechadas. Fechar continua só pela troca (aguaTrocaPedir), que abre o destino antes.
+// Com as duas abertas a trava deixa uma bomba de poço por válvula; a troca da caixa cheia segue valendo.
+async function aguaValvulaAbrirSo(n, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  if (n !== 1 && n !== 2) return { ok: false, erro: 'válvula desconhecida' };
+  if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda as válvulas.' };
+  if (aguaTroca) return { ok: false, erro: 'Já existe um comando de válvula em andamento. Espere terminar.' };
+  if (AGUA_F1.ativo) return { ok: false, erro: 'A lavagem do filtro 1 está em andamento. Espere terminar.' };
+  const por = String(quem || '').slice(0, 60), o = n === 1 ? 2 : 1;
+  // a vaga é a mesma da troca: nenhuma troca começa enquanto esta válvula abre
+  const minha = { id: null, destino: n, fase: 'abrir', por, iniciada: Date.now(), giroAte: 0, duas: true };
+  aguaTroca = minha;
+  try {
+    const ins = await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem) VALUES (${'abrir_tb_v' + n}, ${por}, 'loja') RETURNING id`;
+    minha.id = Number(ins[0].id);
+  } catch (e) {
+    if (aguaTroca === minha) aguaTroca = null;
+    console.error('[agua] abrir válvula não registrou:', e && e.message);
+    return { ok: false, erro: 'Não foi possível registrar o pedido. Nada foi enviado.' };
+  }
+  (async () => {
+    let r = null, abriu = false;
+    try {
+      for (let i = 0; i < 3 && !abriu; i++) {
+        r = await aguaValvula('abrir', n);
+        abriu = !!r && r.ok === true && aguaValvulaEstado(r, n) === true;
+        if (r && r.cota) break;
+        if (!abriu && i < 2) await aguaEspera(AGUA_TROCA.passoMs);
+      }
+    } catch (e) { r = { erro: String((e && e.message) || e).slice(0, 120) }; }
+    finally { if (aguaTroca === minha) aguaTroca = null; }
+    const txt = (abriu
+      ? AGUA_VALVULA_NOME[n] + ' aberta pelo botão. A ' + AGUA_VALVULA_NOME[o] + ' não foi mexida.'
+      : AGUA_VALVULA_NOME[n] + ' não confirmou a abertura (' + ((r && r.erro) || 'sem confirmação') + '). Nada foi fechado.').slice(0, 200);
+    // o segundo poço só entra depois do giro da válvula que acabou de abrir
+    if (abriu && AGUA_DUAS.st) AGUA_DUAS.st.abriuEm = Date.now();
+    try { await sql`UPDATE agua_comandos SET executado_em = now(), resultado = ${txt}, ok = ${abriu} WHERE id = ${minha.id}`; }
+    catch (e) { console.error('[agua] abrir válvula não gravou o resultado:', e && e.message); }
+    aguaEvento({ tipo: 'valvula_abrir', valor: n, por, detalhe: txt, dados: { abrir: n, ok: abriu } });
+    loopAguaNuvem().catch(() => {});
+  })();
+  return { ok: true };
+}
 async function aguaTrocaPedir(destino, quem, origem, idNuvem = null) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (destino !== 1 && destino !== 2) return { ok: false, erro: 'válvula desconhecida' };
@@ -38610,6 +38669,54 @@ h1{color:#0b4f63;letter-spacing:.2px}
 .acoes button:disabled,.btn2:disabled{box-shadow:none}
 .acoes button:focus-visible,.btn2:focus-visible,.campo:focus-visible{outline:3px solid rgba(58,163,194,.45);outline-offset:2px}
 .campo{border-radius:10px}
+.abas{display:flex;gap:8px;flex-wrap:wrap}
+.abas button{flex:1 1 170px;font:inherit;font-family:var(--cond);font-size:20px;font-weight:700;padding:12px 14px;border-radius:12px;border:2px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}
+.abas button.at{background:var(--accent);border-color:var(--accent);color:#fff}
+.esq{overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:6px}
+.esq svg{display:block;width:100%;min-width:700px;height:auto;font-family:var(--cond)}
+.cn{fill:none;stroke:#c3ced2;stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+.cn.ag{stroke:#3aa3c2}
+.cn.fx{stroke:#f2fbfd;stroke-width:4;stroke-dasharray:10 16;animation:corre .9s linear infinite}
+@keyframes corre{from{stroke-dashoffset:26}to{stroke-dashoffset:0}}
+.bb .cp{fill:#9aa7ab;stroke:#6f7d82;stroke-width:3}
+.bb .hl path{stroke:#fff;stroke-width:7;stroke-linecap:round}
+.bb .mi{fill:#fff}
+.bb.b-on .cp{fill:#1f8a4c;stroke:#136336}
+.bb.b-on .hl{animation:gira 1.1s linear infinite}
+.bb.b-crit .cp{fill:#c0302b;stroke:#8f1f1b;animation:pulsa 1.2s ease-in-out infinite}
+.bb.b-sl .cp{fill:#e3e9eb;stroke-dasharray:6 5}
+@keyframes gira{to{transform:rotate(360deg)}}
+@keyframes pulsa{50%{opacity:.5}}
+.tn{font-size:20px;font-weight:700;fill:#14262b;text-anchor:middle}
+.ts{font-size:16px;fill:#5b6f75;text-anchor:middle}
+.b-on .ts,.v-ab .ts{fill:#136336;font-weight:700}.b-crit .ts{fill:#c0302b;font-weight:700}
+.vv path{fill:#8b989d;stroke:#5b6f75;stroke-width:2;stroke-linejoin:round}
+.vv.v-ab path{fill:#1f8a4c;stroke:#136336}
+.vv.v-sl path{fill:#e3e9eb;stroke-dasharray:5 4}
+.vv .bar{stroke:#14262b;stroke-width:5;stroke-linecap:round}
+.ft rect{fill:#fff;stroke:#5b6f75;stroke-width:2}.ft text{font-size:15px;font-weight:700;fill:#5b6f75;text-anchor:middle}
+.ft.f-ok rect{stroke:#136336;fill:#e3f3ea}.ft.f-ok text{fill:#136336}
+.ft.f-lav rect{stroke:#b26a00;fill:#fbefd9;animation:pulsa 1.2s ease-in-out infinite}.ft.f-lav text{fill:#b26a00}
+.ft.f-crit rect{stroke:#c0302b;fill:#f8dedc}.ft.f-crit text{fill:#c0302b}
+.ft.f-fut rect{stroke-dasharray:6 5;fill:#f4f8f9}.ft.f-fut text{font-weight:400}
+.ds circle{fill:#e3e9eb;stroke:#6f7d82;stroke-width:2;stroke-dasharray:4 3}.ds text{font-size:15px;fill:#5b6f75;text-anchor:end}.ds .dn{font-weight:700;fill:#14262b}
+.tq{fill:#f4f8f9}.tqb{fill:none;stroke:#5b6f75;stroke-width:3}
+.aq{fill:#3aa3c2}.wv{fill:#62c3de;animation:onda 2.4s linear infinite}
+@keyframes onda{from{transform:translateX(-40px)}to{transform:translateX(0)}}
+.jt{fill:none;stroke:#a9dfee;stroke-width:8;stroke-dasharray:6 8;animation:corre .5s linear infinite}
+.mn{stroke:#c0302b;stroke-width:2;stroke-dasharray:6 4}
+.halo{paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round;stroke-opacity:.9}
+.cxn{font-size:20px;font-weight:700;fill:#14262b;text-anchor:middle}
+.cxp{font-size:46px;font-weight:700;fill:#14262b;text-anchor:middle}
+.cxt{font-size:18px;font-weight:700;text-anchor:middle}
+.cxl{font-size:16px;fill:#5b6f75;text-anchor:middle}
+.t-up{fill:#136336;animation:sobe 1s ease-in-out infinite}.t-dn{fill:#b26a00;animation:desce 1s ease-in-out infinite}.t-eq{fill:#5b6f75}
+@keyframes sobe{50%{transform:translateY(-4px)}}@keyframes desce{50%{transform:translateY(4px)}}
+.leg{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.leg i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.agora{margin:10px 0 0;padding-left:20px;font-size:16px}.agora li{margin:4px 0}
+.pn2 .valv .btn2{display:block;width:100%;margin-top:8px}
+@media(prefers-reduced-motion:reduce){.cn.fx,.bb .hl,.bb .cp,.wv,.jt,.t-up,.t-dn{animation:none!important}}
 @media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.valv{padding:11px}.valv .nm{font-size:18px}.valv .es{font-size:29px}.valv.sl .es{font-size:21px}.valvs{gap:9px}.passos{font-size:13px}.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
 </style></head><body>
@@ -38629,8 +38736,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
  var RELES=['Lavar filtro 1 (válvulas C1 e D1)','Lavar filtro 2 (válvulas C2 e D2)','Descarte do enxágue (válvula E)','Bomba 4 em modo retrolavagem','Entrada do filtro 1 (válvula A)','Saída pra caixa superior (válvula B)'];
  function posFiltrar(pe){var n=pe.nomes||[],r=[],i;if(n.length<6)return '000011';for(i=0;i<6;i++)r.push(String(n[i]).toUpperCase().indexOf('NORMAL: LIGADO')>=0?'1':'0');return r.join('')}
  function nomeRele(pe,i){var n=(pe.nomes||[])[i];if(!n)return RELES[i];n=String(n);var k=n.indexOf(' - ');return k>=0&&k<4?n.substring(k+3):n}
- var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',f1_lavar:'Lavar filtro 1',f1_parar:'Filtro 1: parar e voltar a filtrar',config:'Configuração',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1',protecao_seco:'Proteção a seco',caixa_cheia:'Desligar com a caixa cheia',disjuntor_desligar:'Disjuntor desligado',disjuntor_ligar:'Disjuntor ligado',rodizio:'Rodízio'};
- var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;var MSGROTA='';
+ var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',f1_lavar:'Lavar filtro 1',f1_parar:'Filtro 1: parar e voltar a filtrar',config:'Configuração',abrir_tb_v1:'Abrir V1 também (duas abertas)',abrir_tb_v2:'Abrir V2 também (duas abertas)',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1',protecao_seco:'Proteção a seco',caixa_cheia:'Desligar com a caixa cheia',disjuntor_desligar:'Disjuntor desligado',disjuntor_ligar:'Disjuntor ligado',rodizio:'Rodízio'};
+ var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;var MSGROTA='';var ABA='painel';
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
  function cartaoFiltro1(d){
   var f=d.filtro1;if(!f)return '';
@@ -38764,6 +38871,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
   var a=b.getAttribute('data-acao');
   if(a==='salvar-url'){var i=document.getElementById('placa-url');mandar('/api/agua/config',{placa_url:i?i.value:''},'Endereço da placa salvo.');return}
   if(a==='salvar-alturas'){var o={};['altura_terrea','altura_intermediaria','altura_superior'].forEach(function(k){var i=document.getElementById(k);if(i)o[k]=i.value});mandar('/api/agua/config',o,'Altura das caixas salva.');return}
+  if(a==='aba'){ABA=b.getAttribute('data-aba')==='config'?'config':'painel';if(ULT)desenhar(ULT);window.scrollTo(0,0);return}
+  // dono, 10/12/2026: abrir a segunda válvula sem fechar a outra
+  if(a==='abrir-tb-v1'||a==='abrir-tb-v2'){var tn=a==='abrir-tb-v1'?1:2,ta=tn===1?'V1 (térrea)':'V2 (irrigação)';
+   if(!confirm('Abrir a '+ta+' sem fechar a outra? As duas válvulas ficam abertas.'))return;
+   mandar('/api/agua/valvula',{abrir:tn},'Abertura pedida.');return}
   if(a==='abrir-v1'||a==='abrir-v2'){var dn=a==='abrir-v1'?1:2,ab=dn===1?'V1 (térrea)':'V2 (irrigação)',fe=dn===1?'V2 (irrigação)':'V1 (térrea)';
    if(!confirm('Abrir a '+ab+' e depois fechar a '+fe+'? O sistema abre a '+ab+', espera ela girar e só então fecha a '+fe+'.'))return;
    mandar('/api/agua/valvula',{destino:dn},'Troca pedida.');return}
@@ -38849,11 +38961,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
   var MINC={nivelTerrea:c.terrea_minimo==null?15:c.terrea_minimo,nivelSuperior:sc},LIGA=c.superior_liga==null?50:c.superior_liga;
   function etiq(k,p){if(p==null)return ['fraco','Sem leitura'];if(MINC[k]!=null&&p<MINC[k])return ['critico','Muito baixa'];if(k==='nivelSuperior'&&p<LIGA)return ['aviso','Pedindo água'];if(p>=95)return ['agua-t','Cheia'];return ['ok','Normal']}
   var tu=d.tuya||null,tuVelha=!!tu&&(new Date(d.agora).getTime()-new Date(tu.lidoEm).getTime())>5*60000;
-  h+='</div>'+cartaoValvulas();
+  h+='</div>';var hTopo=h;h=cartaoValvulas();
   function cartaoValvulas(){
    var tr=d.troca&&d.troca.ativa?d.troca:null,e1=vE(1),e2=vE(2),pode=!!(d.valvulas&&d.valvulas.podeComandar),q='<div class="card">';
    var NM={1:'V1 (térrea)',2:'V2 (irrigação)'},sit=['fraco','Sem leitura'];
-   if(tr)sit=['aviso','Troca em andamento'];else if(e1!=null&&e2!=null)sit=e1!==e2?['ok','Certo: uma aberta e uma fechada']:['critico',e1?'As duas abertas':'As duas fechadas'];
+   if(tr)sit=['aviso','Troca em andamento'];else if(e1!=null&&e2!=null)sit=e1!==e2?['ok','Certo: uma aberta e uma fechada']:(e1?['ok','As duas abertas']:['critico','As duas fechadas']);
    q+='<div class="vt"><h2>Válvulas do barrilete</h2><span class="tag '+sit[0]+'">'+sit[1]+'</span></div><div class="valvs">';
    [1,2].forEach(function(n){var v=n===1?e1:e2,o=n===1?e2:e1,ja=v===true&&o===false,t=tuV(n);
     q+='<div class="valv'+(v==null?' sl':(v?' ab':''))+'"><div class="nm">'+(n===1?'V1 · Térrea':'V2 · Irrigação')+'</div><div class="es">'+(v==null?'Sem leitura':(v?'ABERTA':'FECHADA'))+'</div><div class="inf">'+(tu?'Válvula 0'+n+' · '+t:'')+'</div>';
@@ -38866,7 +38978,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
     q+='<div class="passos">'+['1. Abrir a '+nd,'2. Esperar o giro','3. Fechar a '+no].map(function(x,i){return '<div class="'+(i<ps?'ft':(i===ps?'ag':''))+'">'+x+'</div>'}).join('')+'</div>';
     if(tr.erro)q+='<div style="margin-top:8px;font-size:14px"><b class="critico">Tentando de novo: '+esc(tr.erro)+'</b></div>';
     q+='<div class="peq">As duas ficam abertas até a troca terminar.</div></div>'}
-   if(tu&&!tuVelha&&e1!=null&&e1===e2&&!(tr&&e1))q+='<div class="nota critico"><b class="critico">Atenção: as duas válvulas estão '+(e1?'ligadas (abertas)':'desligadas (fechadas)')+'. Tem que ficar sempre uma aberta e uma fechada — confira no local.</b></div>';
+   if(tu&&!tuVelha&&e1===false&&e2===false)q+='<div class="nota critico"><b class="critico">Atenção: as duas válvulas estão desligadas (fechadas). Nunca podem ficar as duas fechadas — confira no local.</b></div>';
    var vc=(d.comandos||[]).filter(function(x){return x.tipo==='abrir_v1'||x.tipo==='abrir_v2'})[0];
    if(MSG&&!(MSG==='Troca pedida.'&&!tr))q+='<div class="nota"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
    if(pode&&vc&&vc.resultado&&!tr)q+='<div class="nota '+(vc.ok?'ok':(e1!=null&&e2!=null&&e1!==e2?'':'critico'))+'">Último pedido de troca, '+hora(vc.em)+', '+esc(vc.por||'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
@@ -39020,12 +39132,95 @@ h1{color:#0b4f63;letter-spacing:.2px}
   var nv=d.nuvem||{};
   h+='<div class="card"><h2>Cópia na nuvem</h2><div class="sub" style="font-size:14px">'+(!nv.ligada?'Este servidor não está ligado ao Concilia online.':(!l&&!pl.respondeu?'Começa a enviar quando chegar a primeira leitura.':('Último envio: '+hora(nv.ultimoEnvio)+(nv.pendentes?' · <b class="aviso">'+nv.pendentes+' leitura(s) esperando a internet voltar</b>':' · tudo enviado'))))+'</div>';
   h+='<div class="peq" style="margin-top:10px">Para a placa do quadro gravar a leitura (rede interna): POST <code>'+esc(location.origin)+'/api/agua/leitura</code> com a senha <code>'+esc(d.placa&&d.placa.token)+'</code> no cabeçalho <code>x-agua-token</code>.</div></div></div>';
+  // PAINEL (dono, 10/12/2026): esquema animado pra qualquer pessoa entender — bombas, canos, válvulas e caixas.
+  // Verde = ligada, cinza = desligada, vermelho = parada por problema. As configurações ficam na outra aba, iguais.
+  function estB(b){var amp=l&&l.correntes?l.correntes[b.id]:null,tb=tbRede(b,tuB(b.id)),tv=!!tb&&!tb.erro&&(!tuVelha||!!tb._rede)&&tb.online!==false&&tb.correnteA!=null;if(tv)amp=tb.correnteA;
+   var sq=null,rq=null;((d.seco&&d.seco.pocos)||[]).forEach(function(x){if(x.bomba===b.id)sq=x});((d.rodizio&&d.rodizio.pocos)||[]).forEach(function(x){if(x.bomba===b.id)rq=x});
+   // corrente lida manda: disjuntor ligado com 0 A não é bomba rodando (não pinta de verde nem desenha água)
+   var on=amp!=null?amp>cz:!!(tb&&tb._rede&&tb.ligado===true),t='off',r=(tv&&tb.ligado===true)?'Disjuntor ligado · parada':'Desligada';
+   if(sq&&sq.alerta){t='crit';r='Rodando sem água'}
+   else if(b.falha){t='crit';r='Desarmada'}
+   else if(on){t='on';r='Ligada'}
+   else if(sq&&(sq.travado||sq.desligado)){t='crit';r='Poço sem água'}
+   else if(rq&&rq.travado){t='crit';r='Travada: não partiu'}
+   else if(tb&&!tb.erro&&tb.falha){t='crit';r='Falha no disjuntor'}
+   else if(emManut(b.id)){r='Em manutenção'}
+   else if(tb&&!tb.erro&&tb.online===false){t='crit';r='Disjuntor fora do ar'}
+   else if(!l&&!tv&&!(tb&&!tb.erro&&typeof tb.ligado==='boolean')){t='sl';r='Sem leitura'}
+   return {t:t,r:r,amp:amp,on:on,tb:tb}}
+  function painel(){
+   var B={},e1=vE(1),e2=vE(2),tr=d.troca&&d.troca.ativa?d.troca:null,pode=!!(d.valvulas&&d.valvulas.podeComandar);
+   d.bombas.forEach(function(b){B[b.id]=estB(b)});
+   function bo(i){return B[i]||{t:'sl',r:'Sem leitura',on:false,amp:null,tb:null}}
+   var lg=[1,2,3].filter(function(i){return bo(i).on}),nOn=lg.length,f1=nOn>0&&e1===true,f2=nOn>0&&e2===true,f4=bo(4).on;
+   function tend(k){var t=d.tendencia,m={nivelTerrea:'terrea',nivelIntermediaria:'intermediaria',nivelSuperior:'superior'}[k],v=t?t[m]:null;if(v==null)return null;return {v:v,min:t.minutos,s:v>=0.5?1:(v<=-0.5?-1:0)}}
+   function cano(p,flui){return '<path class="cn'+(flui?' ag':'')+'" d="'+p+'"/>'+(flui?'<path class="cn fx" d="'+p+'"/>':'')}
+   function bomba(i,x,y,nome){var s=bo(i),bl='';[0,120,240].forEach(function(g){bl+='<path d="M'+x+' '+y+'L'+x+' '+(y-19)+'" transform="rotate('+g+' '+x+' '+y+')"/>'});
+    return '<g class="bb b-'+s.t+'"><circle class="cp" cx="'+x+'" cy="'+y+'" r="30"/><g class="hl" style="transform-origin:'+x+'px '+y+'px">'+bl+'</g><circle class="mi" cx="'+x+'" cy="'+y+'" r="6"/><text class="tn" x="'+x+'" y="'+(y+52)+'">'+nome+'</text><text class="ts" x="'+x+'" y="'+(y+71)+'">'+esc(s.r)+(s.on&&s.amp!=null?' · '+n1(s.amp)+' A':'')+'</text></g>'}
+   function valvula(n,x,y,v){return '<g class="vv '+(v==null?'v-sl':(v?'v-ab':'v-fe'))+'"><path d="M'+(x-18)+' '+(y-14)+'L'+(x+18)+' '+(y+14)+'L'+(x+18)+' '+(y-14)+'L'+(x-18)+' '+(y+14)+'Z"/>'+(v===false?'<path class="bar" d="M'+x+' '+(y-20)+'L'+x+' '+(y+20)+'"/>':'')+'<text class="tn" x="'+x+'" y="'+(y-24)+'">V'+n+'</text><text class="ts" x="'+x+'" y="'+(y+36)+'">'+(v==null?'sem leitura':(v?'ABERTA':'FECHADA'))+'</text></g>'}
+   // dono, 10/12/2026: filtros, carvão ativado e dosadora de cloro também no desenho, com o que cada um indica
+   function filtro(x,y,nome,cls,subs,cima){var q='<g class="ft'+(cls?' f-'+cls:'')+'"><rect x="'+(x-38)+'" y="'+(y-19)+'" width="76" height="38" rx="8"/><text x="'+x+'" y="'+(y+5)+'">'+nome+'</text>';
+    (subs||[]).forEach(function(t,i){q+='<text x="'+x+'" y="'+(y+36+i*17)+'">'+t+'</text>'});if(cima)q+='<text x="'+x+'" y="'+(y-27)+'">'+cima+'</text>';return q+'</g>'}
+   var F1=d.filtro1||null,fp=F1?F1.posicao:null,passa1=f1&&fp!=='lavar'&&fp!=='fechado';
+   var s1=['ferro e manganês'];if(fp)s1.push({filtrar:'FILTRANDO',lavar:'LAVANDO',transicao:'válvulas girando',fechado:'FECHADO'}[fp]||String(fp));
+   if(l&&l.pressao1!=null)s1.push('entrada '+n1(l.pressao1)+' bar');
+   var c2=l&&(l.pressao2!=null||l.pressao3!=null)?['antes '+(l.pressao2!=null?n1(l.pressao2):'—')+' bar','depois '+(l.pressao3!=null?n1(l.pressao3):'—')+' bar']:[];
+   function caixa(n,k,x,y,w,hh,entra){var p=l?l[k[0]]:null,a=Math.max(0,Math.min(100,p==null?0:p)),ha=hh*a/100,ya=y+hh-ha,td=tend(k[0]),et=etiq(k[0],p),cx=x+w/2,i,on='';
+    var q='<clipPath id="cp'+n+'"><rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10"/></clipPath><rect class="tq" x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10"/><g clip-path="url(#cp'+n+')">';
+    if(a>0){q+='<rect class="aq" x="'+x+'" y="'+ya+'" width="'+w+'" height="'+ha+'"/>';
+     if(a<99){on='M'+(x-40)+' '+ya+'q10 -6 20 0';for(i=0;i<Math.ceil((w+80)/20);i++)on+='t20 0';on+='v8H'+(x-40)+'Z';q+='<path class="wv" d="'+on+'"/>'}}
+    if(entra&&p!=null&&a<99)q+='<path class="jt" d="M'+cx+' '+y+'L'+cx+' '+ya+'"/>';
+    if(MINC[k[0]]!=null)q+='<path class="mn" d="M'+x+' '+(y+hh-hh*MINC[k[0]]/100)+'h'+w+'"/>';
+    q+='</g><rect class="tqb" x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10"/>';
+    q+='<text class="cxn halo" x="'+cx+'" y="'+(y+27)+'">'+k[1]+'</text><text class="cxp halo" x="'+cx+'" y="'+(y+hh/2+18)+'">'+(p==null?'—':Math.round(p)+'%')+'</text>';
+    if(td)q+='<text class="cxt halo '+(td.s>0?'t-up':(td.s<0?'t-dn':'t-eq'))+'" x="'+cx+'" y="'+(y+hh-14)+'">'+(td.s>0?'▲ enchendo':(td.s<0?'▼ secando':'● estável'))+'</text>';
+    return q+'<text class="cxl" x="'+cx+'" y="'+(y+hh+20)+'">'+(p==null?'sem leitura':Math.round(p*k[2]/100).toLocaleString('pt-BR')+' de '+k[2].toLocaleString('pt-BR')+' L · '+et[1])+'</text>'}
+   var s=cano('M110 100L200 100',bo(1).on)+cano('M110 235L200 235',bo(2).on)+cano('M110 370L200 370',bo(3).on);
+   s+='<path class="cn'+(nOn?' ag':'')+'" d="M200 370L200 50L285 50"/><path class="cn'+(nOn?' ag':'')+'" d="M200 325L285 325"/>';
+   s+=cano('M285 50L385 50',f1)+cano('M385 50L520 50L520 120',passa1)+cano('M285 325L525 325L525 360',f2)+cano('M590 265L810 265L810 35L890 35L890 70',f4);
+   s+=caixa(0,CAIXAS[0],450,120,140,170,passa1)+caixa(1,CAIXAS[1],450,360,150,190,f2)+caixa(2,CAIXAS[2],815,70,150,220,f4);
+   s+=valvula(1,285,50,e1)+valvula(2,285,325,e2)+filtro(385,50,'Filtro 1',{filtrar:'ok',lavar:'lav',transicao:'lav',fechado:'crit'}[fp]||'',s1)+filtro(750,265,'Filtro 2','',['carvão ativado'].concat(c2))+filtro(385,325,'Filtro 3','fut',['a instalar']);
+   s+='<g class="ds"><circle cx="810" cy="150" r="13"/><text class="dn" x="788" y="146">Dosadora de cloro</text><text x="788" y="164">sem leitura no sistema</text></g>';
+   s+=bomba(1,80,100,'Poço 1')+bomba(2,80,235,'Poço 2')+bomba(3,80,370,'Poço 3')+bomba(4,650,265,'Bomba 4');
+   s+='<text class="ts" x="212" y="215" style="text-anchor:start">Barrilete</text>';
+   // em palavras: o que está acontecendo agora
+   var fr=[],dst=[];if(e1===true)dst.push('caixa térrea (V1)');if(e2===true)dst.push('caixa intermediária (V2)');
+   if(nOn)fr.push((nOn>1?'Poços '+lg.join(' e ')+' ligados':'Poço '+lg[0]+' ligado')+(dst.length?', mandando água para a '+dst.join(' e a ')+'.':(e1==null||e2==null?'. As válvulas estão sem leitura.':'. <b class="critico">Nenhuma válvula aberta.</b>')));
+   else fr.push('Nenhum poço ligado agora'+(dst.length?'. Válvula aberta: '+dst.join(' e ')+'.':'.'));
+   fr.push(f4?'Bomba 4 ligada: tirando água da térrea e mandando para a superior.':'Bomba 4 parada: nada subindo para a superior agora.');
+   if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
+   CAIXAS.forEach(function(k){var t=tend(k[0]);if(t&&t.s)fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
+   if(!d.tendencia&&l)fr.push('Enchendo ou secando aparece depois de uns 10 minutos de leitura.');
+   var q='<div class="card"><div class="vt"><h2>Como está agora</h2><div class="leg"><span><i style="background:#1f8a4c"></i>ligada</span><span><i style="background:#9aa7ab"></i>desligada</span><span><i style="background:#c0302b"></i>parada por problema</span><span><i style="background:#3aa3c2;border-radius:2px"></i>água passando</span></div></div>';
+   q+='<div class="esq"><svg viewBox="0 0 1000 585" role="img" aria-label="Esquema da água: poços, válvulas, bomba 4 e caixas">'+s+'</svg></div><ul class="agora">'+fr.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul></div>';
+   if(MSG)q+='<div class="card"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
+   // bombas: ligar e desligar pelo disjuntor, como já era
+   q+='<div class="card"><h2>Bombas — ligar e desligar</h2><div class="peq" style="margin:-4px 0 10px">O botão age no disjuntor da bomba, pela rede da loja. Desligada pelo botão fica parada até alguém religar.</div><div class="bombas">';
+   d.bombas.forEach(function(b){var e=bo(b.id),tg={on:'ok',crit:'critico',off:'fraco',sl:'fraco'}[e.t],bt=botDisj(b,e.tb);
+    q+='<div class="bomba l-'+tg+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+tg+'">'+esc(e.r)+'</span></div><div class="amp">'+n1(e.amp)+' A</div>'+semAgua(b)+(bt||'<div class="peq">Sem comando pelo sistema nesta bomba: só no quadro.</div>')+'</div>'});
+   q+='</div></div>';
+   // válvulas: uma, a outra ou as duas — nunca as duas fechadas
+   var sit=['fraco','Sem leitura'];if(tr)sit=['aviso','Comando em andamento'];else if(e1!=null&&e2!=null)sit=e1&&e2?['ok','As duas abertas']:(e1||e2?['ok','Uma aberta e uma fechada']:['critico','As duas fechadas']);
+   q+='<div class="card pn2"><div class="vt"><h2>Válvulas</h2><span class="tag '+sit[0]+'">'+sit[1]+'</span></div><div class="valvs">';
+   [1,2].forEach(function(n){var v=n===1?e1:e2,o=n===1?e2:e1,dz=OCUPADO||tr?' disabled':'';
+    q+='<div class="valv'+(v==null?' sl':(v?' ab':''))+'"><div class="nm">'+(n===1?'V1 · Térrea':'V2 · Intermediária')+'</div><div class="es">'+(v==null?'Sem leitura':(v?'ABERTA':'FECHADA'))+'</div>';
+    if(pode){
+     if(v!==true)q+='<button type="button" class="btn2" data-acao="abrir-tb-v'+n+'"'+dz+'>'+(o===true?'Abrir também (ficam as duas abertas)':'Abrir a V'+n)+'</button>';
+     if(v===true&&o===false)q+='<div class="peq" style="margin-top:8px">Em uso: é a única aberta.</div>';
+     else q+='<button type="button" class="btn2 sec" data-acao="abrir-v'+n+'"'+dz+'>'+(v===true?'Deixar só esta (fecha a V'+(3-n)+')':'Abrir esta e fechar a V'+(3-n))+'</button>'}
+    q+='</div>'});
+   q+='</div>';
+   if(tr)q+='<div class="troca"><div class="geral aviso">'+(tr.fase==='girar'?'Faltam '+tr.faltaSeg+' s de giro da V'+tr.destino:(tr.fase==='fechar'?'Fechando a V'+(3-tr.destino):(tr.fase==='abrir'?'Abrindo a V'+tr.destino:'Lendo as válvulas')))+'</div>'+(tr.erro?'<div style="margin-top:8px;font-size:14px"><b class="critico">Tentando de novo: '+esc(tr.erro)+'</b></div>':'')+'</div>';
+   var vc=(d.comandos||[]).filter(function(x){return String(x.tipo).indexOf('abrir_')===0})[0];
+   if(vc&&vc.resultado&&!tr)q+='<div class="nota">Último comando de válvula, '+hora(vc.em)+(vc.por?', '+esc(vc.por):'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
+   q+='<div class="peq" style="margin-top:8px">'+(pode?'Pode ficar uma aberta ou as duas; nunca as duas fechadas — o sistema sempre abre uma antes de fechar a outra. Com as duas abertas entram até duas bombas de poço (uma por válvula). Se a troca automática da caixa cheia estiver ligada, a caixa que encher tem a válvula dela fechada pelo sistema. Precisa de internet.':'Esta loja não comanda as válvulas pelo sistema.')+'</div></div>';
+   return q}
   var cu=document.getElementById('placa-url'),foco=!!cu&&document.activeElement===cu,dig=foco?cu.value:null;
   // altura das caixas: o que está sendo digitado não some no redesenho
   var ALTS=['altura_terrea','altura_intermediaria','altura_superior','valvula_giro_seg'],af=document.activeElement&&ALTS.indexOf(document.activeElement.id)>=0?document.activeElement.id:null,
    av=af?ALTS.map(function(k){var i=document.getElementById(k);return i?i.value:null}):null;
   var DETS=['det-valv','det-alt','det-mov'],dab=DETS.map(function(k){var e=document.getElementById(k);return !!e&&e.open});
-  APP.innerHTML=h;
+  APP.innerHTML=hTopo+'<div class="abas"><button type="button" data-acao="aba" data-aba="painel"'+(ABA==='painel'?' class="at"':'')+'>Painel</button><button type="button" data-acao="aba" data-aba="config"'+(ABA==='config'?' class="at"':'')+'>Configurações e histórico</button></div>'+(ABA==='config'?h:painel());
   DETS.forEach(function(k,n){var e=document.getElementById(k);if(e&&dab[n])e.open=true});
   if(foco){cu=document.getElementById('placa-url');if(cu){cu.value=dig;cu.focus()}}
   if(af){ALTS.forEach(function(k,n){var i=document.getElementById(k);if(i&&av[n]!=null)i.value=av[n]});var fi=document.getElementById(af);if(fi)fi.focus()}
@@ -40027,6 +40222,8 @@ const server = http.createServer(async (req, res) => {
       if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
       if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
       const b = (await readBody(req)) || {};
+      // {abrir:n}: abre a válvula n sem fechar a outra (dono, 10/12/2026). {destino:n} segue sendo a troca.
+      if (b.abrir != null) return res.end(JSON.stringify(await aguaValvulaAbrirSo(Number(b.abrir), g.nome || g.login)));
       return res.end(JSON.stringify(await aguaTrocaPedir(Number(b.destino), g.nome || g.login, 'loja')));
     }
     // ---- PAINEL DO GERENTE (/gerente): entrar, resumo ao vivo e ações ----
