@@ -91,6 +91,13 @@ GOTCHA: ao imprimir `date`/`timestamp` com `String(x)`/JS Date, mostra -1 dia (B
 - **Sync do Consumer (concilia-mappers.ts):** não sobrescreve email/telefone do fornecedor quando o Consumer manda vazio (`COALESCE(NULLIF(excluded.x,''), atual)`).
 - **Reservas:** a **mesa é a unidade** — reservar aloca a mesa inteira; lotação por nº de mesas. `reserva_config` (jsonb na filial) tem `areas[{nome, mesas[{numero,lugares}], horaLimite, ...}]`, `semOtp`, `valorCheio/valorAtual`.
 - **CONTACORRENTE Consumer:** pagamento = CREDITO+IMPORTADO=S; saldo = sum(DEBITO) - sum(CREDITO).
+- **Endereço do pedido: `origemDoPedido(request)`, nunca `new URL(request.url).origin`.** Fora da
+  Vercel (servidor da Oracle, `deploy/oracle/`) o `request.url` vem com o endereço interno
+  (`https://localhost:3000`): link de pagamento, de OP, retorno de OAuth e redirect sairiam
+  apontando pra localhost. `@/lib/origem-pedido` lê o cabeçalho Host e dá o mesmo resultado nos
+  dois ambientes. Vale também pra base de `new URL('/caminho', ...)` em `NextResponse.redirect`.
+- **Tarefa agendada continua no `apps/web/vercel.json`** — o cron do servidor da Oracle é gerado
+  desse mesmo arquivo a cada deploy (`deploy/oracle/gerar-crontab.mjs`). Horário em UTC.
 
 ## Normas trabalhistas (o que a folha do sistema segue)
 - **Salário-família tem teto:** remuneração do mês acima de **R$ 1.980,38** NÃO recebe
