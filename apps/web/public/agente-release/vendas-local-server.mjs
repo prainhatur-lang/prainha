@@ -38307,7 +38307,25 @@ async function apiAguaDisjuntor(b, quem) {
     if (aguaCheiaDesligou(n)) return { ok: false, erro: 'O ' + nome + ' foi desligado porque a caixa está cheia: religa sozinho quando a caixa baixar.' };
     await aguaTravaCarregar();
     const tp = aguaTravaPode(n);
-    if (!tp.ok) return { ok: false, erro: tp.erro };
+    if (!tp.ok) {
+      // Religar num poço desligado pelo botão, sem vaga agora (uma bomba por válvula): antes só recusava e o
+      // poço seguia "desligado pelo botão" pra sempre — nem a mão religava, nem o sistema podia usar (dono,
+      // 10/12/2026: "apertei" / "mas nao muda a tela"). Agora o aperto LIBERA o poço: sai a marca do botão e
+      // ele fica na fila da trava, que liga quando couber. O disjuntor não é tocado aqui.
+      if ((n === 2 || n === 3) && aguaManDesligou(n) && AGUA_TRAVA.st && AGUA_TRAVA.st.p) {
+        delete AGUA_MAN.st[n];
+        AGUA_TRAVA.st.p[n] = { off: true, em: Date.now() };
+        await aguaManSalvar(); await aguaTravaSalvar();
+        const av = ('Poço ' + n + ' liberado, mas não liga agora: ' + tp.erro.split(': uma bomba')[0] + ' (uma bomba de poço por válvula aberta). O sistema liga sozinho quando couber: na vez do rodízio, quando o outro poço desligar ou quando as duas caixas pedirem água.').slice(0, 400);
+        try {
+          await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+            VALUES ('liberar_poco', ${por}, now(), ${av.slice(0, 200)}, true)`;
+        } catch { /* registro não trava a liberação */ }
+        try { aguaEvento({ tipo: 'liberar_poco', bomba: n, por: por || 'gerente', detalhe: av.slice(0, 200), dados: { outros: tp.outros, limite: tp.limite } }); } catch { /* idem */ }
+        return { ok: true, aviso: av, liberado: n, disjuntor: aguaManRetrato() };
+      }
+      return { ok: false, erro: tp.erro };
+    }
   }
   // os disjuntores aceitam uma conversa por vez: espera a leitura da rede terminar (até 20 s)
   for (let i = 0; i < 8 && AGUA_DISJ.rodando; i++) await aguaEspera(2500);
@@ -38737,7 +38755,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(OCUPADO)return;OCUPADO=true;MSG='Enviando…';MSGTOM='fraco';MSGROTA=rota;if(ULT)desenhar(ULT);
   fetch(rota,{method:'POST',headers:{'content-type':'application/json','x-garcom':TOK||''},body:JSON.stringify(corpo)}).then(function(r){return r.json()}).then(function(d){
    OCUPADO=false;if(d&&d.sem_sessao){telaEntrar();return}
-   if(d&&d.ok){MSG=certo;MSGTOM='ok'}else{MSG=(d&&d.erro)||'Não foi possível.';MSGTOM='critico'}
+   if(d&&d.ok){MSG=d.aviso||certo;MSGTOM=d.aviso?'aviso':'ok'}else{MSG=(d&&d.erro)||'Não foi possível.';MSGTOM='critico'}
    carregar()
   }).catch(function(){OCUPADO=false;MSG='Sem resposta do servidor da loja.';MSGTOM='critico';if(ULT)desenhar(ULT)})
  }
@@ -38874,6 +38892,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var lg=q.ligado;if(lg==null&&tb&&!tb.erro&&!tuVelha&&typeof tb.ligado==='boolean')lg=tb.ligado;
    var oc=OCUPADO?' disabled':'',at=' data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"',x='';
    if(q.desligado_por||q.desligado_em)x+='<div class="peq"><b>Desligada pelo botão</b>'+(q.desligado_por?' por '+esc(q.desligado_por):'')+(q.desligado_em?' às '+hora(q.desligado_em):'')+'. Fica parada até religar.</div>';
+   else if(lg===false&&d.trava&&d.trava.desligados&&d.trava.desligados.indexOf(b.id)>=0)x+='<div class="peq"><b>Liberado, aguardando a vez.</b> Só cabe uma bomba de poço por válvula aberta: o sistema liga este poço sozinho quando couber.</div>';
    if(!q.na_rede&&!q.leu&&q.tentou!==false)x+='<div class="peq">Disjuntor não encontrado na rede da loja agora: o botão pode falhar.</div>';
    if(lg===false&&emManut(b.id))x+='<div class="peq"><b>Disjuntor desligado.</b> Em manutenção: para religar, primeiro tire da manutenção.</div>';
    else if(lg===false)x+='<button type="button" class="btn2 sec" data-acao="disj-on"'+at+oc+'>Religar disjuntor</button>';
