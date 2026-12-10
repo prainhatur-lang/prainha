@@ -537,6 +537,8 @@ export async function enviarModelo(
         type: 'template',
         template: { name: nomeModelo(), language: { code: modelo.idioma || 'pt_BR' }, components },
       }),
+      // Meta parada não segura o cron (09/12/2026: estourou os 300 s).
+      signal: AbortSignal.timeout(20000),
     });
     const json = (await resp.json().catch(() => null)) as
       | { messages?: Array<{ id?: string }>; error?: { message?: string; code?: number } }

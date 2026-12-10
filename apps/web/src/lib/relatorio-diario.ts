@@ -1148,6 +1148,28 @@ async function metasDaLoja(caixaUrl: string | null): Promise<MetasKds> {
 /** A leitura do caixa não pode segurar o relatório (cron e webhook têm 60 s). */
 const PRAZO_CAIXA_MS = 9000;
 
+/**
+ * Cada parte EXTRA do relatório (ponto em aberto, escala, avaliações...) tem
+ * prazo: passou, sai sem ela, como já sai quando dá erro. 09/12/2026: o cron
+ * das 07:00 estourou os 300 s da Vercel e o resumo de 08/12 não saiu pra
+ * ninguém. Também deixa no log a parte que demorou, pra achar a próxima.
+ */
+const PRAZO_EXTRA_MS = 25000;
+async function comPrazoExtra<T>(p: Promise<T>, nome: string): Promise<T> {
+  const t0 = Date.now();
+  let relogio: ReturnType<typeof setTimeout> | undefined;
+  const prazo = new Promise<never>((_, rej) => {
+    relogio = setTimeout(() => rej(new Error(`${nome}: passou de ${PRAZO_EXTRA_MS / 1000} s`)), PRAZO_EXTRA_MS);
+  });
+  try {
+    return await Promise.race([p, prazo]);
+  } finally {
+    clearTimeout(relogio);
+    const ms = Date.now() - t0;
+    if (ms > 5000) console.warn(`[relatorio-diario] ${nome} levou ${Math.round(ms / 1000)} s`);
+  }
+}
+
 interface CxLoja {
   codigo: number;
   quem?: string | null;
@@ -1798,40 +1820,40 @@ export async function montarRelatorioFiliais(
         (async () => montarRelatorioCasa(f, dia, await metasDaLoja(f.caixa_url ?? null)))(),
         f.caixa_url?.trim() ? caixaDaLoja(f.id, dia) : Promise.resolve(null),
         // Evento de ticket é extra: se a leitura falhar, o relatório sai sem ele.
-        eventosDoDia(f.id, dia).catch(() => [] as EventoDia[]),
+        comPrazoExtra(eventosDoDia(f.id, dia), `${f.nome} eventos`).catch(() => [] as EventoDia[]),
       ]);
       // Ponto em aberto (26/10/2026, dono): também é extra — falhou, sai sem.
-      casa.pontoEmAberto = await pontoEmAbertoDaCasa(f.id, dia).catch((e) => {
+      casa.pontoEmAberto = await comPrazoExtra(pontoEmAbertoDaCasa(f.id, dia), `${f.nome} ponto em aberto`).catch((e) => {
         console.error('[relatorio-diario] ponto em aberto:', e);
         return [] as PontoAberto[];
       });
       // Banco de horas em alerta (4 meses) ou vencido (6 meses) (19/11/2026, dono) — extra: falhou, sai sem.
-      casa.bancoHorasPrazo = await bancoHorasPrazoDaCasa(f.id).catch((e) => {
+      casa.bancoHorasPrazo = await comPrazoExtra(bancoHorasPrazoDaCasa(f.id), `${f.nome} banco de horas`).catch((e) => {
         console.error('[relatorio-diario] banco de horas (prazo):', e);
         return [] as BancoHorasPrazo[];
       });
       // Contrato de experiência vencendo (05/12/2026, dono) — extra: falhou, sai sem.
-      casa.experienciaVencendo = await experienciasVencendoDaCasa(f.id, hojeBr()).catch((e) => {
+      casa.experienciaVencendo = await comPrazoExtra(experienciasVencendoDaCasa(f.id, hojeBr()), `${f.nome} experiência`).catch((e) => {
         console.error('[relatorio-diario] experiência vencendo:', e);
         return [] as ExperienciaVencendo[];
       });
       // Folga de feriado trabalhado vencendo (08/12/2026, dono) — extra: falhou, sai sem.
-      casa.feriadoFolgaVencendo = await feriadosVencendoDaCasa(f.id, hojeBr()).catch((e) => {
+      casa.feriadoFolgaVencendo = await comPrazoExtra(feriadosVencendoDaCasa(f.id, hojeBr()), `${f.nome} feriado`).catch((e) => {
         console.error('[relatorio-diario] folga de feriado:', e);
         return [] as FeriadoVencendo[];
       });
       // Saída depois das 22h (05/11/2026). Desligado no mesmo dia (dono: "não avisa nada") — AVISAR_SAIDA_DEPOIS_22.
-      casa.saidasDepoisDas22 = !AVISAR_SAIDA_DEPOIS_22 ? [] : await saidasDepoisDas22DaCasa(f.id, dia).catch((e) => {
+      casa.saidasDepoisDas22 = !AVISAR_SAIDA_DEPOIS_22 ? [] : await comPrazoExtra(saidasDepoisDas22DaCasa(f.id, dia), `${f.nome} saída 22h`).catch((e) => {
         console.error('[relatorio-diario] saída depois das 22h:', e);
         return [] as SaidaDepoisDas22[];
       });
       // Cartões na maquininha sem lançamento no sistema (05/11/2026, dono). Extra — falhou, sai sem.
-      casa.cartoesForaDoSistema = await cartoesForaDoSistemaDaCasa(f.id, dia).catch((e) => {
+      casa.cartoesForaDoSistema = await comPrazoExtra(cartoesForaDoSistemaDaCasa(f.id, dia), `${f.nome} cartões`).catch((e) => {
         console.error('[relatorio-diario] cartões fora do sistema:', e);
         return [] as CartaoForaDoSistema[];
       });
       // Documentos da empresa (26/10/2026): vencido ou vence em até 30 dias. Extra — falhou, sai sem.
-      casa.documentosVencendo = await documentosVencendoDaCasa(f.id).catch((e) => {
+      casa.documentosVencendo = await comPrazoExtra(documentosVencendoDaCasa(f.id), `${f.nome} documentos`).catch((e) => {
         console.error('[relatorio-diario] documentos:', e);
         return [] as DocVencendo[];
       });
@@ -1839,31 +1861,31 @@ export async function montarRelatorioFiliais(
       // Conta a partir de hoje (não do dia do relatório). Extra — falhou, sai sem.
       // Antes: entrou ou saiu → a escala se refaz (30/11/2026). Rede de segurança
       // pra saída/entrada que não passou pela tela. Extra — falhou, sai sem.
-      casa.escalaRefeita = await refazerEscalaDaCasa(f.id, hojeBr(), null).catch((e) => {
+      casa.escalaRefeita = await comPrazoExtra(refazerEscalaDaCasa(f.id, hojeBr(), null), `${f.nome} refazer escala`).catch((e) => {
         console.error('[relatorio-diario] refazer escala:', e);
         return undefined;
       });
-      casa.pendenciasEscala = await pendenciasEscala(f.id, hojeBr()).catch((e) => {
+      casa.pendenciasEscala = await comPrazoExtra(pendenciasEscala(f.id, hojeBr()), `${f.nome} pendências da escala`).catch((e) => {
         console.error('[relatorio-diario] pendências da escala:', e);
         return undefined;
       });
       // Avaliações públicas (01/11/2026, dono: "a média do resumo é sempre 5").
       // O ⭐ é só o QR da mesa; TripAdvisor e Google entram em linhas próprias. Extra — falhou, sai sem.
-      casa.tripadvisor = await tripadvisorDoDia(f.id, dia).catch((e) => {
+      casa.tripadvisor = await comPrazoExtra(tripadvisorDoDia(f.id, dia), `${f.nome} tripadvisor`).catch((e) => {
         console.error('[relatorio-diario] tripadvisor:', e);
         return null;
       });
-      casa.google = await googleDoDia(f.id, dia).catch((e) => {
+      casa.google = await comPrazoExtra(googleDoDia(f.id, dia), `${f.nome} google`).catch((e) => {
         console.error('[relatorio-diario] google:', e);
         return null;
       });
       // Calendário de eventos (03/11/2026, dono): de hoje até 14 dias, com status. Extra — falhou, sai sem.
-      casa.proximosEventos = await eventosNoPeriodo([f.id], hojeBr(), somaDias(hojeBr(), DIAS_PROXIMOS_EVENTOS)).catch((e) => {
+      casa.proximosEventos = await comPrazoExtra(eventosNoPeriodo([f.id], hojeBr(), somaDias(hojeBr(), DIAS_PROXIMOS_EVENTOS)), `${f.nome} calendário`).catch((e) => {
         console.error('[relatorio-diario] calendário de eventos:', e);
         return [] as EventoCalendario[];
       });
       // Dinheiro com cada portador (23/11/2026, dono). Extra — falhou, sai sem.
-      casa.portadores = await saldosDaFilial(f.id).catch((e) => {
+      casa.portadores = await comPrazoExtra(saldosDaFilial(f.id), `${f.nome} portadores`).catch((e) => {
         console.error('[relatorio-diario] portadores:', e);
         return [] as PortadorSaldo[];
       });

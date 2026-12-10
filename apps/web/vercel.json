@@ -69,6 +69,10 @@
       "schedule": "0 10 * * *"
     },
     {
+      "path": "/api/cron/relatorio-diario?repescagem=1",
+      "schedule": "20 10 * * *"
+    },
+    {
       "path": "/api/cron/reservas-do-dia",
       "schedule": "0 10 * * *"
     },
