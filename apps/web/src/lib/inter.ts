@@ -539,7 +539,25 @@ export function descricaoPixInter(texto: string): string {
     .replace(/[^\x20-\x7e]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return ascii.slice(0, 140).trim();
+  // 10/12/2026: mesmo em ASCII com 140 letras exatas o Inter voltou a recusar
+  // com PIXP72 (repasse da Mar pra E.B., 09/12 18:42, já com o corte acima no
+  // ar). Os que passam têm até ~120. Corta em 100 pra ficar longe do limite.
+  return ascii.slice(0, 100).trim();
+}
+
+/**
+ * Motivo da recusa em português de gente, tirado do corpo que o Inter devolve
+ * ({title, detail}) — em vez de jogar o JSON cru na tela. `foraDoAr` = o banco
+ * de quem recebe está indisponível (PIXIF03): não é erro nosso nem do Inter,
+ * é só tentar de novo mais tarde.
+ */
+export function motivoRecusaInter(e: InterPixRecusado): { texto: string; foraDoAr: boolean } {
+  const d = (e.detalhe ?? null) as { title?: unknown; detail?: unknown } | null;
+  const detail = d && typeof d.detail === 'string' ? d.detail.trim() : '';
+  const title = d && typeof d.title === 'string' ? d.title.trim() : '';
+  const texto = detail || title || e.message;
+  const foraDoAr = /PIXIF03|institui[cç][aã]o indispon[ií]vel/i.test(`${title} ${detail}`);
+  return { texto, foraDoAr };
 }
 
 /**

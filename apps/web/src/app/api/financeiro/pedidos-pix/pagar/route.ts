@@ -22,7 +22,7 @@ import { db, schema } from '@concilia/db';
 import { sql } from 'drizzle-orm';
 import { exigirPermApi } from '@/lib/exigir-perm';
 import { ebLiberadaNoFinanceiro } from '@/lib/eb/acesso-financeiro';
-import { consultarPagamentoPixInter, incluirPagamentoPixInter, incluirPagamentoPixInterConta, InterPixRecusado, InterSaldoErro, resolverCredenciaisInterPagamentos } from '@/lib/inter';
+import { consultarPagamentoPixInter, incluirPagamentoPixInter, incluirPagamentoPixInterConta, InterPixRecusado, InterSaldoErro, motivoRecusaInter, resolverCredenciaisInterPagamentos } from '@/lib/inter';
 import { conferirChavePix, recebedorBate } from '@/lib/pix-titular';
 import { rescisoesDasContas } from '@/lib/rh/rescisao-pix';
 import { folhaMensalDasContas } from '@/lib/rh/folha-mensal-pix';
@@ -370,11 +370,14 @@ export async function POST(req: Request) {
     if (e instanceof InterPixRecusado) {
       await atualizar({ status: 'ERRO', erro: msg.slice(0, 1000), retorno: (e.detalhe ?? null) as object | null });
       const semEscopo = e.status === 401 || e.status === 403 || /scope|escopo|invalid_client|unauthorized/i.test(msg);
+      const motivo = motivoRecusaInter(e);
       return NextResponse.json(
         {
           error: semEscopo
             ? 'O Inter não deixou: a integração de pagamentos desta casa não tem a permissão "Pagamento Pix" (escrita e leitura). Ligue no Internet Banking do Inter → Integrações. Nenhum dinheiro saiu.'
-            : `O Inter recusou o Pix. Nenhum dinheiro saiu. ${msg}`,
+            : motivo.foraDoAr
+              ? `O banco de quem recebe está fora do ar agora — não é problema do Inter nem do sistema. Nenhum dinheiro saiu. Tente de novo daqui a alguns minutos. (${motivo.texto})`
+              : `O Inter recusou o Pix. Nenhum dinheiro saiu. ${motivo.texto}`,
         },
         { status: 400 },
       );
