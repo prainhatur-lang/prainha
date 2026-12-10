@@ -34626,6 +34626,10 @@ async function initAgua() {
     ('duas_reforco_min', 20, 'Janela da medida de subida das caixas pra terceira bomba, em minutos'),
     ('duas_reforco_pts', 2, 'Subida mínima na janela (pontos %): abaixo disso liga a terceira bomba')
     ON CONFLICT (chave) DO NOTHING`;
+  // duas caixas pedindo = as duas abaixo de 70% (dono, 10/12/2026: "Abaixo de 70%"); o alarme segue no pede_agua_pct
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('duas_caixas_pct', 70, 'Térrea e intermediária abaixo disso (%) = duas caixas pedindo: abre a segunda válvula e liga o segundo poço')
+    ON CONFLICT (chave) DO NOTHING`;
   await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
     ('filtro1_lavagem_seg', 180, 'Tempo de lavagem do filtro 1, em segundos')
     ON CONFLICT (chave) DO NOTHING`;
@@ -37141,7 +37145,7 @@ async function aguaDuasPasso() {
     const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, extract(epoch FROM now() - criado_em) / 60 AS idade_min
       FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
     const maxMin = Number.isFinite(c.minutos_sem_comunicacao) ? c.minutos_sem_comunicacao : 10;
-    const pct = Number.isFinite(c.pede_agua_pct) ? c.pede_agua_pct : 40;
+    const pct = Number.isFinite(c.duas_caixas_pct) && c.duas_caixas_pct > 0 ? c.duas_caixas_pct : 70; // dono 10/12: abaixo de 70%
     const nv = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     const fr = !!u && Number(u.idade_min) <= maxMin;
     const manut = new Set(); const nomes = {};
