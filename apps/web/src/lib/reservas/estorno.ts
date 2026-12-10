@@ -7,8 +7,11 @@
 
 import { db, schema } from '@concilia/db';
 import { eq, sql } from 'drizzle-orm';
-import { refundPayment, queryPayment } from '@/lib/pagamento-online';
+import { refundPayment, queryPayment, provedorPixDoPaymentId } from '@/lib/pagamento-online';
 import { registrarAlteracoesReserva } from '@/lib/reservas/alteracoes';
+
+/** Quem negou o estorno, pro registro interno (o Pix das casas sai pela Sicredi). */
+const ONDE_ESTORNA: Record<string, string> = { cielo: 'na Cielo', rede: 'na Rede', sicredi: 'na Sicredi', inter: 'no Inter' };
 
 export interface ResultadoEstorno {
   percentual: 100 | 50 | 0;
@@ -96,7 +99,7 @@ export async function estornarReservaSePago(
       percentual === 100
         ? `estorno INTEGRAL de R$ ${valorPago.toFixed(2)} em processamento — vai voltar ${meioVolta}`
         : `estorno de 50% — R$ ${(valorPago / 2).toFixed(2)} em processamento (volta ${meioVolta}); o restante é retido`;
-    detalheInterno = `estorno de ${percentual}% (R$ ${valorEstornado.toFixed(2)}) FALHOU na Cielo (${motivo.slice(0, 90)}) — reprocesso automático diário até sair`;
+    detalheInterno = `estorno de ${percentual}% (R$ ${valorEstornado.toFixed(2)}) FALHOU ${ONDE_ESTORNA[provedorPixDoPaymentId(reserva.pagamentoId)]} (${motivo.slice(0, 90)}) — reprocesso automático diário até sair`;
   }
 
   await db

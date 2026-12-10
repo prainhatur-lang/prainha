@@ -195,9 +195,25 @@ export async function refundBancoPixPayment(
   if (r.status < 200 || r.status >= 300) {
     throw new Error(`Pix ${nomeBanco(banco)} devolução erro: ${r.status} - ${JSON.stringify(r.data).slice(0, 200)}`);
   }
-  const st = String(r.data?.status || '');
+  let st = String(r.data?.status || '');
+  let motivoDev = r.data?.motivo;
+  // O banco aceita o pedido e liquida em segundos. "Em processamento" ainda pode
+  // virar NAO_REALIZADO: espera e confere, pra reserva não ficar "estornada" sem
+  // o dinheiro ter voltado (foi o que aconteceu na Cielo — dono, 10/12/2026).
+  for (let i = 0; i < 3 && st === 'EM_PROCESSAMENTO'; i++) {
+    await new Promise((ok) => setTimeout(ok, 2000));
+    try {
+      const c = await chamar(banco, filialId, 'GET', `/pix/${p.endToEndId}/devolucao/${id}`, 'devolucao');
+      if (c.status >= 200 && c.status < 300 && c.data?.status) {
+        st = String(c.data.status);
+        motivoDev = c.data?.motivo ?? motivoDev;
+      }
+    } catch {
+      /* consulta falhou: fica com a resposta do pedido */
+    }
+  }
   return {
     status: st === 'NAO_REALIZADO' ? ('negado' as const) : ('reembolsado' as const),
-    reason: r.data?.motivo ?? st ?? null,
+    reason: motivoDev ?? st ?? null,
   };
 }

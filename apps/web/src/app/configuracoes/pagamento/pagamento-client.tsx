@@ -36,6 +36,9 @@ export interface TesteSicredi {
   erro: string | null;
   fonte: 'filial' | 'env' | null;
   certValidoAte: string | null;
+  /** Permissão de devolver Pix (estorno de reserva). Teste antigo não tem. */
+  devolucaoOk?: boolean | null;
+  devolucaoErro?: string | null;
   falta: string | null;
   ligado: boolean;
 }
@@ -563,6 +566,15 @@ function CardSicredi({ filial, podeEditar }: { filial: FilialCred; podeEditar: b
             <>Pra começar a receber, escolha <b>Sicredi</b> em “Pix por”, no quadro acima.</>
           )}
         </div>
+        {teste.devolucaoOk === true && (
+          <div className="mt-1">Devolução de Pix liberada: reserva cancelada no prazo volta sozinha pra conta do cliente.</div>
+        )}
+        {teste.devolucaoOk === false && (
+          <div className="mt-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-red-900">
+            <b>⚠️ Devolução de Pix NÃO liberada.</b> A casa recebe, mas o estorno de reserva cancelada não sai.
+            Peça à Sicredi a permissão de devolução (pix.write) nesta credencial. {teste.devolucaoErro}
+          </div>
+        )}
       </div>
     ) : (
       <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">

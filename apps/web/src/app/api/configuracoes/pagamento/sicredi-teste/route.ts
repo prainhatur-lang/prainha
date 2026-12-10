@@ -36,6 +36,11 @@ export async function POST(request: Request) {
   let ok = false;
   let erro: string | null = null;
   let certValidoAte: string | null = null;
+  // Devolução (estorno de reserva): o token precisa sair com pix.write. Só pede
+  // o token e lista os Pix da última hora — não devolve nada (dono, 10/12/2026:
+  // "quando estiver no prazo, o sistema devolve").
+  let devolucaoOk: boolean | null = null;
+  let devolucaoErro: string | null = null;
   if (!c) {
     erro = 'Credencial incompleta: precisa de Client ID, Client Secret, certificado (.cer) e chave.';
   } else {
@@ -54,6 +59,17 @@ export async function POST(request: Request) {
     } catch (e) {
       erro = e instanceof Error ? e.message : String(e);
     }
+    try {
+      const fim = new Date();
+      const inicio = new Date(fim.getTime() - 3600 * 1000);
+      const q = new URLSearchParams({ inicio: inicio.toISOString(), fim: fim.toISOString() });
+      const r = await chamarSicredi(c, 'GET', `/api/v2/pix?${q}`, process.env.SICREDI_SCOPE_DEVOLUCAO || 'pix.write pix.read');
+      devolucaoOk = r.status >= 200 && r.status < 300;
+      if (!devolucaoOk) devolucaoErro = `A Sicredi respondeu ${r.status}: ${JSON.stringify(r.data ?? r.raw ?? '').slice(0, 200)}`;
+    } catch (e) {
+      devolucaoOk = false;
+      devolucaoErro = e instanceof Error ? e.message : String(e);
+    }
   }
 
   const [f] = await db
@@ -67,6 +83,8 @@ export async function POST(request: Request) {
     erro,
     fonte: c?.fonte ?? null,
     certValidoAte,
+    devolucaoOk,
+    devolucaoErro,
     falta: await faltaPraPixBanco('sicredi', filialId),
     ligado: f?.pixProvedor === 'sicredi',
   };
