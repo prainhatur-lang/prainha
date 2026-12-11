@@ -34561,6 +34561,14 @@ async function initAgua() {
     ('pede_agua_pct', 40, 'Térrea ou intermediária abaixo disso, sem nenhum poço rodando, abre o alarme de caixa pedindo água'),
     ('minutos_pede_agua', 30, 'Minutos de caixa pedindo água sem poço rodando para abrir o alarme')
     ON CONFLICT (chave) DO NOTHING`;
+  // dono, 11/12/2026: "regular as bombas para armar agora quando chegar a 80% do volume" — a caixa passa a pedir
+  // água (poço liga) abaixo de 80%, não mais 40%. Uma vez só; depois vale o que estiver nas Configurações.
+  if ((await cfgGet('agua_pede_80_1112', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 80 WHERE chave = 'pede_agua_pct'`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('config', 'ordem do dono (11/12/2026)', 'loja', now(), 'caixa pede água (poço liga) abaixo de 80% — antes 40%', true)`;
+    await cfgSet('agua_pede_80_1112', '1');
+  }
   await sql`CREATE TABLE IF NOT EXISTS agua_alarmes (id bigserial PRIMARY KEY, codigo text NOT NULL,
     gravidade text NOT NULL, titulo text NOT NULL, detalhe text, bomba_id smallint,
     aberto_em timestamptz NOT NULL DEFAULT now(), visto_em timestamptz, visto_por text,
