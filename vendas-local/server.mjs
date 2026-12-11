@@ -38808,6 +38808,10 @@ h1{color:#0b4f63;letter-spacing:.2px}
 .ft.f-ok rect{stroke:#136336;fill:#e3f3ea}.ft.f-ok text{fill:#136336}
 .ft.f-lav rect{stroke:#b26a00;fill:#fbefd9;animation:pulsa 1.2s ease-in-out infinite}.ft.f-lav text{fill:#b26a00}
 .ft.f-crit rect{stroke:#c0302b;fill:#f8dedc}.ft.f-crit text{fill:#c0302b}
+.mg{fill:none;stroke:#6b7a7f;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}.mg.ag{stroke:#3aa3c2}
+.mg.fx{stroke:#f2fbfd;stroke-width:3;stroke-dasharray:8 14;animation:corre .7s linear infinite}
+.mgb{fill:#4a585d}.mgj{fill:none;stroke:#3aa3c2;stroke-width:4;stroke-linecap:round;stroke-dasharray:5 9;animation:corre .45s linear infinite}
+.mgp{fill:#a9dfee;stroke:#3aa3c2;stroke-width:1.5}.mgt{font-size:15px;font-weight:700;fill:#b26a00;text-anchor:middle}.mgt.s{font-weight:400;fill:#5b6f75}
 .ft.f-fut rect{stroke-dasharray:6 5;fill:#f4f8f9}.ft.f-fut text{font-weight:400}
 .ds circle{fill:#e3e9eb;stroke:#6f7d82;stroke-width:2;stroke-dasharray:4 3}.ds text{font-size:15px;fill:#5b6f75;text-anchor:end}.ds .dn{font-weight:700;fill:#14262b}
 .tq{fill:#f4f8f9}.tqb{fill:none;stroke:#5b6f75;stroke-width:3}
@@ -38828,7 +38832,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
 .pn2 .valv .btn2{display:block;width:100%;margin-top:8px}
 .bb[data-acao],.vv[data-acao]{cursor:pointer}.bb[data-acao]:hover .cp{stroke-width:5}.btq{display:block;margin-top:10px;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;text-decoration:underline;cursor:pointer}.btq:disabled{opacity:.5}
 .modosel{display:flex;gap:8px}.modosel .btn2{flex:1}.modosel .btn2:disabled{opacity:1;cursor:default}.card.modo.man{border-color:var(--warn)}
-@media(prefers-reduced-motion:reduce){.cn.fx,.bb .hl,.bb .cp,.wv,.jt,.t-up,.t-dn{animation:none!important}}
+@media(prefers-reduced-motion:reduce){.cn.fx,.bb .hl,.bb .cp,.wv,.jt,.t-up,.t-dn,.mg.fx,.mgj{animation:none!important}}
 @media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.valv{padding:11px}.valv .nm{font-size:18px}.valv .es{font-size:29px}.valv.sl .es{font-size:21px}.valvs{gap:9px}.passos{font-size:13px}.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
 </style></head><body>
@@ -39302,6 +39306,12 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var s=cano('M110 100L200 100',bo(1).on)+cano('M110 235L200 235',bo(2).on)+cano('M110 370L200 370',bo(3).on);
    s+='<path class="cn'+(nOn?' ag':'')+'" d="M200 370L200 50L285 50"/><path class="cn'+(nOn?' ag':'')+'" d="M200 325L285 325"/>';
    s+=cano('M285 50L385 50',f1)+cano('M385 50L520 50L520 120',passa1)+cano('M285 325L525 325L525 360',f2)+cano('M590 265L810 265L810 35L890 35L890 70',f4);
+   // dono, 11/12/2026: na lavagem do filtro 1 a água não vai para a caixa — aparece a mangueira jogando para fora
+   var lavF=!!F1&&(fp==='lavar'||(F1.ativo&&fp!=='filtrar')),foraF=lavF&&f1&&fp==='lavar';
+   if(lavF){var mgd='M412 31C412 6 452 2 486 14S552 34 600 20S646 12 664 26';
+    s+='<g class="mgg"><title>Lavagem do filtro 1: água saindo pela mangueira, para fora</title><path class="mg'+(foraF?' ag':'')+'" d="'+mgd+'"/>'+(foraF?'<path class="mg fx" d="'+mgd+'"/>':'')+'<rect class="mgb" x="660" y="19" width="14" height="14" rx="3" transform="rotate(35 667 26)"/>';
+    if(foraF)s+='<path class="mgj" d="M674 31Q700 40 708 84"/><path class="mgj" d="M674 31Q716 34 734 82"/><path class="mgj" d="M674 31Q690 48 686 86"/><ellipse class="mgp" cx="708" cy="90" rx="42" ry="5"/>';
+    s+='<text class="mgt" x="700" y="'+(foraF?113:62)+'">'+(foraF?'LAVANDO · água indo para fora':'LAVAGEM DO FILTRO 1')+'</text>'+(foraF?'':'<text class="mgt s" x="700" y="80">'+(f1?'válvulas girando':'sem água passando agora')+'</text>')+'</g>'}
    s+=caixa(0,CAIXAS[0],450,120,140,170,passa1)+caixa(1,CAIXAS[1],450,360,150,190,f2)+caixa(2,CAIXAS[2],815,70,150,220,f4);
    s+=valvula(1,285,50,e1)+valvula(2,285,325,e2)+filtro(385,50,'Filtro 1',{filtrar:'ok',lavar:'lav',transicao:'lav',fechado:'crit'}[fp]||'',s1)+filtro(750,265,'Filtro 2','',['carvão ativado'].concat(c2))+filtro(385,325,'Filtro 3','fut',['a instalar']);
    s+='<g class="ds"><circle cx="810" cy="150" r="13"/><text class="dn" x="788" y="146">Dosadora de cloro</text><text x="788" y="164">sem leitura no sistema</text></g>';
@@ -39312,7 +39322,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(nOn)fr.push((nOn>1?'Poços '+lg.join(' e ')+' ligados':'Poço '+lg[0]+' ligado')+(dst.length?', mandando água para a '+dst.join(' e a ')+'.':(e1==null||e2==null?'. As válvulas estão sem leitura.':'. <b class="critico">Nenhuma válvula aberta.</b>')));
    else fr.push('Nenhum poço ligado agora'+(dst.length?'. Válvula aberta: '+dst.join(' e ')+'.':'.'));
    fr.push(f4?(bo(4).amp==null?'Bomba 4 com o disjuntor ligado, mas sem leitura de corrente: não dá para afirmar daqui que está bombeando.':'Bomba 4 ligada: tirando água da térrea e mandando para a superior.'):'Bomba 4 parada: nada subindo para a superior agora.');
-   if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
+   if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea'+(foraF?': o poço segue ligado e a água sai pela mangueira, para fora':'')+'.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
    CAIXAS.forEach(function(k){var t=tend(k[0]);if(t&&t.s)fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
    if(!d.tendencia&&l)fr.push('Enchendo ou secando aparece depois de uns 10 minutos de leitura.');
    var mo=d.modo||{},mm=!!mo.manual,mz=OCUPADO?' disabled':'';
