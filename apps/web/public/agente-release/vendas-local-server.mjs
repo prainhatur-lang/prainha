@@ -34684,6 +34684,15 @@ async function initAgua() {
       VALUES ('caixa_cheia', 'ordem do dono (11/12/2026)', 'loja', now(), 'caixa cheia em 100% (antes 98%): poço desliga pelo disjuntor — LIGADO; religa abaixo de 80% (antes 90%)', true)`;
     await cfgSet('agua_cheia_100_1112', '1');
   }
+  // dono, 11/12/2026 ("Não deveria começar a encher a caixa intermediária? Tá com menos de 80"): a régua que decide para
+  // qual caixa a água vai (abrir a válvula da caixa que pede; duas pedindo = segunda válvula e segundo poço) também passa
+  // de 70% para 80%, igual ao "pede água". Uma vez só; depois vale o que estiver nas Configurações.
+  if ((await cfgGet('agua_duas_80_1112', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 80 WHERE chave = 'duas_caixas_pct'`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('config', 'ordem do dono (11/12/2026)', 'loja', now(), 'caixa abaixo de 80% pede a válvula dela (antes 70%); duas abaixo de 80% = segunda válvula e segundo poço', true)`;
+    await cfgSet('agua_duas_80_1112', '1');
+  }
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
