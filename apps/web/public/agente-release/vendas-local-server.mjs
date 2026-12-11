@@ -37160,7 +37160,12 @@ function aguaDuasDecidir(st, lei, cfg) {
   if (st.ref && L(st.ref).ligado === true && !lei.troca
     && (!cfg.ativo || !cfg.reforco || !pede || lei.abertas !== 2)) { st.sb = null; return { desligarRef: st.ref, lig }; }
   if (!cfg.ativo || lei.troca || lei.f1 || lei.conhecidas < 2) { st.boa = 0; st.sb = null; st.lento = false; return null; }
-  if (!pede) { st.boa = 0; st.sb = null; st.lento = false; return null; }
+  // dono, 11/12/2026 ("2 válvulas abertas com apenas uma bomba. Tá errado. Quando abrir a segunda válvula, tem que
+  // ligar a segunda bomba"): esta regra abriu a segunda válvula e a segunda bomba ainda não entrou → liga mesmo que
+  // uma caixa tenha passado do limite nesse meio-tempo, e sem esperar o giro da válvula.
+  const deve = !pede && lei.abertas === 2 && lig.length === 1 && !!st.abriuEm && !(st.ligEm > st.abriuEm)
+    && lei.agora - st.abriuEm < 60 * 60000;
+  if (!pede && !deve) { st.boa = 0; st.sb = null; st.lento = false; return null; }
   // o próximo da sequência do rodízio (1 → 2 → 3 → 1) depois do que já está ligado (dono, 10/12/2026)
   const base = lig.length === 1 ? lig[0] : 0;
   const livres = [1, 2, 3].filter((n) => L(n).ligado === false && !L(n).manut && L(n).livre)
@@ -37178,9 +37183,8 @@ function aguaDuasDecidir(st, lei, cfg) {
   if (lig.length === 1) {
     st.sb = null;
     if (!livres.length) return null;
-    if (st.abriuEm && lei.agora - st.abriuEm < (lei.giroMs || 0)) return null; // a válvula ainda está girando
     if (st.ligEm && lei.agora - st.ligEm < (cfg.ligarMs || 0)) return null; // tentou ligar há pouco
-    return { ligar: livres[0], lig };
+    return { ligar: livres[0], lig, deve };
   }
   if (lig.length !== 2 || !cfg.reforco || st.ref) { st.sb = null; return null; }
   // duas bombas, duas válvulas: mede a subida
@@ -37274,7 +37278,7 @@ async function aguaDuasPasso() {
     const lei = { agora, troca: !!aguaTroca, f1: !!AGUA_F1.ativo, abertas: va.abertas, conhecidas: va.conhecidas, v1: va.v1, v2: va.v2,
       terrea: fr ? nv(u.nivel_terrea) : null, inter: fr ? nv(u.nivel_intermediaria) : null, pct,
       giroMs: Math.min(300, Math.max(3, Number(c.valvula_giro_seg) || 120)) * 1000, pocos };
-    const d = aguaDuasDecidir(D.st, lei, cfg);
+    let d = aguaDuasDecidir(D.st, lei, cfg);
     const cx = 'térrea ' + lei.terrea + '% e intermediária ' + lei.inter + '%';
     const nm = (n) => nomes[n] || 'Poço ' + n;
     // sem poço pra ligar: diz na tela e em alarme por que cada um não entra (não liga nada)
@@ -37305,7 +37309,7 @@ async function aguaDuasPasso() {
       } finally { aguaTroca = null; }
       D.st.abriuEm = Date.now(); D.st.boa = 0;
       const txt = (abriu
-        ? 'Duas caixas pedindo água (' + cx + ') com só a ' + AGUA_VALVULA_NOME[o] + ' aberta: ' + AGUA_VALVULA_NOME[v] + ' aberta, a ' + AGUA_VALVULA_NOME[o] + ' segue aberta. Depois do giro liga o ' + nm(d.poco).toLowerCase() + '.'
+        ? 'Duas caixas pedindo água (' + cx + ') com só a ' + AGUA_VALVULA_NOME[o] + ' aberta: ' + AGUA_VALVULA_NOME[v] + ' aberta, a ' + AGUA_VALVULA_NOME[o] + ' segue aberta. Liga o ' + nm(d.poco).toLowerCase() + ' em seguida.'
         : 'Duas caixas pedindo água (' + cx + '): ' + AGUA_VALVULA_NOME[v] + ' não confirmou a abertura (' + ((r && r.erro) || 'sem confirmação') + '). Nada foi fechado.').slice(0, 300);
       D.st.ult = { em: Date.now(), texto: txt.slice(0, 200) };
       await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
@@ -37314,7 +37318,14 @@ async function aguaDuasPasso() {
         dados: { abrir: v, ok: abriu, ligados: d.lig, poco: d.poco } });
       if (abriu) await aguaFechar('duas_caixas');
       else await aguaAbrir('duas_caixas', 'aviso', 'Duas caixas pedindo água: a segunda válvula não abriu', txt + ' Tenta de novo em ' + Math.round(D.intervaloMs / 60000) + ' minutos.');
-    } else if (d && d.ligar) {
+      // abriu a segunda válvula → liga a segunda bomba já, na mesma passada (dono, 11/12/2026)
+      if (abriu) {
+        const l2 = Object.assign({}, lei, { agora: Date.now(), abertas: 2, conhecidas: 2, v1: true, v2: true });
+        const d2 = aguaDuasDecidir(D.st, l2, cfg);
+        d = d2 && d2.ligar ? d2 : null;
+      }
+    }
+    if (d && d.ligar) {
       const n = d.ligar;
       const txt = ('Duas caixas pedindo água (' + cx + ') e as duas válvulas abertas: ' + nm(n).toLowerCase() + ' ligado junto com o poço ' + d.lig[0] + ' — uma bomba por válvula aberta.').slice(0, 200);
       D.st.ligEm = agora;
