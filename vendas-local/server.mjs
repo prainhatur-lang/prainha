@@ -36109,6 +36109,7 @@ const aguaN = (v) => (v === null || v === undefined ? null : Number(v));
 // GET /api/agua/estado — tudo que a tela /agua mostra, lido do banco da loja.
 async function apiAguaEstado() {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  await aguaModoLer();
   const l = (await sql`SELECT * FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0];
   const bombas = await sql`SELECT * FROM agua_bombas ORDER BY id`;
   const config = await aguaCfg();
@@ -36157,6 +36158,7 @@ async function apiAguaEstado() {
     valvulas: { podeComandar: aguaTrocaPode() },
     rodizio: aguaRodizioRetrato(),
     trava: aguaTravaRetrato(),
+    modo: aguaModoRetrato(),
     duas: aguaDuasRetrato(),
     seco: aguaSecoRetrato(),
     cheia: aguaCheiaRetrato(),
@@ -37016,7 +37018,9 @@ async function aguaTravaPasso() {
     const lei = { agora, troca: !!aguaTroca, abertas: va.abertas, conhecidas: va.conhecidas, pocos,
       vez: rs ? rs.vez || 0 : 0, min: { 2: rs && rs.p && rs.p[2] ? rs.p[2].min || 0 : 0, 3: rs && rs.p && rs.p[3] ? rs.p[3].min || 0 : 0 },
       cheia: [1, 2, 3].some((n) => aguaCheiaDesligou(n)), reforco: aguaDuasReforco() };
-    const d = aguaTravaDecidir(T.st, lei, T.cfg);
+    let d = aguaTravaDecidir(T.st, lei, T.cfg);
+    // modo manual: a trava não desliga nem religa sozinha (o botão segue recusando ligar além das válvulas)
+    if (d && (await aguaModoLer())) d = null;
     const vtx = va.abertas === 1 ? 'só a ' + AGUA_VALVULA_NOME[va.v1 === true ? 1 : 2] + ' aberta' : (va.abertas === 2 ? 'as duas válvulas abertas' : 'as duas válvulas fechadas');
     const nm = (n) => nomes[n] || 'Poço ' + n;
     if (d && d.desligar) {
@@ -37161,6 +37165,7 @@ async function aguaDuasSalvar() {
 }
 async function aguaDuasPasso() {
   if (!aguaTrocaPode() || !aguaPronta) return;
+  if (await aguaModoLer()) return; // modo manual: não abre válvula nem liga poço sozinho
   const D = AGUA_DUAS;
   try {
     await aguaDuasCarregar();
@@ -37535,6 +37540,7 @@ async function aguaRodizioCarregar() {
 }
 async function aguaRodizioPasso() {
   if (!aguaTrocaPode() || !aguaPronta) return;
+  if (await aguaModoLer()) return; // modo manual: o rodízio não comanda
   const R = AGUA_ROD;
   try {
     await aguaRodizioCarregar();
@@ -38121,6 +38127,9 @@ async function aguaCheiaPasso(podeMandar) {
     // a troca automática usa a TROCA de sempre (abre o destino, espera girar, fecha a outra); não entra com
     // outra troca em andamento nem com o filtro 1 lavando
     cfg.troca = cfg.trocaLigada && aguaTrocaPode() && !aguaTroca && !AGUA_F1.ativo;
+    // modo manual: caixa cheia só avisa — não desliga, não religa e não troca válvula
+    const modoManual = await aguaModoLer();
+    if (modoManual) { cfg.troca = false; podeMandar = false; }
     const agora = Date.now();
     const u = (await sql`SELECT nivel_terrea, nivel_intermediaria, nivel_superior, corrente_1, corrente_2, corrente_3, corrente_4,
         extract(epoch FROM criado_em) * 1000 AS em_ms, extract(epoch FROM now() - criado_em) / 60 AS idade_min
@@ -38171,6 +38180,7 @@ async function aguaCheiaPasso(podeMandar) {
             if (resto.length && cfg.ativo && a.valv === true && cmd.length) det += (nomes[resto[0]] || 'Poço ' + resto[0]) + ' o sistema não desliga sozinho: use o botão Desligar dele ou o quadro. ';
             det += 'Se a chave do poço estiver em Manual na porta do quadro, volte para Automático. Confira a boia desta caixa.';
           }
+          if (modoManual && k !== 'superior') det = det.replace(/O sistema vai [^.]*\. (Se a troca não der certo, este aviso continua aberto\. )?/, 'Modo MANUAL ligado: o sistema não desliga nem troca a válvula sozinho — desligue a bomba pelo botão ou mande a água para a outra caixa. ');
           await aguaAbrir('cheia_' + k, 'critico', 'Caixa ' + nm + ' cheia e bomba ainda ligada', det);
         } else if (a.fecha) {
           await aguaFechar('cheia_' + a.fecha);
@@ -38303,6 +38313,42 @@ function aguaManRetrato() {
     }),
   };
 }
+// ---- MODO MANUAL / AUTOMÁTICO PELO SISTEMA (dono, 10/12/2026) ----
+// "Deveria existir um automático pelo sistema, não físico, em que a gente clicasse [...] que a gente pudesse
+// habilitar ou desabilitar qualquer bomba, abrir válvula, fechar uma válvula desde que esteja outra aberta."
+// Manual: rodízio, duas caixas, trava e caixa cheia NÃO mandam comando em disjuntor nem em válvula — quem manda
+// é a pessoa, pelos botões. Continuam valendo no Manual: proteção de bomba a seco, nunca as duas válvulas
+// fechadas, uma bomba de poço por válvula aberta (no botão) e todos os avisos. Nasce em Automático.
+const AGUA_MODO = { manual: false, por: '', em: 0, lido: false };
+async function aguaModoLer() {
+  if (!AGUA_MODO.lido) {
+    try {
+      const j = JSON.parse((await cfgGet('agua_modo', '')) || '{}');
+      AGUA_MODO.manual = j.manual === true; AGUA_MODO.por = String(j.por || ''); AGUA_MODO.em = Number(j.em) || 0;
+      AGUA_MODO.lido = true;
+    } catch (e) { console.error('[agua] modo manual/automático:', e && e.message); }
+  }
+  return AGUA_MODO.manual === true;
+}
+function aguaModoRetrato() { return { manual: AGUA_MODO.manual === true, por: AGUA_MODO.por || null, em: AGUA_MODO.em ? new Date(AGUA_MODO.em).toISOString() : null }; }
+async function apiAguaModo(b, quem) {
+  if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
+  if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
+  if (!b || !Object.prototype.hasOwnProperty.call(b, 'manual')) return { ok: false, erro: 'Informe o modo.' };
+  const manual = b.manual === true || b.manual === 1 || b.manual === '1';
+  const por = String(quem || '').slice(0, 60);
+  const em = Date.now();
+  await cfgSet('agua_modo', JSON.stringify({ manual, por, em }));
+  AGUA_MODO.manual = manual; AGUA_MODO.por = por; AGUA_MODO.em = em; AGUA_MODO.lido = true;
+  const txt = manual ? 'Modo MANUAL: o sistema parou de ligar e desligar bomba e de trocar válvula sozinho.' : 'Modo AUTOMÁTICO: o sistema voltou a comandar bombas e válvulas sozinho.';
+  try {
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, executado_em, resultado, ok)
+      VALUES (${manual ? 'modo_manual' : 'modo_auto'}, ${por}, now(), ${txt}, true)`;
+  } catch { /* registro não trava a troca de modo */ }
+  try { aguaEvento({ tipo: 'modo', por: por || 'gerente', detalhe: txt, dados: { manual } }); } catch { /* idem */ }
+  if (manual) { try { await aguaFechar('duas_sem_poco'); await aguaFechar('duas_caixas'); } catch { /* avisos da regra parada */ } }
+  return { ok: true, modo: aguaModoRetrato() };
+}
 async function apiAguaDisjuntor(b, quem) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
@@ -38318,7 +38364,8 @@ async function apiAguaDisjuntor(b, quem) {
     const r = await sql`SELECT manutencao_desde FROM agua_bombas WHERE id=${n}`;
     if (r[0] && r[0].manutencao_desde) return { ok: false, erro: 'O ' + nome + ' está em manutenção. Tire da manutenção antes de religar.' };
     if (aguaSecoFora(n)) return { ok: false, erro: 'O ' + nome + ' foi desligado pela proteção de bomba a seco. Confira o poço e use o botão Liberar.' };
-    if (aguaCheiaDesligou(n)) return { ok: false, erro: 'O ' + nome + ' foi desligado porque a caixa está cheia: religa sozinho quando a caixa baixar.' };
+    const modoManual = await aguaModoLer();
+    if (aguaCheiaDesligou(n) && !modoManual) return { ok: false, erro: 'O ' + nome + ' foi desligado porque a caixa está cheia: religa sozinho quando a caixa baixar.' };
     await aguaTravaCarregar();
     const tp = aguaTravaPode(n);
     if (!tp.ok) {
@@ -38326,7 +38373,7 @@ async function apiAguaDisjuntor(b, quem) {
       // poço seguia "desligado pelo botão" pra sempre — nem a mão religava, nem o sistema podia usar (dono,
       // 10/12/2026: "apertei" / "mas nao muda a tela"). Agora o aperto LIBERA o poço: sai a marca do botão e
       // ele fica na fila da trava, que liga quando couber. O disjuntor não é tocado aqui.
-      if ((n === 2 || n === 3) && aguaManDesligou(n) && AGUA_TRAVA.st && AGUA_TRAVA.st.p) {
+      if ((n === 2 || n === 3) && aguaManDesligou(n) && AGUA_TRAVA.st && AGUA_TRAVA.st.p && !modoManual) {
         delete AGUA_MAN.st[n];
         AGUA_TRAVA.st.p[n] = { off: true, em: Date.now() };
         await aguaManSalvar(); await aguaTravaSalvar();
@@ -38353,8 +38400,11 @@ async function apiAguaDisjuntor(b, quem) {
   } finally { AGUA_DISJ.rodando = false; }
   const tq = AGUA_TRAVA.st && AGUA_TRAVA.st.p ? AGUA_TRAVA.st.p[n] : null;
   if (tq && tq.off) { tq.off = false; tq.em = 0; await aguaTravaSalvar(); } // mexeram à mão: vale a mão
-  if (ligar) delete AGUA_MAN.st[n];
-  else {
+  if (ligar) {
+    delete AGUA_MAN.st[n];
+    // religado à mão (modo manual) com a marca da caixa cheia: a marca sai, vale a mão
+    const cm = AGUA_CHEIA.st && AGUA_CHEIA.st.p ? AGUA_CHEIA.st.p[n] : null; if (cm && cm.off) { cm.off = false; await aguaCheiaSalvar(); }
+  } else {
     AGUA_MAN.st[n] = { off: true, por, em: Date.now() };
     // desligado no botão: as automações largam esse disjuntor (não religam sozinhas)
     const rp = AGUA_ROD.st && AGUA_ROD.st.p ? AGUA_ROD.st.p[n] : null; if (rp && rp.off) rp.off = null;
@@ -38716,6 +38766,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
 .leg i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px;vertical-align:-1px}
 .agora{margin:10px 0 0;padding-left:20px;font-size:16px}.agora li{margin:4px 0}
 .pn2 .valv .btn2{display:block;width:100%;margin-top:8px}
+.bb[data-acao],.vv[data-acao]{cursor:pointer}.bb[data-acao]:hover .cp{stroke-width:5}.btq{display:block;margin-top:10px;padding:0;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;text-decoration:underline;cursor:pointer}.btq:disabled{opacity:.5}
+.modosel{display:flex;gap:8px}.modosel .btn2{flex:1}.modosel .btn2:disabled{opacity:1;cursor:default}.card.modo.man{border-color:var(--warn)}
 @media(prefers-reduced-motion:reduce){.cn.fx,.bb .hl,.bb .cp,.wv,.jt,.t-up,.t-dn{animation:none!important}}
 @media(max-width:860px){.g57,.g11{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:520px){.valv{padding:11px}.valv .nm{font-size:18px}.valv .es{font-size:29px}.valv.sl .es{font-size:21px}.valvs{gap:9px}.passos{font-size:13px}.bombas{grid-template-columns:minmax(0,1fr)}.pct{font-size:24px}.tanque{height:140px}.wrap{padding:14px 12px 32px}h1{font-size:29px}.cx-nome{font-size:17px}.caixas{gap:9px}}
@@ -38899,6 +38951,8 @@ h1{color:#0b4f63;letter-spacing:.2px}
   if(a==='troca-on'){if(!confirm('LIGAR a troca automática? Com a térrea ou a intermediária cheia e ainda recebendo água, o sistema manda a água para a outra caixa sozinho: abre a válvula de destino, espera girar e só então fecha a outra.'))return;mandar('/api/agua/cheia',{troca:true},'Troca automática de caixa: ligada.');return}
   if(a==='troca-off'){if(!confirm('DESLIGAR a troca automática? Com a caixa cheia o sistema volta a só avisar; a troca fica pelo botão.'))return;mandar('/api/agua/cheia',{troca:false},'Troca automática de caixa: desligada.');return}
   if(a==='rod-on'){if(!confirm('LIGAR o rodízio dos poços 2 e 3? A partir de agora o sistema liga e desliga os disjuntores desses dois poços sozinho: deixa um ligado por vez e troca quando a bomba para. O poço 1 fica como está.'))return;mandar('/api/agua/rodizio',{ativo:true},'Rodízio ligado.');return}
+  if(a==='modo-manual'){if(!confirm('Passar para MANUAL?\\n\\nO sistema para de ligar e desligar bomba e de trocar válvula sozinho: rodízio, duas caixas pedindo água e caixa cheia deixam de agir. Quem liga, desliga e abre válvula é você, pelos botões.\\n\\nContinuam valendo: proteção de bomba a seco, nunca as duas válvulas fechadas e uma bomba de poço por válvula aberta.'))return;mandar('/api/agua/modo',{manual:true},'Modo MANUAL ligado: o sistema não comanda mais sozinho.');return}
+  if(a==='modo-auto'){if(!confirm('Voltar para AUTOMÁTICO?\\n\\nO sistema volta a ligar e desligar os poços e a trocar válvula sozinho, pelas regras ligadas nas Configurações. Bomba desligada pelo botão continua parada até alguém religar.'))return;mandar('/api/agua/modo',{manual:false},'Modo AUTOMÁTICO ligado.');return}
   if(a==='rod-off'){if(!confirm('Desligar o rodízio? O sistema religa o disjuntor que ele tinha desligado pela vez e para de comandar.'))return;mandar('/api/agua/rodizio',{ativo:false},'Rodízio desligado.');return}
   if(a==='rod-fixo'){var rf=Number(b.getAttribute('data-poco'));if(!confirm(rf?'Fixar o poço '+rf+'? O outro fica desligado até você voltar a revezar.':'Voltar a revezar os poços 1, 2 e 3?'))return;mandar('/api/agua/rodizio',{fixo:rf},rf?'Poço '+rf+' fixado.':'Revezando.');return}
   if(a==='rod-destravar'){var rd=Number(b.getAttribute('data-poco'));if(!confirm('Destravar o poço '+rd+'? O rodízio volta a tentar ligar esse poço. Só destrave depois de conferir o poço.'))return;mandar('/api/agua/rodizio',{destravar:rd},'Poço '+rd+' destravado.');return}
@@ -39004,7 +39058,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var lg=q.ligado;if(lg==null&&tb&&!tb.erro&&!tuVelha&&typeof tb.ligado==='boolean')lg=tb.ligado;
    var oc=OCUPADO?' disabled':'',at=' data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"',x='';
    if(q.desligado_por||q.desligado_em)x+='<div class="peq"><b>Desligada pelo botão</b>'+(q.desligado_por?' por '+esc(q.desligado_por):'')+(q.desligado_em?' às '+hora(q.desligado_em):'')+'. Fica parada até religar.</div>';
-   else if(lg===false&&d.trava&&d.trava.desligados&&d.trava.desligados.indexOf(b.id)>=0)x+='<div class="peq"><b>Liberado, aguardando a vez.</b> Só cabe uma bomba de poço por válvula aberta: o sistema liga este poço sozinho quando couber.</div>';
+   else if(lg===false&&d.trava&&d.trava.desligados&&d.trava.desligados.indexOf(b.id)>=0)x+=(d.modo&&d.modo.manual?'<div class="peq"><b>Modo manual:</b> o sistema não liga este poço sozinho. Use o Religar quando houver válvula para ele.</div>':'<div class="peq"><b>Liberado, aguardando a vez.</b> Só cabe uma bomba de poço por válvula aberta: o sistema liga este poço sozinho quando couber.</div>');
    if(!q.na_rede&&!q.leu&&q.tentou!==false)x+='<div class="peq">Disjuntor não encontrado na rede da loja agora: o botão pode falhar.</div>';
    if(lg===false&&emManut(b.id))x+='<div class="peq"><b>Disjuntor desligado.</b> Em manutenção: para religar, primeiro tire da manutenção.</div>';
    else if(lg===false)x+='<button type="button" class="btn2 sec" data-acao="disj-on"'+at+oc+'>Religar disjuntor</button>';
@@ -39147,7 +39201,13 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else if(emManut(b.id)){r='Em manutenção'}
    else if(tb&&!tb.erro&&tb.online===false){t='crit';r='Disjuntor fora do ar'}
    else if(!l&&!tv&&!(tb&&!tb.erro&&typeof tb.ligado==='boolean')){t='sl';r='Sem leitura'}
-   return {t:t,r:r,amp:amp,on:on,tb:tb}}
+   return {t:t,r:r,amp:amp,on:on,tb:tb,w:(tv&&tb.potenciaW!=null&&isFinite(Number(tb.potenciaW)))?Number(tb.potenciaW):null}}
+  // tocar na bomba do desenho = mesmo comando do botão Desligar / Religar (dono, 10/12/2026); bloqueada (em manutenção) não responde ao toque
+  function acDisj(id){var dj=d.disjuntor,i,q=null,b=null;if(!dj||!dj.pode||OCUPADO)return null;for(i=0;i<dj.bombas.length;i++)if(dj.bombas[i].bomba===id)q=dj.bombas[i];for(i=0;i<d.bombas.length;i++)if(d.bombas[i].id===id)b=d.bombas[i];if(!q||!b)return null;
+   var tb=tbRede(b,tuB(id)),lg=q.ligado;if(lg==null&&tb&&!tb.erro&&!tuVelha&&typeof tb.ligado==='boolean')lg=tb.ligado;
+   if(lg===false&&emManut(id))return null;return {a:lg===false?'disj-on':'disj-off',nome:b.nome}}
+  function bloq(b){var i,m=null,a=d.manutencao||[];for(i=0;i<a.length;i++)if(a[i].bomba===b.id)m=a[i];var at=' data-bomba="'+b.id+'" data-nome="'+esc(b.nome)+'"'+(OCUPADO?' disabled':'');
+   return m?'<div class="peq" style="margin-top:6px"><span class="tag aviso">Bloqueada</span> desde '+hora(m.desde)+(m.por?', por '+esc(m.por):'')+(m.motivo?' · '+esc(m.motivo):'')+'</div><button type="button" class="btq" data-acao="manut-off"'+at+'>Desbloquear</button>':'<button type="button" class="btq" data-acao="manut-on"'+at+'>Bloquear esta bomba</button>'}
   function painel(){
    var B={},e1=vE(1),e2=vE(2),tr=d.troca&&d.troca.ativa?d.troca:null,pode=!!(d.valvulas&&d.valvulas.podeComandar);
    d.bombas.forEach(function(b){B[b.id]=estB(b)});
@@ -39156,8 +39216,11 @@ h1{color:#0b4f63;letter-spacing:.2px}
    function tend(k){var t=d.tendencia,m={nivelTerrea:'terrea',nivelIntermediaria:'intermediaria',nivelSuperior:'superior'}[k],v=t?t[m]:null;if(v==null)return null;return {v:v,min:t.minutos,s:v>=0.5?1:(v<=-0.5?-1:0)}}
    function cano(p,flui){return '<path class="cn'+(flui?' ag':'')+'" d="'+p+'"/>'+(flui?'<path class="cn fx" d="'+p+'"/>':'')}
    function bomba(i,x,y,nome){var s=bo(i),bl='';[0,120,240].forEach(function(g){bl+='<path d="M'+x+' '+y+'L'+x+' '+(y-19)+'" transform="rotate('+g+' '+x+' '+y+')"/>'});
-    return '<g class="bb b-'+s.t+'"><circle class="cp" cx="'+x+'" cy="'+y+'" r="30"/><g class="hl" style="transform-origin:'+x+'px '+y+'px">'+bl+'</g><circle class="mi" cx="'+x+'" cy="'+y+'" r="6"/><text class="tn" x="'+x+'" y="'+(y+52)+'">'+nome+'</text><text class="ts" x="'+x+'" y="'+(y+71)+'">'+esc(s.r)+(s.on&&s.amp!=null?' · '+n1(s.amp)+' A':'')+'</text></g>'}
-   function valvula(n,x,y,v){return '<g class="vv '+(v==null?'v-sl':(v?'v-ab':'v-fe'))+'"><path d="M'+(x-18)+' '+(y-14)+'L'+(x+18)+' '+(y+14)+'L'+(x+18)+' '+(y-14)+'L'+(x-18)+' '+(y+14)+'Z"/>'+(v===false?'<path class="bar" d="M'+x+' '+(y-20)+'L'+x+' '+(y+20)+'"/>':'')+'<text class="tn" x="'+x+'" y="'+(y-24)+'">V'+n+'</text><text class="ts" x="'+x+'" y="'+(y+36)+'">'+(v==null?'sem leitura':(v?'ABERTA':'FECHADA'))+'</text></g>'}
+    var ac=acDisj(i);
+    return '<g class="bb b-'+s.t+'"'+(ac?' data-acao="'+ac.a+'" data-bomba="'+i+'" data-nome="'+esc(ac.nome)+'"':'')+'><title>'+(ac?(ac.a==='disj-on'?'Toque para ligar':'Toque para desligar'):(emManut(i)?'Bloqueada':''))+'</title><circle class="cp" cx="'+x+'" cy="'+y+'" r="30"/><g class="hl" style="transform-origin:'+x+'px '+y+'px">'+bl+'</g><circle class="mi" cx="'+x+'" cy="'+y+'" r="6"/><text class="tn" x="'+x+'" y="'+(y+52)+'">'+nome+'</text><text class="ts" x="'+x+'" y="'+(y+71)+'">'+esc(s.r)+(s.on&&s.amp!=null?' · '+n1(s.amp)+' A':'')+'</text>'+(s.on&&s.w!=null?'<text class="ts" x="'+x+'" y="'+(y+89)+'">'+Math.round(s.w)+' W</text>':'')+'</g>'}
+   // tocar na válvula: fechada abre (a outra continua aberta); aberta fecha, só se a outra estiver aberta — nunca as duas fechadas (dono, 10/12/2026)
+   function valvula(n,x,y,v){var o=n===1?e2:e1,va=(!pode||OCUPADO||tr||v==null)?null:(v===false?'abrir-tb-v'+n:(o===true?'abrir-v'+(3-n):null));
+    return '<g class="vv '+(v==null?'v-sl':(v?'v-ab':'v-fe'))+'"'+(va?' data-acao="'+va+'"':'')+'><title>'+(va?(v===false?'Toque para abrir':'Toque para fechar'):(v===true&&o!==true?'É a única aberta: não fecha':''))+'</title><rect x="'+(x-24)+'" y="'+(y-22)+'" width="48" height="44" fill="transparent" stroke="none"/><path d="M'+(x-18)+' '+(y-14)+'L'+(x+18)+' '+(y+14)+'L'+(x+18)+' '+(y-14)+'L'+(x-18)+' '+(y+14)+'Z"/>'+(v===false?'<path class="bar" d="M'+x+' '+(y-20)+'L'+x+' '+(y+20)+'"/>':'')+'<text class="tn" x="'+x+'" y="'+(y-24)+'">V'+n+'</text><text class="ts" x="'+x+'" y="'+(y+36)+'">'+(v==null?'sem leitura':(v?'ABERTA':'FECHADA'))+'</text></g>'}
    // dono, 10/12/2026: filtros, carvão ativado e dosadora de cloro também no desenho, com o que cada um indica
    function filtro(x,y,nome,cls,subs,cima){var q='<g class="ft'+(cls?' f-'+cls:'')+'"><rect x="'+(x-38)+'" y="'+(y-19)+'" width="76" height="38" rx="8"/><text x="'+x+'" y="'+(y+5)+'">'+nome+'</text>';
     (subs||[]).forEach(function(t,i){q+='<text x="'+x+'" y="'+(y+36+i*17)+'">'+t+'</text>'});if(cima)q+='<text x="'+x+'" y="'+(y-27)+'">'+cima+'</text>';return q+'</g>'}
@@ -39191,13 +39254,17 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
    CAIXAS.forEach(function(k){var t=tend(k[0]);if(t&&t.s)fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
    if(!d.tendencia&&l)fr.push('Enchendo ou secando aparece depois de uns 10 minutos de leitura.');
-   var q='<div class="card"><div class="vt"><h2>Como está agora</h2><div class="leg"><span><i style="background:#1f8a4c"></i>ligada</span><span><i style="background:#9aa7ab"></i>desligada</span><span><i style="background:#c0302b"></i>parada por problema</span><span><i style="background:#3aa3c2;border-radius:2px"></i>água passando</span></div></div>';
+   var mo=d.modo||{},mm=!!mo.manual,mz=OCUPADO?' disabled':'';
+   var q='<div class="card modo'+(mm?' man':'')+'"><div class="vt"><h2>Quem comanda</h2><span class="tag '+(mm?'aviso':'ok')+'">'+(mm?'MANUAL':'AUTOMÁTICO')+'</span></div>'
+    +(pode?'<div class="modosel"><button type="button" class="btn2'+(mm?' sec':'')+'" data-acao="modo-auto"'+(mm?mz:' disabled')+'>Automático</button><button type="button" class="btn2'+(mm?'':' sec')+'" data-acao="modo-manual"'+(mm?' disabled':mz)+'>Manual</button></div>':'')
+    +'<div class="peq" style="margin-top:10px">'+(mm?'<b>Você comanda.</b> O sistema não liga nem desliga bomba e não troca válvula sozinho'+(mo.em?' (desde '+hora(mo.em)+(mo.por?', '+esc(mo.por):'')+')':'')+'. Use os botões das bombas e das válvulas aqui embaixo. Seguem valendo: proteção de bomba a seco, nunca as duas válvulas fechadas e uma bomba de poço por válvula aberta.':'<b>O sistema comanda</b> os poços 2 e 3 e as válvulas pelas regras ligadas nas Configurações. Os botões continuam funcionando. Para comandar tudo na mão, sem o sistema mexer, passe para Manual.')+'</div></div>';
+   q+='<div class="card"><div class="vt"><h2>Como está agora</h2><div class="leg"><span><i style="background:#1f8a4c"></i>ligada</span><span><i style="background:#9aa7ab"></i>desligada</span><span><i style="background:#c0302b"></i>parada por problema</span><span><i style="background:#3aa3c2;border-radius:2px"></i>água passando</span></div></div>';
    q+='<div class="esq"><svg viewBox="0 0 1000 585" role="img" aria-label="Esquema da água: poços, válvulas, bomba 4 e caixas">'+s+'</svg></div><ul class="agora">'+fr.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul></div>';
    if(MSG)q+='<div class="card"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
    // bombas: ligar e desligar pelo disjuntor, como já era
-   q+='<div class="card"><h2>Bombas — ligar e desligar</h2><div class="peq" style="margin:-4px 0 10px">O botão age no disjuntor da bomba, pela rede da loja. Desligada pelo botão fica parada até alguém religar.</div><div class="bombas">';
+   q+='<div class="card"><h2>Bombas — ligar e desligar</h2><div class="peq" style="margin:-4px 0 10px">O botão age no disjuntor da bomba, pela rede da loja. Desligada pelo botão fica parada até alguém religar. <b>Também dá para tocar na bomba, no desenho,</b> para ligar ou desligar. Bloqueada não liga por toque, por botão nem sozinha, até desbloquear.</div><div class="bombas">';
    d.bombas.forEach(function(b){var e=bo(b.id),tg={on:'ok',crit:'critico',off:'fraco',sl:'fraco'}[e.t],bt=botDisj(b,e.tb);
-    q+='<div class="bomba l-'+tg+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+tg+'">'+esc(e.r)+'</span></div><div class="amp">'+n1(e.amp)+' A</div>'+semAgua(b)+(bt||'<div class="peq">Sem comando pelo sistema nesta bomba: só no quadro.</div>')+'</div>'});
+    q+='<div class="bomba l-'+tg+'"><div class="linha"><b>'+esc(b.nome)+'</b><span class="tag '+tg+'">'+esc(e.r)+'</span></div><div class="amp">'+n1(e.amp)+' A'+(e.w!=null?' <small style="font-size:15px;font-weight:600;color:var(--muted)">· '+Math.round(e.w)+' W</small>':'')+'</div>'+semAgua(b)+(bt||'<div class="peq">Sem comando pelo sistema nesta bomba: só no quadro.</div>')+bloq(b)+'</div>'});
    q+='</div></div>';
    // válvulas: uma, a outra ou as duas — nunca as duas fechadas
    var sit=['fraco','Sem leitura'];if(tr)sit=['aviso','Comando em andamento'];else if(e1!=null&&e2!=null)sit=e1&&e2?['ok','As duas abertas']:(e1||e2?['ok','Uma aberta e uma fechada']:['critico','As duas fechadas']);
@@ -39213,7 +39280,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(tr)q+='<div class="troca"><div class="geral aviso">'+(tr.fase==='girar'?'Faltam '+tr.faltaSeg+' s de giro da V'+tr.destino:(tr.fase==='fechar'?'Fechando a V'+(3-tr.destino):(tr.fase==='abrir'?'Abrindo a V'+tr.destino:'Lendo as válvulas')))+'</div>'+(tr.erro?'<div style="margin-top:8px;font-size:14px"><b class="critico">Tentando de novo: '+esc(tr.erro)+'</b></div>':'')+'</div>';
    var vc=(d.comandos||[]).filter(function(x){return String(x.tipo).indexOf('abrir_')===0})[0];
    if(vc&&vc.resultado&&!tr)q+='<div class="nota">Último comando de válvula, '+hora(vc.em)+(vc.por?', '+esc(vc.por):'')+': <b class="'+(vc.ok?'ok':'critico')+'">'+esc(vc.resultado)+'</b></div>';
-   q+='<div class="peq" style="margin-top:8px">'+(pode?'Pode ficar uma aberta ou as duas; nunca as duas fechadas — o sistema sempre abre uma antes de fechar a outra. Com as duas abertas entram até duas bombas de poço (uma por válvula). Se a troca automática da caixa cheia estiver ligada, a caixa que encher tem a válvula dela fechada pelo sistema. Precisa de internet.':'Esta loja não comanda as válvulas pelo sistema.')+'</div></div>';
+   q+='<div class="peq" style="margin-top:8px">'+(pode?'<b>Também dá para tocar na válvula, no desenho:</b> fechada abre, aberta fecha (só fecha se a outra estiver aberta). Pode ficar uma aberta ou as duas; nunca as duas fechadas — o sistema sempre abre uma antes de fechar a outra. Com as duas abertas entram até duas bombas de poço (uma por válvula). Se a troca automática da caixa cheia estiver ligada, a caixa que encher tem a válvula dela fechada pelo sistema. Precisa de internet.':'Esta loja não comanda as válvulas pelo sistema.')+'</div></div>';
    return q}
   var cu=document.getElementById('placa-url'),foco=!!cu&&document.activeElement===cu,dig=foco?cu.value:null;
   // altura das caixas: o que está sendo digitado não some no redesenho
@@ -40175,6 +40242,14 @@ const server = http.createServer(async (req, res) => {
       const b = (await readBody(req)) || {};
       if (p === '/api/agua/config') return res.end(JSON.stringify(await apiAguaConfig(b, g.nome || g.login)));
       return res.end(JSON.stringify(await aguaPlacaComando(String(b.acao || ''), g.nome || g.login, 'loja')));
+    }
+    // modo Manual / Automático da água — só gerente, só POST
+    if (p === '/api/agua/modo') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const g = await gerenteDaRequisicao(req, u);
+      if (!g) return res.end(JSON.stringify({ ok: false, sem_sessao: true, erro: 'entre como gerente' }));
+      if (req.method !== 'POST') return res.end(JSON.stringify({ ok: false, erro: 'use POST' }));
+      return res.end(JSON.stringify(await apiAguaModo((await readBody(req)) || {}, g.nome || g.login)));
     }
     // rodízio dos poços pelos disjuntores — só gerente, só POST
     if (p === '/api/agua/rodizio') {
