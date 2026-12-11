@@ -37715,6 +37715,9 @@ function aguaSecoDecidir(st, lei, cfg, agora) {
       s.lido = l.em;
       if (l.ligado === true && s.off) { s.off = false; s.ate = 0; } // ligaram à mão: vale a mão (segue vigiando)
       const roda = l.ligado === true && l.amp != null && l.amp > cfg.zero;
+      // dono, 11/12/2026: desligaram à mão um poço que rodava sem água — conta como desligado pela proteção (fica acusado e é testado depois da espera)
+      if (!roda && cfg.ativo && l.manda && !l.manut && l.ligado === false && !s.off && (s.al || (s.baixaDesde && l.em - s.baixaDesde >= cfg.segMs / 2))) {
+        s.off = true; s.tent = (s.tent || 0) + 1; s.ate = agora + cfg.esperaMs; s.trav = s.tent >= cfg.maxTent; }
       if (!roda) { s.desde = 0; s.baixaDesde = 0; s.boaDesde = 0; s.al = false; } // parou: o aviso do poço sem comando sai
       else {
         if (!s.desde) s.desde = l.em;
@@ -37802,6 +37805,26 @@ async function aguaSecoPasso() {
       }
     }
     S.lei = lei;
+    // dono, 11/12/2026: poço acusado de rodar sem água quando a proteção só avisava e desligado à mão — uma vez só, recupera
+    // pelo registro: fica acusado (vermelho) e entra na fila do teste depois da espera.
+    if (cfg.ativo && !S.st.rec) {
+      const ev = await sql`SELECT DISTINCT ON (bomba) bomba, dados FROM agua_eventos
+        WHERE tipo = 'poco_seco' AND criado_em > now() - interval '12 hours' ORDER BY bomba, criado_em DESC`;
+      let todas = true;
+      for (const e of ev) {
+        const n = Number(e.bomba); const l = lei[n];
+        if (!AGUA_SECO_POCOS.includes(n) || !l) continue;
+        if (!l.fresca) { todas = false; continue; }
+        let d = e.dados; if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = null; } }
+        if (!S.st.p[n]) S.st.p[n] = { lido: 0, desde: 0, baixaDesde: 0, boaDesde: 0, off: false, ate: 0, tent: 0, trav: false, al: false };
+        const s = S.st.p[n];
+        if (d && d.desligou === false && l.manda && !l.manut && l.ligado === false && !s.off && !s.tent) {
+          s.off = true; s.tent = 1; s.ate = agora + cfg.esperaMs; mexeu = true;
+          aguaEvento({ tipo: 'poco_seco', bomba: n, por: 'proteção a seco', detalhe: 'Rodou sem água e foi desligado à mão: fica acusado e o sistema testa depois da espera.', dados: { desligou: true, recuperado: true, tentativa: 1 } });
+        }
+      }
+      if (todas) S.st.rec = 1;
+    }
     const medida = (a) => (a.amp == null ? '?' : String(a.amp).replace('.', ',')) + ' A' + (a.w == null ? '' : ' e ' + Math.round(a.w) + ' W');
     for (const a of aguaSecoDecidir(S.st, lei, cfg, agora)) {
       const n = a.seco || a.religar; const nm = nomes[n] || 'Poço ' + n; const s = S.st.p[n];
