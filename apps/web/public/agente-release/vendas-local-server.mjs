@@ -39260,7 +39260,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else if(b.falha){t='crit';r='Desarmada'}
    else if(on){t='on';r=amp==null?'Ligada · sem leitura de corrente':'Ligada'}
    // dono, 11/12/2026: poço que parou por falta de água fica vermelho até rodar bem de novo (as tentativas só zeram depois de 10 min com água ou no Liberar)
-   else if(sq&&(sq.travado||sq.desligado||sq.tentativas)){t='crit';r=sq.travado?'Sem água · travado':(sq.desligado&&sq.religa_em?'Sem água · testa às '+hora(sq.religa_em):'Poço sem água')}
+   else if(sq&&(sq.travado||sq.desligado||sq.tentativas)){t='crit';r=sq.travado?'Sem água · travado':(sq.desligado&&sq.religa_em?'Sem água · testa às '+new Date(sq.religa_em).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'Poço sem água')}
    else if(rq&&rq.travado){t='crit';r='Travada: não partiu'}
    else if(tb&&!tb.erro&&tb.falha){t='crit';r='Falha no disjuntor'}
    else if(emManut(b.id)){r='Em manutenção'}
