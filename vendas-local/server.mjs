@@ -37693,8 +37693,8 @@ async function apiAguaRodizio(b, quem) {
 // OU potência abaixo do limite do poço por 60 s -> desliga o disjuntor, registra e avisa em tela cheia.
 // Os primeiros 10 s depois da partida não contam. Espera 30 min e religa pra tentar de novo; na terceira
 // seguida, trava e só volta com liberação manual. Poço desligado ou travado por ela fica fora do rodízio.
-// Comanda só os disjuntores 2 e 3 (rede da loja). O poço 1 não aceita comando: ali é só aviso, com a
-// leitura que vem pela internet. A bomba 4 nunca recebe comando. Nasceu desligada; desde 07/12/2026 liga sozinha uma vez, com 400 W nos poços 1 e 2 (ordem do dono).
+// Comanda os disjuntores 1, 2 e 3 pela rede da loja (dono, 11/12/2026: o poço 1 rodando sem água tem que ser
+// desligado e a vez passar para o 2). A corrente do poço 1 só vem pela internet: sem ela, ali não há o que decidir. A bomba 4 nunca recebe comando. Nasceu desligada; desde 07/12/2026 liga sozinha uma vez, com 400 W nos poços 1 e 2 (ordem do dono).
 const AGUA_SECO_POCOS = [1, 2, 3];
 const AGUA_SECO = { st: null, salvo: '', ativo: false, cfg: null, lei: {}, erro: null };
 function aguaSecoNovo() { return { p: {} }; }
@@ -37780,8 +37780,8 @@ async function aguaSecoPasso() {
     const nomes = {}; const lei = {};
     for (const b of await sql`SELECT id, nome, manutencao_desde FROM agua_bombas WHERE id IN (1, 2, 3)`) {
       const n = Number(b.id); nomes[n] = b.nome;
-      const base = { manut: !!b.manutencao_desde, limA: lim('a', n), limW: lim('w', n), manda: AGUA_AUTO_POCOS.includes(n) };
-      if (base.manda) {
+      const base = { manut: !!b.manutencao_desde, limA: lim('a', n), limW: lim('w', n), manda: AGUA_ROD_POCOS.includes(n) };
+      if (AGUA_AUTO_POCOS.includes(n)) {
         // disjuntores 2 e 3: leitura direta pela rede da loja (corrente em centésimos de A, potência em décimos de W)
         const l = AGUA_DISJ.lidos.get(n);
         const dps = l && l.ok && l.dps ? l.dps : null;
@@ -37884,7 +37884,7 @@ function aguaSecoRetrato() {
     esperaMin: cfg ? Math.round(cfg.esperaMs / 60000) : 30, maxTent: cfg ? cfg.maxTent : 3, erro: S.erro || null,
     pocos: AGUA_SECO_POCOS.map((n) => {
       const s = (S.st && S.st.p[n]) || {}; const l = S.lei[n] || {};
-      return { bomba: n, manda: AGUA_AUTO_POCOS.includes(n), fresca: !!l.fresca, ligado: l.ligado == null ? null : l.ligado,
+      return { bomba: n, manda: AGUA_ROD_POCOS.includes(n), fresca: !!l.fresca, ligado: l.ligado == null ? null : l.ligado,
         amp: l.amp == null ? null : l.amp, w: l.w == null ? null : l.w, lido_em: l.em ? new Date(l.em).toISOString() : null,
         limite_a: l.limA == null ? null : l.limA, limite_w: l.limW == null ? null : l.limW, manutencao: !!l.manut,
         desligado: !!s.off, religa_em: s.off && !s.trav && s.ate ? new Date(s.ate).toISOString() : null,
@@ -38951,7 +38951,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else{if(!confirm('Tirar a marca de caixa vazia da '+vn+'? Ela volta a usar o volume morto geral.'))return;vo['zero_'+vc]='0'}
    mandar('/api/agua/config',vo,'Nível de caixa vazia da '+vn+' salvo.');return}
   if(a==='salvar-giro'){var gi=document.getElementById('valvula_giro_seg');mandar('/api/agua/config',{valvula_giro_seg:gi?gi.value:''},'Tempo de giro salvo.');return}
-  if(a==='seco-on'){if(!confirm('LIGAR a proteção de bomba a seco? A partir de agora, se a bomba do poço 2 ou do 3 rodar abaixo do limite cadastrado por 1 minuto, o sistema DESLIGA o disjuntor dela, avisa em tela cheia, tenta de novo depois da espera e trava na terceira vez. No poço 1 o sistema só avisa.'))return;mandar('/api/agua/seco',{ativo:true},'Proteção a seco ligada.');return}
+  if(a==='seco-on'){if(!confirm('LIGAR a proteção de bomba a seco? A partir de agora, se a bomba de um poço (1, 2 ou 3) rodar abaixo do limite cadastrado por 1 minuto, o sistema DESLIGA o disjuntor dela, avisa em tela cheia, tenta de novo depois da espera e trava na terceira vez.'))return;mandar('/api/agua/seco',{ativo:true},'Proteção a seco ligada.');return}
   if(a==='seco-off'){if(!confirm('DESLIGAR a proteção de bomba a seco? O sistema deixa de desligar bomba que rodar sem água. Poço que ela já desligou continua desligado.'))return;mandar('/api/agua/seco',{ativo:false},'Proteção a seco desligada.');return}
   if(a==='seco-lim'){var sp=Number(b.getAttribute('data-poco')),st=b.getAttribute('data-tipo')==='w'?'w':'a';
    var sv=prompt(st==='a'?'Poço '+sp+': corrente MÍNIMA com a bomba puxando água, em ampères. Abaixo dela a bomba é tratada como rodando sem água. Ponha um valor entre a corrente normal e a corrente a seco. Em branco tira o limite.':'Poço '+sp+': potência MÍNIMA com a bomba puxando água, em watts. Abaixo dela a bomba é tratada como rodando sem água. Ponha um valor entre a potência normal e a potência a seco. Em branco tira o limite.',b.getAttribute('data-atual')||'');
@@ -39270,7 +39270,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    var mo=d.modo||{},mm=!!mo.manual,mz=OCUPADO?' disabled':'';
    var q='<div class="card modo'+(mm?' man':'')+'"><div class="vt"><h2>Quem comanda</h2><span class="tag '+(mm?'aviso':'ok')+'">'+(mm?'MANUAL':'AUTOMÁTICO')+'</span></div>'
     +(pode?'<div class="modosel"><button type="button" class="btn2'+(mm?' sec':'')+'" data-acao="modo-auto"'+(mm?mz:' disabled')+'>Automático</button><button type="button" class="btn2'+(mm?'':' sec')+'" data-acao="modo-manual"'+(mm?' disabled':mz)+'>Manual</button></div>':'')
-    +'<div class="peq" style="margin-top:10px">'+(mm?'<b>Você comanda.</b> O sistema não liga nem desliga bomba e não troca válvula sozinho'+(mo.em?' (desde '+hora(mo.em)+(mo.por?', '+esc(mo.por):'')+')':'')+'. Use os botões das bombas e das válvulas aqui embaixo. Seguem valendo: proteção de bomba a seco, nunca as duas válvulas fechadas e uma bomba de poço por válvula aberta.':'<b>O sistema comanda</b> os poços 2 e 3 e as válvulas pelas regras ligadas nas Configurações. Os botões continuam funcionando. Para comandar tudo na mão, sem o sistema mexer, passe para Manual.')+'</div></div>';
+    +'<div class="peq" style="margin-top:10px">'+(mm?'<b>Você comanda.</b> O sistema não liga nem desliga bomba e não troca válvula sozinho'+(mo.em?' (desde '+hora(mo.em)+(mo.por?', '+esc(mo.por):'')+')':'')+'. Use os botões das bombas e das válvulas aqui embaixo. Seguem valendo: proteção de bomba a seco, nunca as duas válvulas fechadas e uma bomba de poço por válvula aberta.':'<b>O sistema comanda</b> os poços 1, 2 e 3 e as válvulas pelas regras ligadas nas Configurações. Os botões continuam funcionando. Para comandar tudo na mão, sem o sistema mexer, passe para Manual.')+'</div></div>';
    q+='<div class="card"><div class="vt"><h2>Como está agora</h2><div class="leg"><span><i style="background:#1f8a4c"></i>ligada</span><span><i style="background:#9aa7ab"></i>desligada</span><span><i style="background:#c0302b"></i>parada por problema</span><span><i style="background:#3aa3c2;border-radius:2px"></i>água passando</span></div></div>';
    q+='<div class="esq"><svg viewBox="0 0 1000 585" role="img" aria-label="Esquema da água: poços, válvulas, bomba 4 e caixas">'+s+'</svg></div><ul class="agora">'+fr.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul></div>';
    if(MSG)q+='<div class="card"><b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
