@@ -201,6 +201,23 @@ const Body = z.object({
           vez: z.number().int(),
           erro: z.string().max(240).nullable().optional(),
           ultimo: z.object({ em: z.string().max(40), texto: z.string().max(240) }).nullable().optional(),
+          // pra acompanhar de fora: modo, por que a troca de 1 hora não saiu e os últimos comandos dos disjuntores
+          manual: z.boolean().optional(),
+          passo_em: z.string().max(40).nullable().optional(),
+          hora: z.object({ bomba: z.number().int(), min: z.number(), texto: z.string().max(400) }).nullable().optional(),
+          comandos: z
+            .array(
+              z.object({
+                em: z.string().max(40).nullable(),
+                tipo: z.string().max(30),
+                bomba: z.number().int(),
+                por: z.string().max(60),
+                ok: z.boolean(),
+                resultado: z.string().max(300),
+              }),
+            )
+            .max(20)
+            .optional(),
           pocos: z
             .array(
               z.object({
@@ -210,6 +227,7 @@ const Body = z.object({
                 tentativas: z.number().int(),
                 travado: z.boolean(),
                 seco_ate: z.string().max(40).nullable().optional(),
+                ligado_min: z.number().nullable().optional(),
               }),
             )
             .max(4),

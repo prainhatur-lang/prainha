@@ -36385,6 +36385,13 @@ async function loopAguaNuvem() {
         FROM agua_retrolavagens ORDER BY id DESC LIMIT 20`;
       const feitos = await sql`SELECT id, id_nuvem, executado_em, resultado, ok FROM agua_comandos
         WHERE id_nuvem IS NOT NULL AND nuvem_avisada = false AND executado_em IS NOT NULL ORDER BY id LIMIT 50`;
+      // últimos comandos dos disjuntores (quem mandou, quando e o resultado), pra acompanhar de fora da loja
+      try {
+        AGUA_ROD.cmds = (await sql`SELECT tipo, bomba_id, solicitado_por, executado_em, resultado, ok FROM agua_comandos
+          WHERE tipo IN ('disjuntor_ligar', 'disjuntor_desligar') ORDER BY id DESC LIMIT 20`).map((c) => ({
+          em: c.executado_em ? new Date(c.executado_em).toISOString() : null, tipo: String(c.tipo), bomba: Number(c.bomba_id) || 0,
+          por: String(c.solicitado_por || '').slice(0, 60), ok: c.ok === true, resultado: String(c.resultado || '').slice(0, 300) }));
+      } catch {}
       const e = Math.floor(Date.now() / 1000) + 120;
       const r = await fetch(`${PAGAR_MESA_URL}/api/loja/agua`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -37401,6 +37408,7 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
   const P = AGUA_ROD_POCOS;
   const dt = st.em ? Math.max(0, Math.min(3, (agora - st.em) / 60000)) : 0;
   st.em = agora;
+  st.hora = null; // por que a troca de 1 hora não saiu (preenchido mais abaixo, quando for o caso)
   for (const n of P) if (!st.p[n]) st.p[n] = { min: 0, off: null, secoAte: 0, tent: 0, trav: false, baixa: 0, boa: 0, np: 0 };
   const L = (n) => lei[n] || {};
   const roda = (n) => !!L(n).fresca && L(n).ligado === true && L(n).amp != null && L(n).amp > cfg.zero;
@@ -37483,7 +37491,15 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
       const o = ordem(n).find((m) => { const l = L(m), sm = st.p[m];
         return !!l.fresca && l.ligado === false && !l.manut && !sm.trav && sm.off !== 'seco' && sm.off !== 'falha'
           && ((livre(m) && !l.fora) || l.porTrava); });
-      if (!o) continue;
+      if (!o) {
+        // passou da hora e ninguém pode assumir: fica escrito o motivo de cada poço (dono, 11/12/2026: "o que precisa para poder acompanhar isso?")
+        const pq = ordem(n).map((m) => { const l = L(m), sm = st.p[m];
+          return 'poço ' + m + ' ' + (!l.fresca ? 'sem leitura do disjuntor' : l.manut ? 'bloqueado (manutenção)' : sm.trav ? 'travado depois das tentativas'
+            : sm.off === 'seco' ? 'acusado de falta de água' : sm.off === 'falha' ? 'não partiu na última vez' : l.ligado !== false ? 'já está ligado'
+            : l.fora && !l.porTrava ? 'desligado pela proteção (falta de água ou caixa cheia)' : 'desligado sem estar na vez'); }).join('; ');
+        st.hora = { n, em: agora, min: Math.round((agora - s.lig1) / 60000), texto: pq };
+        continue;
+      }
       const mins = Math.round((agora - s.lig1) / 60000);
       return { ligar: o, fica: o, desligar: n, tipo: 'vez', tempo: true, vez: n === st.vez ? o : undefined,
         motivo: 'Poço ' + n + ' ligado há ' + mins + ' min sem parar: poço ' + o + ' assume pra o poço ' + n + ' descansar.' };
@@ -37639,7 +37655,18 @@ async function aguaRodizioPasso() {
     let d = aguaRodizioDecidir(R.st, lei, cfg, agora);
     // duas caixas pedindo (dono, 10/12/2026): com as duas válvulas abertas, o segundo poço não sai pela vez
     if (d && !d.alarme && !d.seco && !d.tempo && d.tipo === 'vez' && d.desligar && aguaDuasSegura()) d = !d.ligar && d.vez && d.vez !== R.st.vez ? { vez: d.vez, motivo: 'Vez do poço ' + d.vez + '.' } : null;
-    if (d && !d.alarme && d.ligar && !aguaTravaPode(d.ligar, d.desligar).ok) d = null; // uma bomba por válvula: espera
+    if (d && !d.alarme && d.ligar) { // uma bomba por válvula: espera
+      const tp = aguaTravaPode(d.ligar, d.desligar);
+      if (!tp.ok) {
+        if (d.tempo) R.st.hora = { n: d.desligar, em: agora, min: Math.round((agora - (R.st.p[d.desligar].lig1 || agora)) / 60000), texto: 'poço ' + d.ligar + ' não pôde ligar: ' + String(tp.erro || '').slice(0, 200) };
+        d = null;
+      }
+    }
+    // passou de 1 hora e não trocou: avisa com o motivo (antes ficava calado)
+    if (R.st.hora && !(d && d.tempo)) {
+      await aguaAbrir('rodizio_hora', 'aviso', (nomes[R.st.hora.n] || 'Poço ' + R.st.hora.n) + ': ligado há ' + R.st.hora.min + ' min e a troca de 1 hora não saiu',
+        'Nenhum outro poço pôde assumir: ' + R.st.hora.texto + '. O rodízio tenta de novo a cada minuto.').catch(() => {});
+    } else await aguaFechar('rodizio_hora').catch(() => {});
     if (d && d.alarme) {
       await aguaAbrir('rodizio_sem_reserva', 'critico', (nomes[d.n] || 'Poço ' + d.n) + (d.sobe ? ': rodando e a caixa não sobe, sem poço reserva' : ': corrente baixa e sem poço reserva'), d.motivo + ' Confira os poços no quadro.', d.n);
     } else if (d) {
@@ -37684,10 +37711,14 @@ function aguaRodizioRetrato() {
   const R = AGUA_ROD; const st = R.st;
   return {
     ativo: !!R.cfg.ativo, fixo: R.cfg.fixo || 0, vez: st ? st.vez || 0 : 0, erro: R.erro || null,
+    manual: AGUA_MODO.manual === true, passo_em: st && st.em ? new Date(st.em).toISOString() : null,
+    hora: st && st.hora ? { bomba: st.hora.n, min: st.hora.min, texto: String(st.hora.texto || '').slice(0, 400) } : null,
+    comandos: R.cmds || [],
     ultimo: st && st.ult ? { em: new Date(st.ult.em).toISOString(), texto: st.ult.texto } : null,
     pocos: AGUA_ROD_POCOS.map((n) => {
       const s = (st && st.p[n]) || {};
       return { bomba: n, minutos: Math.round(s.min || 0), desligado_por: s.off || null, tentativas: s.tent || 0, travado: !!s.trav,
+        ligado_min: s.lig1 ? Math.round((Date.now() - s.lig1) / 60000) : null,
         seco_ate: (s.off === 'seco' || s.off === 'falha') && s.secoAte ? new Date(s.secoAte).toISOString() : null };
     }),
   };
