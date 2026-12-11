@@ -36945,7 +36945,7 @@ function aguaTravaPode(n, salvo = 0) {
 const AGUA_TRAVA_P1_PARADO_MS = 15 * 60000;
 // lei = { troca, abertas, conhecidas, vez, cheia, min: {n: minutos}, pocos: {n: {ligado, amp, manut, fora}} }
 function aguaTravaDecidir(st, lei, cfg) {
-  const P = [2, 3];
+  const P = [1, 2, 3]; // dono, 10/12/2026: o poço 1 é comandado como o 2 e o 3
   if (!st.p || typeof st.p !== 'object') st.p = {};
   for (const n of P) if (!st.p[n]) st.p[n] = { off: false, em: 0 };
   const L = (n) => (lei.pocos && lei.pocos[n]) || {};
@@ -36964,7 +36964,8 @@ function aguaTravaDecidir(st, lei, cfg) {
   const lig = [1, 2, 3].filter((n) => L(n).ligado === true && !L(n).manut && !(n === 1 && st.p1parado));
   if (lig.length > limite) {
     st.boa = 0;
-    const roda = (n) => (L(n).amp != null && L(n).amp > cfg.zero ? 1 : 0);
+    // poço 1 sem leitura da corrente (só vem pela internet): conta como rodando, não sai primeiro por isso
+    const roda = (n) => ((n === 1 && L(n).amp == null) || (L(n).amp != null && L(n).amp > cfg.zero) ? 1 : 0);
     const cand = P.filter((n) => lig.includes(n)).sort((a, b) =>
       (roda(a) - roda(b)) || ((a === lei.vez ? 1 : 0) - (b === lei.vez ? 1 : 0)) || ((min[b] || 0) - (min[a] || 0)) || (a - b));
     return { desligar: cand.slice(0, lig.length - limite), lig, limite };
@@ -37016,7 +37017,7 @@ async function aguaTravaPasso() {
     }
     const rs = AGUA_ROD.st;
     const lei = { agora, troca: !!aguaTroca, abertas: va.abertas, conhecidas: va.conhecidas, pocos,
-      vez: rs ? rs.vez || 0 : 0, min: { 2: rs && rs.p && rs.p[2] ? rs.p[2].min || 0 : 0, 3: rs && rs.p && rs.p[3] ? rs.p[3].min || 0 : 0 },
+      vez: rs ? rs.vez || 0 : 0, min: { 1: rs && rs.p && rs.p[1] ? rs.p[1].min || 0 : 0, 2: rs && rs.p && rs.p[2] ? rs.p[2].min || 0 : 0, 3: rs && rs.p && rs.p[3] ? rs.p[3].min || 0 : 0 },
       cheia: [1, 2, 3].some((n) => aguaCheiaDesligou(n)), reforco: aguaDuasReforco() };
     let d = aguaTravaDecidir(T.st, lei, T.cfg);
     // modo manual: a trava não desliga nem religa sozinha (o botão segue recusando ligar além das válvulas)
@@ -37058,7 +37059,7 @@ function aguaTravaRetrato() {
   const T = AGUA_TRAVA; const st = T.st || { p: {} };
   const va = aguaTravaValvulas(Date.now());
   return { ativa: !!T.cfg.ativo, abertas: va.conhecidas === 2 ? va.abertas : null, erro: T.erro || null,
-    desligados: [2, 3].filter((n) => st.p && st.p[n] && st.p[n].off),
+    desligados: [1, 2, 3].filter((n) => st.p && st.p[n] && st.p[n].off),
     ultimo: st.ult ? { em: new Date(st.ult.em).toISOString(), texto: st.ult.texto } : null };
 }
 // ---- DUAS CAIXAS PEDINDO ÁGUA: ABRE A SEGUNDA VÁLVULA E LIGA O SEGUNDO POÇO (dono, 10/12/2026) ----
@@ -37091,7 +37092,10 @@ function aguaDuasDecidir(st, lei, cfg) {
     && (!cfg.ativo || !cfg.reforco || !pede || lei.abertas !== 2)) { st.sb = null; return { desligarRef: st.ref, lig }; }
   if (!cfg.ativo || lei.troca || lei.f1 || lei.conhecidas < 2) { st.boa = 0; st.sb = null; st.lento = false; return null; }
   if (!pede) { st.boa = 0; st.sb = null; st.lento = false; return null; }
-  const livres = [2, 3].filter((n) => L(n).ligado === false && !L(n).manut && L(n).livre);
+  // o próximo da sequência do rodízio (1 → 2 → 3 → 1) depois do que já está ligado (dono, 10/12/2026)
+  const base = lig.length === 1 ? lig[0] : 0;
+  const livres = [1, 2, 3].filter((n) => L(n).ligado === false && !L(n).manut && L(n).livre)
+    .sort((a, b) => ((a - base + 3) % 3) - ((b - base + 3) % 3));
   if (lei.abertas === 1) {
     st.sb = null;
     if (lig.length !== 1 || !livres.length) { st.boa = 0; return null; }
@@ -37131,7 +37135,7 @@ function aguaDuasSemPoco(lei, cfg) {
   if (lei.terrea == null || lei.inter == null || !(lei.terrea < lei.pct && lei.inter < lei.pct)) return false;
   const lig = [1, 2, 3].filter((n) => lei.pocos[n] && lei.pocos[n].ligado === true && !lei.pocos[n].manut);
   if (lig.length >= 2) return false;
-  return ![2, 3].some((n) => lei.pocos[n] && lei.pocos[n].ligado === false && !lei.pocos[n].manut && lei.pocos[n].livre);
+  return ![1, 2, 3].some((n) => lei.pocos[n] && lei.pocos[n].ligado === false && !lei.pocos[n].manut && lei.pocos[n].livre);
 }
 function aguaDuasRetrato() {
   const D = AGUA_DUAS;
@@ -37194,7 +37198,7 @@ async function aguaDuasPasso() {
       const s = rs && rs.p ? rs.p[n] : null;
       const lg = aguaTravaLigado(n);
       pocos[n] = { ligado: n === 1 && lg === true && p1parado ? false : lg, manut: manut.has(n),
-        livre: n !== 1 && !aguaSecoFora(n) && !aguaManDesligou(n) && !aguaCheiaDesligou(n)
+        livre: !aguaSecoFora(n) && !aguaManDesligou(n) && !aguaCheiaDesligou(n)
           && !(s && (s.trav || s.off === 'seco' || s.off === 'falha'))
           && (aguaTravaDesligou(n) || !!(s && s.off === 'vez')) };
     }
@@ -37208,10 +37212,10 @@ async function aguaDuasPasso() {
     if (!d && aguaDuasSemPoco(lei, cfg)) {
       D.semN = (D.semN || 0) + 1;
       if (D.semN >= 2) {
-        const bs = await sql`SELECT id, nome, manutencao_desde, manutencao_motivo FROM agua_bombas WHERE id IN (2, 3) ORDER BY id`;
+        const bs = await sql`SELECT id, nome, manutencao_desde, manutencao_motivo FROM agua_bombas WHERE id IN (1, 2, 3) ORDER BY id`;
         const det = ('Duas caixas pedindo água (' + cx + ', limite ' + pct + '%) e o sistema não tem segundo poço pra ligar. ' +
           bs.filter((b) => pocos[Number(b.id)].ligado !== true).map((b) => b.nome + ': ' + aguaPedeMotivo(b, null, agora)).join('; ') +
-          '. O sistema não religa poço desligado à mão nem liga o poço 1.').slice(0, 600);
+          '. O sistema não religa poço desligado à mão.').slice(0, 600);
         if (!D.semPoco || D.semPoco.texto !== det) D.semPoco = { em: (D.semPoco && D.semPoco.em) || agora, texto: det };
         await aguaAbrir('duas_sem_poco', 'aviso', 'Duas caixas pedindo água e sem segundo poço pra ligar', det);
         await sql`UPDATE agua_alarmes SET detalhe=${det} WHERE codigo='duas_sem_poco' AND resolvido_em IS NULL AND detalhe IS DISTINCT FROM ${det}`;
@@ -37274,7 +37278,7 @@ async function aguaDuasPasso() {
         dados: { ligou: n, ligados: d.lig.concat([n]), min: d.dm, taxa: cfg.taxa, terrea: lei.terrea, inter: lei.inter } });
       await aguaFechar('duas_caixas');
     } else if (d && d.semReforco) {
-      const txt = ('Duas caixas pedindo água com duas bombas e subindo devagar em ' + d.dm + ' min (térrea ' + d.tt.toFixed(2) + ' %/min, intermediária ' + d.ti.toFixed(2) + ' %/min), mas não há terceiro poço livre (o poço 1 só liga à mão).').slice(0, 300);
+      const txt = ('Duas caixas pedindo água com duas bombas e subindo devagar em ' + d.dm + ' min (térrea ' + d.tt.toFixed(2) + ' %/min, intermediária ' + d.ti.toFixed(2) + ' %/min), mas não há terceiro poço livre.').slice(0, 300);
       D.st.ult = { em: Date.now(), texto: txt.slice(0, 200) };
       aguaEvento({ tipo: 'duas_reforco', valor: d.tt, valor2: d.ti, por: 'duas caixas', detalhe: txt, dados: { semPoco: true, ligados: d.lig, min: d.dm, taxa: cfg.taxa } });
       await aguaAbrir('duas_sem_reforco', 'aviso', 'Água chegando devagar e sem terceiro poço livre', txt);
@@ -37297,7 +37301,7 @@ async function aguaDuasPasso() {
 }
 // antes de a troca fechar a válvula o (sobra uma aberta): desliga os poços além de um — nunca duas bombas
 // pra uma válvula, nem durante o giro. Sai primeiro o que esta regra ligou, depois o que não está rodando.
-// O poço 1 nunca é desligado (se ele estiver ligado, saem o 2 e o 3). Sem conseguir, a troca não fecha.
+// Desde 10/12/2026 o poço 1 entra como os outros (no empate ele fica). Sem conseguir, a troca não fecha.
 async function aguaDuasAntesDeFechar(o) {
   if (!AGUA_TRAVA.cfg.ativo) return { ok: true };
   const ate = Date.now() + 120000;
@@ -37309,10 +37313,10 @@ async function aguaDuasAntesDeFechar(o) {
     const lig = [1, 2, 3].filter((m) => !AGUA_TRAVA.manut.has(m) && aguaTravaLigado(m) === true && !(m === 1 && p1parado));
     if (lig.length <= 1) return { ok: true };
     const zero = AGUA_TRAVA.cfg.zero != null ? AGUA_TRAVA.cfg.zero : 0.3;
-    const amp = (n) => { const l = AGUA_DISJ.lidos.get(n); const v = l && l.ok && l.dps ? Number(l.dps['18']) : NaN; return Number.isFinite(v) ? v / 100 : null; };
-    const roda = (n) => (amp(n) != null && amp(n) > zero ? 1 : 0);
+    const amp = (n) => { if (n === 1) return aguaTravaAmp1(Date.now()); const l = AGUA_DISJ.lidos.get(n); const v = l && l.ok && l.dps ? Number(l.dps['18']) : NaN; return Number.isFinite(v) ? v / 100 : null; };
+    const roda = (n) => ((n === 1 && amp(n) == null) || (amp(n) != null && amp(n) > zero) ? 1 : 0);
     const dl = AGUA_DUAS.st ? AGUA_DUAS.st.lig : 0, dr = AGUA_DUAS.st ? AGUA_DUAS.st.ref : 0;
-    const sai = [2, 3].filter((n) => lig.includes(n))
+    const sai = [1, 2, 3].filter((n) => lig.includes(n))
       .sort((a, b) => ((b === dr ? 1 : 0) - (a === dr ? 1 : 0)) || ((b === dl ? 1 : 0) - (a === dl ? 1 : 0)) || (roda(a) - roda(b)) || (b - a))
       .slice(0, lig.length - 1);
     for (const n of sai) {
@@ -37342,7 +37346,8 @@ async function aguaDuasAntesDeFechar(o) {
 // a leitura da corrente dele (vem pela internet); sem ela, o rodízio não liga nem desliga o poço 1.
 // Poço da vez com o disjuntor ligado, corrente lida no zero e caixa pedindo água (válvula aberta e nível abaixo
 // de pede_agua_pct) por 15 min = não partiu: desliga, passa pro próximo e tenta de novo como o poço seco.
-// As outras regras (proteção a seco, caixa cheia, trava) continuam comandando só os poços 2 e 3.
+// Desde 10/12/2026 (dono: "As 3 bombas têm que funcionar, inclusive em rodízio") a trava, as duas caixas e a
+// caixa cheia também comandam o poço 1. A proteção a seco segue comandando só o 2 e o 3 (no 1 é aviso).
 const AGUA_ROD_POCOS = [1, 2, 3];
 const AGUA_AUTO_POCOS = [2, 3];
 const AGUA_ROD_PARTIDA_MS = 15 * 60000;
@@ -37496,8 +37501,8 @@ function aguaRodizioFeito(st, d, cfg, agora) {
 // manda liga/desliga ao disjuntor n pela rede da loja e confere relendo. Só os poços do rodízio.
 // Registra em agua_comandos. A chave local nunca vai pra log nem pra nuvem.
 async function aguaDisjMandar(n, ligar, motivo, por = 'rodízio', botao = false, salvo = 0) {
-  // automação (rodízio, a seco, caixa cheia) segue só nos poços 2 e 3; o botão da tela (gerente) vale pros quatro
-  if (botao ? !AGUA_TUYA_BOMBAS.some(([id]) => id === n) : !(por === 'rodízio' ? AGUA_ROD_POCOS : AGUA_AUTO_POCOS).includes(n)) throw new Error('disjuntor fora do rodízio');
+  // automação comanda os poços 1, 2 e 3 (dono, 10/12/2026: "As 3 bombas têm que funcionar"); a bomba 4 só pelo botão da tela (gerente)
+  if (botao ? !AGUA_TUYA_BOMBAS.some(([id]) => id === n) : !AGUA_ROD_POCOS.includes(n)) throw new Error('disjuntor fora do rodízio');
   // uma bomba de poço por válvula aberta (dono, 09/12/2026): nem botão nem automação ligam além disso
   if (ligar) { const tp = aguaTravaPode(n, salvo); if (!tp.ok) throw Object.assign(new Error(tp.erro), { trava: true }); }
   const ponto = aguaDisjPonto(n);
@@ -38053,8 +38058,13 @@ function aguaCheiaTrocaPede(st, lei, cfg, agora) {
     const cx = (lei.caixas && lei.caixas[k]) || {}, o = (lei.caixas && lei.caixas[ok]) || {};
     if (cx.valv !== false || o.valv !== true) continue;
     if (cx.nivel == null || !(cx.nivel < cfg.religaPct)) continue;
-    if (o.nivel == null || !(o.nivel >= cfg.trocaAte)) continue;
-    return { troca: k === 'terrea' ? 1 : 2, caixa: ok, nivel: o.nivel, para: k, nivelPara: cx.nivel, pede: true };
+    if (o.nivel == null) continue;
+    const cheia = o.nivel >= cfg.trocaAte;
+    // uma caixa só pedindo água (dono, 10/12/2026: "Se uma caixa pede água, ele vai abrir a válvula daquela caixa"):
+    // esta abaixo de pedePct com a válvula fechada e a outra, que recebe, acima de pedePct → troca para esta
+    const soEla = cfg.pedePct != null && cx.nivel < cfg.pedePct && o.nivel >= cfg.pedePct;
+    if (!cheia && !soEla) continue;
+    return { troca: k === 'terrea' ? 1 : 2, caixa: ok, nivel: o.nivel, para: k, nivelPara: cx.nivel, pede: true, semCheia: !cheia };
   }
   return null;
 }
@@ -38087,7 +38097,8 @@ function aguaCheiaCfg(c) {
   return {
     ativo: c.cheia_desliga_ativa === 1, pct, religaPct: Math.min(pct - 2, Math.max(20, num(c.caixa_cheia_religa_pct, 90))),
     janMs: Math.max(1, num(c.minutos_caixa_cheia, 3)) * 60000, gapMs: 300000, minOffMs: 300000,
-    zero: num(c.corrente_zero, 0.3), manda: AGUA_AUTO_POCOS.slice(),
+    zero: num(c.corrente_zero, 0.3), manda: AGUA_ROD_POCOS.slice(),
+    pedePct: Number.isFinite(c.duas_caixas_pct) && c.duas_caixas_pct > 0 ? c.duas_caixas_pct : 70,
     trocaLigada: c.cheia_troca_ativa === 1, trocaAte: Math.max(20, pct - 5), trocaGapMs: 600000, troca: false,
   };
 }
@@ -38097,8 +38108,10 @@ function aguaCheiaRoda(n, u, zero, agora, lanPrimeiro) {
   const doLan = () => {
     const l = AGUA_DISJ.lidos.get(n);
     const dps = l && l.ok && l.dps && agora - l.em < 150000 ? l.dps : null;
-    if (!dps || typeof dps['1'] !== 'boolean') return null;
-    if (dps['1'] === false) return false;
+    const pt = aguaDisjPonto(n);
+    if (!dps || typeof dps[pt] !== 'boolean') return null;
+    if (dps[pt] === false) return false;
+    if (n === 1) return null; // a corrente do poço 1 não vem pela rede da loja: fica para a leitura da internet
     return Number.isFinite(Number(dps['18'])) ? Number(dps['18']) / 100 > zero : null;
   };
   const daNuvem = () => {
@@ -38150,7 +38163,7 @@ async function aguaCheiaPasso(podeMandar) {
       const l = manda ? AGUA_DISJ.lidos.get(n) : null;
       const dps = l && l.ok && l.dps && agora - l.em < 150000 ? l.dps : null;
       pocos[n] = { roda: aguaCheiaRoda(n, fresca ? u : null, cfg.zero, agora, manda), manda,
-        fresca: !!dps && typeof dps['1'] === 'boolean', ligado: dps && typeof dps['1'] === 'boolean' ? dps['1'] : null,
+        fresca: !!dps && typeof dps[aguaDisjPonto(n)] === 'boolean', ligado: dps && typeof dps[aguaDisjPonto(n)] === 'boolean' ? dps[aguaDisjPonto(n)] : null,
         manut: !!b.manutencao_desde, fora: aguaSecoFora(n) || aguaRodizioDesligou(n) };
     }
     const lei = { em: Math.round(Number(u.em_ms)), fresca,
@@ -38188,10 +38201,10 @@ async function aguaCheiaPasso(podeMandar) {
           if (!podeMandar) continue;
           await aguaDisjMandar(a.desligar, false, 'caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + ') e a bomba ainda ligada', 'caixa cheia');
         } else if (a.troca) {
-          const rt = await aguaTrocaPedir(a.troca, a.pede ? 'automático: caixa ' + nomeCx(a.para) + ' pedindo água (' + pc(a.nivelPara) + ') e a ' + nomeCx(a.caixa) + ' cheia' : 'automático: caixa ' + nomeCx(a.caixa) + ' cheia', 'loja');
+          const rt = await aguaTrocaPedir(a.troca, a.pede ? 'automático: caixa ' + nomeCx(a.para) + ' pedindo água (' + pc(a.nivelPara) + ') e a ' + nomeCx(a.caixa) + (a.semCheia ? ' com ' + pc(a.nivel) : ' cheia') : 'automático: caixa ' + nomeCx(a.caixa) + ' cheia', 'loja');
           if (!rt || !rt.ok) throw new Error('troca automática para a caixa ' + nomeCx(a.para) + ': ' + ((rt && rt.erro) || 'não foi possível'));
           aguaEvento({ tipo: 'troca_auto', valor: a.nivel, valor2: a.nivelPara, por: 'sistema',
-            detalhe: ('caixa ' + nomeCx(a.caixa) + ' cheia (' + pc(a.nivel) + '): água mandada para a ' + nomeCx(a.para) + ' (' + pc(a.nivelPara) + ')').slice(0, 200),
+            detalhe: ('caixa ' + nomeCx(a.caixa) + (a.semCheia ? ' sem pedir água (' : ' cheia (') + pc(a.nivel) + '): água mandada para a ' + nomeCx(a.para) + ' (' + pc(a.nivelPara) + ')').slice(0, 200),
             dados: { de: a.caixa, para: a.para, valvula: a.troca } });
         } else if (a.religar) {
           if (!podeMandar) continue;
@@ -38231,7 +38244,7 @@ function aguaCheiaRetrato() {
         cheia_desde: s.desde ? new Date(s.desde).toISOString() : null, alarme: !!s.al };
     }),
     bombas: [1, 2, 3, 4].map((n) => ({ bomba: n, roda: n === 4 ? (lei && lei.b4 ? lei.b4.roda : null) : (lei && lei.pocos[n] ? lei.pocos[n].roda : null) })),
-    pocos: AGUA_AUTO_POCOS.map((n) => { const s = (st && st.p[n]) || {};
+    pocos: AGUA_ROD_POCOS.map((n) => { const s = (st && st.p[n]) || {};
       return { bomba: n, desligado: !!s.off, caixa: s.off ? s.caixa : null, em: s.off && s.em ? new Date(s.em).toISOString() : null }; }),
   };
 }
@@ -38259,7 +38272,7 @@ async function apiAguaCheia(b, quem) {
   AGUA_CHEIA.ativo = liga; if (AGUA_CHEIA.cfg) AGUA_CHEIA.cfg.ativo = liga;
   let txt = liga ? 'desligar pelo disjuntor com a caixa cheia: LIGADO' : 'desligar pelo disjuntor com a caixa cheia: DESLIGADO';
   if (!liga) {
-    const ficou = AGUA_AUTO_POCOS.filter((n) => aguaCheiaDesligou(n));
+    const ficou = AGUA_ROD_POCOS.filter((n) => aguaCheiaDesligou(n));
     for (const n of ficou) AGUA_CHEIA.st.p[n].off = false;
     if (ficou.length) txt += '; ficou desligado (religar à mão): poço ' + ficou.join(' e ');
     await aguaCheiaSalvar();
