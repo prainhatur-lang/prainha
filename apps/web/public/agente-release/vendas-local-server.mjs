@@ -39416,7 +39416,9 @@ h1{color:#0b4f63;letter-spacing:.2px}
     if(MINC[k[0]]!=null)q+='<path class="mn" d="M'+x+' '+(y+hh-hh*MINC[k[0]]/100)+'h'+w+'"/>';
     q+='</g><rect class="tqb" x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10"/>';
     q+='<text class="cxn halo" x="'+cx+'" y="'+(y+27)+'">'+k[1]+'</text><text class="cxp halo" x="'+cx+'" y="'+(y+hh/2+18)+'">'+(p==null?'—':Math.round(p)+'%')+'</text>';
-    if(td)q+='<text class="cxt halo '+(td.s>0?'t-up':(td.s<0?'t-dn':'t-eq'))+'" x="'+cx+'" y="'+(y+hh-14)+'">'+(td.s>0?'▲ enchendo':(td.s<0?'▼ secando':'● estável'))+'</text>';
+    // dono, 11/12/2026 ("caixa intermediaria e superior está enchendo?"): "enchendo" só com água entrando de fato (válvula aberta com poço ligado; bomba 4 ligada na superior) — nível que sobe sem isso é oscilação da sonda
+    var sb=td&&td.s>0&&!!entra;
+    if(td)q+='<text class="cxt halo '+(sb?'t-up':(td.s<0?'t-dn':'t-eq'))+'" x="'+cx+'" y="'+(y+hh-14)+'">'+(sb?'▲ enchendo':(td.s<0?'▼ secando':'● estável'))+'</text>';
     return q+'<text class="cxl" x="'+cx+'" y="'+(y+hh+20)+'">'+(p==null?'sem leitura':Math.round(p*k[2]/100).toLocaleString('pt-BR')+' de '+k[2].toLocaleString('pt-BR')+' L · '+et[1])+'</text>'}
    var s=cano('M110 100L200 100',bo(1).on)+cano('M110 235L200 235',bo(2).on)+cano('M110 370L200 370',bo(3).on);
    s+='<path class="cn'+(nOn?' ag':'')+'" d="M200 370L200 50L285 50"/><path class="cn'+(nOn?' ag':'')+'" d="M200 325L285 325"/>';
@@ -39438,7 +39440,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
    else fr.push('Nenhum poço ligado agora'+(dst.length?'. Válvula aberta: '+dst.join(' e ')+'.':'.'));
    fr.push(f4?(bo(4).amp==null?'Bomba 4 com o disjuntor ligado, mas sem leitura de corrente: não dá para afirmar daqui que está bombeando.':'Bomba 4 ligada: tirando água da térrea e mandando para a superior.'):'Bomba 4 parada: nada subindo para a superior agora.');
    if(fp)fr.push('Filtro 1 (ferro e manganês): '+({filtrar:'filtrando normalmente.',lavar:'<b class="aviso">em lavagem — a água não está indo para a térrea'+(foraF?': o poço segue ligado e a água sai pela mangueira, para fora':'')+'.</b>',transicao:'válvulas girando.',fechado:'<b class="critico">as quatro válvulas fechadas.</b>'}[fp]||esc(fp)));
-   CAIXAS.forEach(function(k){var t=tend(k[0]);if(t&&t.s)fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
+   CAIXAS.forEach(function(k,ix){var t=tend(k[0]);if(t&&t.s&&(t.s<0||[passa1,f2,f4][ix]))fr.push('Caixa '+String(k[1]).toLowerCase()+' '+(t.s>0?'enchendo':'secando')+': '+(t.v>0?'+':'')+n1(t.v)+' ponto(s) em '+t.min+' min.')});
    if(!d.tendencia&&l)fr.push('Enchendo ou secando aparece depois de uns 10 minutos de leitura.');
    var mo=d.modo||{},mm=!!mo.manual,mz=OCUPADO?' disabled':'';
    var q='<div class="card modo'+(mm?' man':'')+'"><div class="vt"><h2>Quem comanda</h2><span class="tag '+(mm?'aviso':'ok')+'">'+(mm?'MANUAL':'AUTOMÁTICO')+'</span></div>'
