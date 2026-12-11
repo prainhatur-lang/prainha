@@ -34699,7 +34699,8 @@ async function initAgua() {
 // ============================================================================
 const AGUA_FILIAL_BAR = '7c5c66ce-cceb-4e89-9c6d-d0785255c4f9';
 const AGUA_PLACA_PADRAO = 'http://prainha-agua.local';
-const AGUA_FILTRAR = [0, 0, 0, 0, 1, 1];
+// 11/12/2026 (dono): a B1 saiu do relé 6 e foi pro 5, junto com a A1. O relé 6 ficou livre e não conta mais.
+const AGUA_FILTRAR = [0, 0, 0, 0, 1, 0];
 function aguaPosicaoFiltrar(e) {
   const n = e && Array.isArray(e.nomes) ? e.nomes : [];
   if (n.length < 6) return AGUA_FILTRAR;
@@ -35046,7 +35047,7 @@ async function aguaMovUltimos(n) {
 const aguaPlaca = {
   url: '', estado: null, lidoEm: 0, erro: '', vistaEm: 0, vistaGravada: 0, foraDesde: 0, avaliadoEm: 0,
   cicloId: null, passoVisto: 0, totalVisto: 10, testeVisto: false, orfasFechadas: false, acompanhando: false,
-  pedido: null,
+  pedido: null, mudouEm: [0, 0, 0, 0, 0, 0], fechadoDesde: 0,
 };
 // Só http e só rede interna (IP privado ou nome .local): a API da placa não tem
 // senha e este servidor não pode virar ponte pra outro lugar.
@@ -35104,6 +35105,8 @@ async function aguaPlacaLer(caminho) {
     const e = aguaPlacaNormaliza(await r.json().catch(() => null));
     if (!r.ok || !e) throw new Error('resposta inválida (HTTP ' + r.status + ')');
     aguaMovFiltros(aguaPlaca.estado, aguaPlaca.lidoEm, e, caminho);
+    // a válvula não informa posição: 'girando' na tela = 15 s depois de o relé mudar
+    if (aguaPlaca.estado && Array.isArray(aguaPlaca.estado.reles)) e.reles.forEach((v, i) => { if (v !== aguaPlaca.estado.reles[i]) aguaPlaca.mudouEm[i] = Date.now(); });
     aguaPlaca.estado = e; aguaPlaca.lidoEm = Date.now(); aguaPlaca.erro = '';
     aguaPlaca.vistaEm = aguaPlaca.lidoEm;
     if (aguaPlaca.lidoEm - aguaPlaca.vistaGravada > 60000) {
@@ -35209,7 +35212,19 @@ async function aguaPlacaAvaliar() {
       'A placa de controle avisou que não consegue acionar os relés. As válvulas dos filtros e a bomba 4 em retrolavagem podem não obedecer. Chame a manutenção do quadro.');
   } else await aguaFechar('placa_chip');
   const posicao = aguaPosicaoFiltrar(e);
-  const normal = e.reles.every((v, i) => v === posicao[i]);
+  const normal = e.reles.every((v, i) => i === 5 || v === posicao[i]);
+  // Filtro 1 em 2 relés (dono, 11/12/2026): relé 5 = A1 e B1, relé 1 = C1 e D1.
+  if (aguaF1Pode()) {
+    // placa ligou ou a energia voltou: assume FILTRAR (relé 5 ligado) na hora
+    if (e.chip !== false && !e.ciclo.ativo && !AGUA_F1.ativo && e.reles[4] !== 1 && Date.now() - aguaPlaca.lidoEm < 20000) aguaF1Assumir();
+    // as quatro fechadas com poço ligado: a água não tem por onde passar
+    const pt = e.reles[0] !== 1 && e.reles[4] !== 1 ? aguaF1PocoTrabalhando(Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3, 150000) : null;
+    // só avisa se durar mais de 30 s (o sistema já está mandando abrir A1 e B1)
+    if (!pt) aguaPlaca.fechadoDesde = 0; else if (!aguaPlaca.fechadoDesde) aguaPlaca.fechadoDesde = Date.now();
+    if (pt && Date.now() - aguaPlaca.fechadoDesde > 30000) await aguaAbrir('filtro1_fechado', 'critico', 'Filtro 1: as quatro válvulas fechadas com o poço ' + pt.bomba + ' ligado',
+      'O relé 5 (A1 e B1) e o relé 1 (C1 e D1) estão desligados e há poço trabalhando: a água não tem por onde passar pelo filtro 1. O sistema está mandando ligar o relé 5 (filtrar). Se não voltar em um minuto, vá ao quadro das bombas e desligue o poço.');
+    else if (!pt) await aguaFechar('filtro1_fechado');
+  }
   if (!AGUA_F1.ativo && Date.now() > AGUA_F1.avisoAte) await aguaFechar('filtro1_poco_parou');
   if (e.ciclo.ativo || normal || AGUA_F1.ativo) { aguaPlaca.foraDesde = 0; await aguaFechar('filtros_fora_posicao'); }
   else {
@@ -35239,19 +35254,22 @@ async function loopAguaPlaca() {
 }
 // ---- FILTRO 1: CONTROLE PROVISÓRIO DAS VÁLVULAS (dono, 06/12/2026) ----
 // As 4 válvulas do filtro 1 (ferro e manganês, entre a V1 e a caixa térrea) estão ligadas direto
-// nos relés da placa até o filtro de carvão ser montado: relé 5 = A1 (entrada normal), relé 6 = B1
-// (saída pra térrea), relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula
-// aberta; o giro leva 15 s. FILTRAR = 5 e 6 ligados, 1 desligado. LAVAR = 1 ligado, 5 e 6 desligados.
-// O relé 4 é a bomba 4 e NUNCA é usado aqui (nem o 2 e o 3). A sequência é desta loja, relé a relé
+// nos relés da placa. LIGAÇÃO DESDE 11/12/2026 (dono): relé 5 (fio 614) = A1 (entrada normal) e B1
+// (saída pra térrea); relé 1 (fio 611) = C1 e D1 (entrada da lavagem e descarte); relé 6 (fio 615)
+// = LIVRE e nunca mais é acionado aqui. Antes a B1 ficava no relé 6. Relé ligado = válvula
+// aberta; o giro leva 15 s. FILTRAR = 5 ligado, 1 desligado. LAVAR = 1 ligado, 5 desligado.
+// O relé 4 é da bomba 4 (Finder KA1) e NUNCA é usado aqui; o 2 e o 3 estão reservados pro filtro 3
+// e ficam desligados. A sequência é desta loja, relé a relé
 // (/api/rele da placa), sempre abrindo o caminho novo antes de fechar o antigo:
-//   1) liga o 1 e espera 20 s  2) desliga 5 e 6  3) conta o tempo de lavagem
-//   4) liga 5 e 6 e espera 20 s  5) desliga o 1.  "Parar" pula direto pros passos 4 e 5.
+//   1) liga o 1 e espera 20 s  2) desliga o 5  3) conta o tempo de lavagem
+//   4) liga o 5 e espera 20 s  5) desliga o 1.  "Parar" pula direto pros passos 4 e 5.
+// Placa ligou ou a energia voltou com o relé 5 desligado e sem lavagem: assume FILTRAR (passos 4 e 5).
 // Só começa com poço trabalhando (a água da lavagem vem do poço); poço parou no meio = volta a
 // filtrar e avisa; placa sem resposta no meio = aviso em tela cheia e segue tentando voltar.
 // Servidor reiniciou no meio (atualização, queda de luz) = ao subir, volta a filtrar.
 const AGUA_F1 = { ativo: false, fase: '', faseEm: 0, confEm: 0, lavaSeg: 180, id: null, quem: '', motivo: '', parar: false,
   semPlacaDesde: 0, pocoEm: 0, pocoOkEm: 0, pocoRuim: 0, poco: null, rodando: false, retomado: false, avisoAte: 0,
-  ultimo: null, iniciadoEm: 0, relogio: null };
+  ultimo: null, iniciadoEm: 0, relogio: null, assumir: false };
 const AGUA_F1_ESPERA_MS = 20000;
 function aguaF1Pode() { return FILIAL_ID === AGUA_FILIAL_BAR; }
 // poço trabalhando = disjuntor ligado e corrente acima do "parado", numa leitura de até idadeMax ms
@@ -35296,9 +35314,9 @@ async function aguaF1LerPocos() {
   }
   return leu;
 }
-// põe UM relé do filtro 1 no estado pedido e confere pela resposta da placa. Só 1, 5 e 6.
+// põe UM relé do filtro 1 no estado pedido e confere pela resposta da placa. Só 1 e 5 (o 6 ficou livre).
 async function aguaF1Rele(n, v) {
-  if (n !== 1 && n !== 5 && n !== 6) throw new Error('relé fora do filtro 1');
+  if (n !== 1 && n !== 5) throw new Error('relé fora do filtro 1');
   const e = aguaPlaca.estado;
   if (e && e.reles[n - 1] === v) return true;
   const r = await aguaPlacaLer('/api/rele?n=' + n + '&v=' + v);
@@ -35313,12 +35331,14 @@ function aguaF1Voltar(motivo) {
 }
 async function aguaF1Terminar() {
   const F = AGUA_F1;
-  const res = ('filtro 1: ' + (F.motivo ? 'interrompida — ' + F.motivo : 'lavagem concluída (' + F.lavaSeg + ' s)')).slice(0, 200);
-  F.ativo = false; F.fase = ''; F.parar = false; F.semPlacaDesde = 0;
-  F.ultimo = { em: new Date().toISOString(), resultado: res, por: F.quem || null };
-  aguaEvento({ tipo: 'lavagem_fim', filtro: 1, bomba: F.poco ? F.poco.bomba : null, valor: F.iniciadoEm ? Math.round((Date.now() - F.iniciadoEm) / 1000) : null, valor2: F.lavaSeg, por: F.quem || null, detalhe: res,
+  const sozinho = !!F.assumir;
+  const res = (sozinho ? 'filtro 1: voltou a filtrar sozinho (o relé 5 estava desligado sem lavagem em andamento)'
+    : 'filtro 1: ' + (F.motivo ? 'interrompida — ' + F.motivo : 'lavagem concluída (' + F.lavaSeg + ' s)')).slice(0, 200);
+  F.ativo = false; F.fase = ''; F.parar = false; F.semPlacaDesde = 0; F.assumir = false;
+  if (!sozinho) F.ultimo = { em: new Date().toISOString(), resultado: res, por: F.quem || null };
+  if (!sozinho) aguaEvento({ tipo: 'lavagem_fim', filtro: 1, bomba: F.poco ? F.poco.bomba : null, valor: F.iniciadoEm ? Math.round((Date.now() - F.iniciadoEm) / 1000) : null, valor2: F.lavaSeg, por: F.quem || null, detalhe: res,
     dados: { concluida: !F.motivo, automatica: F.quem === AGUA_F1_AUTO_QUEM, motivo: F.motivo || null, lavagem_seg: F.lavaSeg, id: F.id } });
-  aguaF1AutoFim(F.id, !F.motivo, res).catch((e) => console.error('[agua] lavagem automática do filtro 1:', e && e.message));
+  if (!sozinho) aguaF1AutoFim(F.id, !F.motivo, res).catch((e) => console.error('[agua] lavagem automática do filtro 1:', e && e.message));
   if (F.relogio) { clearInterval(F.relogio); F.relogio = null; }
   await cfgSet('agua_f1_lavando', '').catch(() => {});
   if (F.id) await sql`UPDATE agua_retrolavagens SET terminado_em=now(), resultado=${res} WHERE id=${F.id}`;
@@ -35369,20 +35389,18 @@ async function aguaF1Passo() {
           // só fecha o caminho normal com a lavagem confirmada aberta
           if (r()[0] !== 1) { F.fase = 'abrindo'; F.faseEm = Date.now(); F.confEm = 0; }
           else {
-            const a = await aguaF1Rele(5, 0); const b = await aguaF1Rele(6, 0);
-            if (a && b) { F.fase = 'lavando'; F.faseEm = Date.now(); }
+            if (await aguaF1Rele(5, 0)) { F.fase = 'lavando'; F.faseEm = Date.now(); }
           }
         } else if (F.fase === 'lavando') {
           if (Date.now() - F.faseEm >= F.lavaSeg * 1000) aguaF1Voltar('');
         } else if (F.fase === 'voltando') {
-          const a = await aguaF1Rele(5, 1); const b = await aguaF1Rele(6, 1);
-          if (a && b) {
+          if (await aguaF1Rele(5, 1)) {
             if (!F.confEm) F.confEm = Date.now();
             if (Date.now() - F.confEm >= AGUA_F1_ESPERA_MS) { F.fase = 'fim'; F.faseEm = Date.now(); }
           } else F.confEm = 0;
         } else if (F.fase === 'fim') {
           // só fecha a lavagem com o caminho normal confirmado aberto
-          if (r()[4] !== 1 || r()[5] !== 1) { F.fase = 'voltando'; F.faseEm = Date.now(); F.confEm = 0; }
+          if (r()[4] !== 1) { F.fase = 'voltando'; F.faseEm = Date.now(); F.confEm = 0; }
           else if (await aguaF1Rele(1, 0)) await aguaF1Terminar();
         }
       } catch { limpo = false; }
@@ -35393,12 +35411,26 @@ async function aguaF1Passo() {
     } else {
       if (!F.semPlacaDesde) F.semPlacaDesde = Date.now();
       if (Date.now() - F.semPlacaDesde > 20000) {
+        // estava só assumindo a posição de filtrar: desiste sem alarme de lavagem; quando a placa responder, tenta de novo
+        if (F.assumir) { F.ativo = false; F.fase = ''; F.assumir = false; F.semPlacaDesde = 0; if (F.relogio) { clearInterval(F.relogio); F.relogio = null; } return; }
         await aguaAbrir('filtro1_sem_placa', 'critico', 'Filtro 1 em lavagem e a placa não responde',
           'A placa dos filtros parou de responder no meio da lavagem do filtro 1. As válvulas ficaram onde estavam: a água do poço pode estar indo pro descarte. O sistema segue tentando voltar a filtrar. Vá ao quadro das bombas: confira a alimentação de 24 V e o Wi-Fi da placa; se precisar, desligue o poço.');
         aguaF1Voltar('a placa parou de responder');
       }
     }
   } finally { F.rodando = false; }
+}
+// Placa ligou ou a energia voltou (dono, 11/12/2026): relé 5 desligado sem lavagem em andamento =
+// assume FILTRAR na hora, pelos passos 4 e 5 (liga o 5, espera 20 s, desliga o 1). Nunca toca nos outros relés.
+function aguaF1Assumir() {
+  const F = AGUA_F1;
+  if (!aguaF1Pode() || F.ativo) return false;
+  F.id = null; F.quem = 'sistema'; F.motivo = 'a placa estava com o relé 5 desligado, sem lavagem'; F.assumir = true;
+  F.parar = false; F.semPlacaDesde = 0; F.confEm = 0; F.poco = null; F.iniciadoEm = Date.now();
+  F.fase = 'voltando'; F.faseEm = Date.now(); F.ativo = true;
+  aguaF1Ligar();
+  aguaF1Passo().catch(() => {});
+  return true;
 }
 // servidor subiu com lavagem marcada em andamento: volta a filtrar (passos 4 e 5)
 async function aguaF1Retomar() {
@@ -35411,7 +35443,7 @@ async function aguaF1Retomar() {
   try { j = JSON.parse(t) || {}; } catch { j = {}; }
   F.id = Number(j.id) || null; F.quem = String(j.quem || '').slice(0, 60); F.lavaSeg = Number(j.seg) || 180;
   F.iniciadoEm = Number(j.em) || Date.now(); F.motivo = 'o servidor da loja reiniciou no meio';
-  F.parar = false; F.semPlacaDesde = 0; F.confEm = 0; F.fase = 'voltando'; F.faseEm = Date.now(); F.ativo = true;
+  F.parar = false; F.semPlacaDesde = 0; F.confEm = 0; F.assumir = false; F.fase = 'voltando'; F.faseEm = Date.now(); F.ativo = true;
   aguaF1Ligar();
 }
 function aguaF1Retrato(c) {
@@ -35421,9 +35453,9 @@ function aguaF1Retrato(c) {
   let posicao = null;
   if (e) {
     const r = e.reles;
-    posicao = r[0] === 0 && r[4] === 1 && r[5] === 1 ? 'filtrar'
-      : r[0] === 1 && r[4] === 0 && r[5] === 0 ? 'lavar'
-        : r[0] === 0 && r[4] === 0 && r[5] === 0 ? 'fechado' : 'transicao';
+    posicao = r[0] === 0 && r[4] === 1 ? 'filtrar'
+      : r[0] === 1 && r[4] === 0 ? 'lavar'
+        : r[0] === 0 && r[4] === 0 ? 'fechado' : 'transicao';
   }
   const p = aguaF1PocoTrabalhando(Number.isFinite(c && c.corrente_zero) ? c.corrente_zero : 0.3, 150000);
   const seg = Math.min(900, Math.max(30, Math.round(Number(c && c.filtro1_lavagem_seg) || 180)));
@@ -35436,7 +35468,8 @@ function aguaF1Retrato(c) {
     poco: p ? p.bomba : null, pocoAmp: p ? p.amp : null, motivo: F.ativo ? F.motivo || null : null,
     por: F.ativo ? F.quem || null : null, iniciadoEm: F.ativo && F.iniciadoEm ? new Date(F.iniciadoEm).toISOString() : null,
     semPlaca: F.ativo && !!F.semPlacaDesde, ultimo: F.ultimo,
-    reles: e ? { a1: e.reles[4], b1: e.reles[5], cd1: e.reles[0] } : null, lidoEm: e && aguaPlaca.lidoEm ? new Date(aguaPlaca.lidoEm).toISOString() : null,
+    reles: e ? { a1: e.reles[4], b1: e.reles[4], ab1: e.reles[4], cd1: e.reles[0], r6: e.reles[5] } : null,
+    girando: e ? { ab1: Date.now() - aguaPlaca.mudouEm[4] < 15000, cd1: Date.now() - aguaPlaca.mudouEm[0] < 15000 } : null, assumindo: F.ativo && !!F.assumir, lidoEm: e && aguaPlaca.lidoEm ? new Date(aguaPlaca.lidoEm).toISOString() : null,
     auto: aguaF1AutoRetrato(c),
   };
 }
@@ -35474,7 +35507,7 @@ async function apiAguaFiltro1(b, quem) {
       const r = e.reles;
       if (e.chip === false) erro = 'A placa acusa falha no acionamento dos relés. Lavagem não iniciada.';
       else if (e.ciclo.ativo) erro = 'A placa está rodando um ciclo próprio. Pare esse ciclo antes.';
-      else if (!AGUA_FILTRAR.every((v, i) => r[i] === v)) erro = 'Os relés não estão na posição de filtrar (só 5 e 6 ligados). Use "Voltar a filtrar" e tente de novo.';
+      else if (!AGUA_FILTRAR.every((v, i) => i === 5 || r[i] === v)) erro = 'Os relés não estão na posição de filtrar (relé 5 ligado; 1, 2, 3 e 4 desligados). Use "Voltar a filtrar" e tente de novo.';
       else {
         await aguaF1LerPocos();
         const p = aguaF1PocoTrabalhando(Number.isFinite(c.corrente_zero) ? c.corrente_zero : 0.3, 150000);
@@ -35485,7 +35518,7 @@ async function apiAguaFiltro1(b, quem) {
     if (!erro) {
       F.lavaSeg = Math.min(900, Math.max(30, Math.round(Number(c.filtro1_lavagem_seg) || 180)));
       F.id = Number((await sql`INSERT INTO agua_retrolavagens (teste, origem, solicitado_por) VALUES (false, 'loja', ${por}) RETURNING id`)[0].id);
-      F.quem = por; F.motivo = ''; F.parar = false; F.semPlacaDesde = 0; F.confEm = 0;
+      F.quem = por; F.motivo = ''; F.parar = false; F.semPlacaDesde = 0; F.confEm = 0; F.assumir = false;
       F.pocoEm = Date.now(); F.pocoOkEm = Date.now(); F.pocoRuim = 0; F.iniciadoEm = Date.now();
       F.fase = 'abrindo'; F.faseEm = Date.now(); F.ativo = true;
       aguaPlaca.orfasFechadas = true;
@@ -38855,14 +38888,43 @@ h1{color:#0b4f63;letter-spacing:.2px}
  var ACOES={retrolavar:'Iniciar retrolavagem',retro_teste:'Teste rápido',retro_parar:'Parar retrolavagem',filtrar:'Voltar a filtrar',f1_lavar:'Lavar filtro 1',f1_parar:'Filtro 1: parar e voltar a filtrar',config:'Configuração',abrir_tb_v1:'Abrir V1 também (duas abertas)',abrir_tb_v2:'Abrir V2 também (duas abertas)',abrir_v1:'Abrir V1 e fechar V2',abrir_v2:'Abrir V2 e fechar V1',protecao_seco:'Proteção a seco',caixa_cheia:'Desligar com a caixa cheia',disjuntor_desligar:'Disjuntor desligado',disjuntor_ligar:'Disjuntor ligado',rodizio:'Rodízio'};
  var MSG='',MSGTOM='fraco',RAPIDO=null,OCUPADO=false;var MSGROTA='';var ABA='painel';
  function tempo(s){s=Math.max(0,Math.round(s||0));var m=Math.floor(s/60);return (m?m+' min ':'')+(s%60)+' s'}
+ function desenhoF1(f){
+  var r=f.reles;if(!r)return '<div class="peq" style="margin-top:8px">Como está agora: sem leitura da placa, não dá pra mostrar as válvulas.</div>';
+  var ab=!!r.ab1,cd=!!r.cd1,g=f.girando||{},AZ='#1e88e5',CZ='#b0bec5';
+  function tb(p,on){return '<path d="'+p+'" fill="none" stroke="'+(on?AZ:CZ)+'" stroke-width="'+(on?8:5)+'" stroke-linecap="round" stroke-linejoin="round"/>'}
+  function est(a,gi){return gi?'GIRANDO':(a?'ABERTA':'FECHADA')}
+  function cor(a,gi){return gi?'#f9a825':(a?'#2e7d32':'#9e9e9e')}
+  function vv(x,y,n,fn,a,gi,y1,y2){return '<circle cx="'+x+'" cy="'+y+'" r="18" fill="'+cor(a,gi)+'" stroke="#263238" stroke-width="2"/><text x="'+x+'" y="'+(y+5)+'" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">'+n+'</text><text x="'+x+'" y="'+y1+'" text-anchor="middle" font-size="12" fill="currentColor">'+fn+'</text><text x="'+x+'" y="'+y2+'" text-anchor="middle" font-size="12" font-weight="700" fill="'+cor(a,gi)+'">'+est(a,gi)+'</text>'}
+  function te(x,y,n,tx,ty,an){return '<rect x="'+(x-6)+'" y="'+(y-6)+'" width="12" height="12" fill="#263238"/><text x="'+tx+'" y="'+ty+'" text-anchor="'+an+'" font-size="11" fill="currentColor">TÊ '+n+'</text>'}
+  var s='<svg viewBox="0 0 770 345" style="width:100%;max-width:770px;height:auto;display:block;margin-top:8px" role="img" aria-label="Válvulas do filtro 1">';
+  s+=tb('M62 110L165 110',ab||cd)+tb('M165 110L335 110',ab)+tb('M335 110L400 110',ab||cd)+tb('M480 230L545 230',ab||cd)+tb('M545 230L690 230',ab);
+  s+=tb('M165 110L165 300L545 300L545 230',cd)+tb('M335 110L335 35L655 35',cd);
+  s+='<rect x="400" y="70" width="80" height="180" rx="14" fill="#eceff1" stroke="#263238" stroke-width="2"/><text x="440" y="150" text-anchor="middle" font-size="14" font-weight="700" fill="#263238">Filtro 1</text><text x="440" y="168" text-anchor="middle" font-size="11" fill="#263238">ferro e</text><text x="440" y="181" text-anchor="middle" font-size="11" fill="#263238">manganês</text>';
+  s+='<text x="408" y="100" font-size="12" font-weight="700" fill="#263238">IN</text><text x="472" y="222" text-anchor="end" font-size="12" font-weight="700" fill="#263238">OUT</text>';
+  s+='<rect x="12" y="94" width="50" height="32" rx="6" fill="#eceff1" stroke="#263238" stroke-width="2"/><text x="37" y="115" text-anchor="middle" font-size="14" font-weight="700" fill="#263238">V1</text>';
+  s+='<rect x="690" y="212" width="74" height="36" rx="6" fill="#eceff1" stroke="#263238" stroke-width="2"/><text x="727" y="228" text-anchor="middle" font-size="11" font-weight="700" fill="#263238">Caixa</text><text x="727" y="241" text-anchor="middle" font-size="11" font-weight="700" fill="#263238">térrea</text>';
+  s+='<text x="662" y="39" font-size="12" font-weight="700" fill="currentColor">Descarte</text>';
+  s+='<circle cx="105" cy="110" r="7" fill="#fff" stroke="#263238" stroke-width="2"/><text x="105" y="94" text-anchor="middle" font-size="11" font-weight="700" fill="currentColor">P1</text><text x="105" y="134" text-anchor="middle" font-size="11" fill="currentColor">sem sensor</text>';
+  s+=te(165,110,1,165,96,'middle')+te(335,110,2,345,130,'start')+te(545,230,3,545,216,'middle');
+  s+=vv(250,110,'A1','entrada normal',ab,g.ab1,80,146)+vv(625,230,'B1','saída p/ a térrea',ab,g.ab1,200,266)+vv(355,300,'C1','entrada da lavagem',cd,g.cd1,272,336)+vv(555,35,'D1','descarte',cd,g.cd1,70,84);
+  s+='</svg>';
+  var cam=ab&&cd?'Os dois caminhos abertos (troca de posição em andamento).':(ab?'Caminho FILTRAR: V1 → A1 → IN → filtro → OUT → B1 → caixa térrea.':(cd?'Caminho LAVAR: V1 → C1 → OUT → filtro ao contrário → IN → D1 → descarte.':'<b class="critico">As quatro válvulas fechadas: nenhum caminho aberto.</b>'));
+  var h='<div style="font-size:14px;font-weight:700;margin-top:10px">Como está agora</div>'+s;
+  h+='<div style="font-size:14px;margin-top:4px">'+cam+(f.poco?'':' <span class="fraco">Nenhum poço trabalhando: sem água passando agora.</span>')+'</div>';
+  if(!ab&&!cd&&f.poco)h+='<div style="font-size:15px;margin-top:6px"><b class="critico">ATENÇÃO: as quatro válvulas fechadas com o poço '+f.poco+' ligado.</b> O sistema está mandando abrir A1 e B1. Se não abrir, desligue o poço.</div>';
+  h+='<div style="font-size:14px;margin-top:6px">A1 e B1 (relé 5, fio 614): <b style="color:'+cor(ab,g.ab1)+'">'+est(ab,g.ab1)+'</b> · C1 e D1 (relé 1, fio 611): <b style="color:'+cor(cd,g.cd1)+'">'+est(cd,g.cd1)+'</b>'+(f.lidoEm?' <span class="fraco">· relés lidos às '+hora(f.lidoEm)+'</span>':'')+'</div>';
+  h+='<div class="peq">Azul = caminho aberto · cinza = trecho fechado, sem água. Verde = aberta · cinza = fechada · amarelo = girando (15 s depois de cada comando). O estado vem do relé: a válvula não informa a posição.</div>';
+  return h;
+ }
  function cartaoFiltro1(d){
   var f=d.filtro1;if(!f)return '';
   var POS={filtrar:['FILTRAR (normal)','ok'],lavar:['LAVAR','aviso'],transicao:['Em transição (válvulas girando)','aviso'],fechado:['Fora de posição: as quatro válvulas fechadas','critico']};
   var FASE={abrindo:'Abrindo a lavagem (C1 e D1)',fechando:'Fechando a entrada e a saída normais (A1 e B1)',lavando:'Lavando',voltando:'Voltando a filtrar: abrindo A1 e B1',fim:'Fechando a lavagem (C1 e D1)'};
   var po=f.posicao?POS[f.posicao]:null,h='<div class="card"><h2>Filtro 1 (ferro e manganês) · controle provisório</h2>';
+  if(f.assumindo)FASE.voltando='Assumindo a posição de filtrar: abrindo A1 e B1 (a placa estava com o relé 5 desligado)';
   h+='<div class="geral '+(po?po[1]:'fraco')+'">Posição: '+(po?po[0]:'sem leitura da placa')+'</div>';
   if(f.ativo){
-   h+='<div style="font-size:14px;margin-top:6px"><b>Lavagem em andamento</b> · '+esc(FASE[f.fase]||f.fase||'')+(f.resta!=null?' · faltam '+tempo(f.resta):'')+(f.por?' <span class="fraco">· pedida por '+esc(f.por)+'</span>':'')+'</div>';
+   h+='<div style="font-size:14px;margin-top:6px"><b>'+(f.assumindo?'Voltando a filtrar sozinho':'Lavagem em andamento')+'</b> · '+esc(FASE[f.fase]||f.fase||'')+(f.resta!=null?' · faltam '+tempo(f.resta):'')+(f.por?' <span class="fraco">· pedida por '+esc(f.por)+'</span>':'')+'</div>';
    if(f.fase==='lavando'&&f.lavaSeg){h+='<div class="barra"><i style="width:'+Math.round(100*Math.max(0,f.lavaSeg-(f.resta||0))/f.lavaSeg)+'%"></i></div>'}
    if(f.motivo)h+='<div style="font-size:14px;margin-top:4px"><b class="aviso">Voltando a filtrar: '+esc(f.motivo)+'.</b></div>';
    if(f.semPlaca)h+='<div style="font-size:14px;margin-top:4px"><b class="critico">A placa não está respondendo. O sistema segue tentando.</b></div>';
@@ -38873,7 +38935,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
   h+='<button type="button" class="sec" data-acao="f1-seg" data-seg="'+f.tempoCadastrado+'"'+(f.ativo?' disabled':'')+'>Mudar o tempo de lavagem</button></div>';
   h+='<div style="font-size:14px;margin-top:6px">'+(f.ativo?'<b>O botão Lavar fica travado enquanto a lavagem está em andamento.</b> Ele volta quando ela terminar.':(!f.posicao?'<b class="critico">O botão Lavar está travado: a placa dos filtros não respondeu no último minuto e meio.</b> Sem a placa o sistema não comanda as válvulas. O botão volta sozinho quando ela responder.':(f.posicao!=='filtrar'?'<b class="aviso">O botão Lavar está travado: o filtro não está na posição de filtrar.</b> Veja os relés logo abaixo.':(!f.poco?'<b class="aviso">O botão Lavar está travado: nenhum poço trabalhando agora.</b> A água da lavagem vem do poço.':'<b class="ok">Pronto para lavar.</b> Apertou, a resposta aparece aqui embaixo.'))))+'</div>';
   if(MSG&&MSGROTA==='/api/agua/filtro1')h+='<div style="margin-top:8px;font-size:15px;padding:8px 10px;border:1px solid #cfd8dc;border-radius:8px">Resposta: <b class="'+MSGTOM+'">'+esc(MSG)+'</b></div>';
-  if(f.reles){var rl=function(v){return v?'ligado (aberta)':'desligado (fechada)'};h+='<div class="peq" style="margin-top:6px">Relés da placa'+(f.lidoEm?' lidos às '+hora(f.lidoEm):'')+': A1, fio 614: <b>'+rl(f.reles.a1)+'</b> · B1, fio 615: <b>'+rl(f.reles.b1)+'</b> · C1 e D1, fio 611: <b>'+rl(f.reles.cd1)+'</b></div>'}
+  h+=desenhoF1(f);
   if(f.ultimo)h+='<div class="peq" style="margin-top:8px">Última: '+hora(f.ultimo.em)+' · '+esc(f.ultimo.resultado)+(f.ultimo.por?' · '+esc(f.ultimo.por):'')+'</div>';
   var au=f.auto;
   if(au){
@@ -38893,7 +38955,9 @@ h1{color:#0b4f63;letter-spacing:.2px}
    h+='<div style="font-size:14px;margin-top:8px">Lavagem automática: '+st+'</div>';
    h+='<div class="acoes"><button type="button" class="sec" data-acao="f1-auto" data-ligar="'+(au.ativa?'0':'1')+'">'+(au.ativa?'Desligar a lavagem automática':'Ligar a lavagem automática')+'</button></div>';
   }
-  h+='<div class="peq" style="margin-top:8px">Relé 5 = válvula A1 (entrada normal) · relé 6 = B1 (saída pra térrea) · relé 1 = C1 e D1 (entrada da lavagem e descarte). Relé ligado = válvula aberta. A lavagem abre o caminho novo, espera 20 s e só então fecha o antigo. O relé 4 (bomba 4) não é usado aqui. O sistema lê o relé da placa (ligado ou desligado), não a posição real da válvula: as válvulas não têm sensor de fim de curso. Se o relé ligar e a válvula não girar, a tela não acusa; na dúvida, confira no local.</div>';
+  h+='<div class="peq" style="margin-top:8px">Pressões (transmissores pelo medidor ADAM, ainda não instalados): P1 entrada do filtro 1 · P2 entrada do filtro 2 · P3 saída do filtro 2 · P4 entrada do filtro 3: <b>sem sensor</b>. Sem alarme de pressão por enquanto.</div>';
+  h+='<div class="peq" style="margin-top:4px">Filtro 2 (carvão ativado): válvulas motorizadas <b>a instalar</b>. Filtro 3 (ferro e manganês, depois da V2): <b>a instalar</b>; os relés 2 e 3 estão reservados pra ele e ficam desligados.</div>';
+  h+='<div class="peq" style="margin-top:8px">Relé 5 (fio 614) = válvulas A1 (entrada normal) e B1 (saída pra térrea) · relé 1 (fio 611) = C1 e D1 (entrada da lavagem e descarte) · relé 6 (fio 615) = livre, o sistema não aciona. Relé ligado = válvula aberta. A lavagem abre o caminho novo, espera 20 s e só então fecha o antigo. O relé 4 (bomba 4) não é usado aqui. O sistema lê o relé da placa (ligado ou desligado), não a posição real da válvula: as válvulas não têm sensor de fim de curso. Se o relé ligar e a válvula não girar, a tela não acusa; na dúvida, confira no local.</div>';
   return h+'</div>';
  }
  function cartaoFiltros(d){
