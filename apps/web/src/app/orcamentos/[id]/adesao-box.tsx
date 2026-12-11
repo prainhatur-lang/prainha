@@ -24,6 +24,8 @@ interface Props {
   encerrada: boolean;
   linkInscricao: string | null;
   linkPainel: string | null;
+  /** Portaria do caixa: toca no nome de quem chega (11/12/2026). */
+  linkPortaria?: string | null;
   resumo: ResumoAdesao | null;
 }
 
@@ -240,6 +242,31 @@ export function AdesaoBox(p: Props) {
               </a>
             </div>
           </div>
+          {p.linkPortaria && (
+            <div className="rounded-md bg-emerald-50 p-3 sm:col-span-2">
+              <p className="text-xs font-semibold text-emerald-900">Portaria do caixa (quem chegou)</p>
+              <p className="mt-0.5 text-[11px] text-emerald-800">
+                No dia, o caixa abre este link e toca no nome de quem chega — a mesma pessoa não entra duas vezes.
+              </p>
+              <p className="mt-1 break-all font-mono text-[11px] text-slate-500">{p.linkPortaria}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" onClick={() => copiar('c', p.linkPortaria!)} className={botao}>
+                  {copiado === 'c' ? '✓ Copiado' : 'Copiar'}
+                </button>
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(`Portaria do evento "${nomeEvento}": toque no nome de quem chegar.\n${p.linkPortaria}`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={botao}
+                >
+                  Enviar no WhatsApp
+                </a>
+                <a href={p.linkPortaria} target="_blank" rel="noreferrer" className={botao}>
+                  Abrir
+                </a>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

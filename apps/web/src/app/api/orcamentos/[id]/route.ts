@@ -111,12 +111,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         .select({
           adesaoToken: schema.orcamentoEvento.adesaoToken,
           adesaoPainelToken: schema.orcamentoEvento.adesaoPainelToken,
+          adesaoPortariaToken: schema.orcamentoEvento.adesaoPortariaToken,
         })
         .from(schema.orcamentoEvento)
         .where(eq(schema.orcamentoEvento.id, id))
         .limit(1);
       if (!t?.adesaoToken) set.adesaoToken = novoTokenAdesao();
       if (!t?.adesaoPainelToken) set.adesaoPainelToken = novoTokenAdesao();
+      if (!t?.adesaoPortariaToken) set.adesaoPortariaToken = novoTokenAdesao();
     }
   }
   if (b?.adesaoTitulo !== undefined) set.adesaoTitulo = txt(b.adesaoTitulo, 200);

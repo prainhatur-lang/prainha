@@ -123,6 +123,8 @@ export const orcamentoEvento = pgTable(
     adesaoToken: text('adesao_token').unique(),
     /** Token do painel da responsável pelo evento (/orcamento/painel/[token]). */
     adesaoPainelToken: text('adesao_painel_token').unique(),
+    /** Token da portaria (/orcamento/portaria/[token]): o caixa marca quem chegou. */
+    adesaoPortariaToken: text('adesao_portaria_token').unique(),
     /** WhatsApp da responsável: recebe a lista a cada inscrição e a cada pagamento. */
     adesaoWhatsapp: varchar('adesao_whatsapp', { length: 20 }),
     /** Máximo de pagantes. Null = sem limite. */
@@ -177,6 +179,10 @@ export const orcamentoInscricao = pgTable(
     ip: varchar('ip', { length: 64 }),
     /** Quando a pessoa marcou "li e aceito" o cardápio e as condições do evento. */
     aceiteEm: timestamp('aceite_em', { withTimezone: true }),
+    /** Portaria: quando a pessoa entrou no evento (o caixa tocou no nome). */
+    chegouEm: timestamp('chegou_em', { withTimezone: true }),
+    /** Portaria: observação da entrada (ex.: "pagou no caixa"). */
+    chegouObs: varchar('chegou_obs', { length: 60 }),
     criadoEm: timestamp('criado_em', { withTimezone: true }).notNull().defaultNow(),
     atualizadoEm: timestamp('atualizado_em', { withTimezone: true }).notNull().defaultNow(),
   },

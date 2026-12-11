@@ -109,6 +109,7 @@ export default async function OrcamentoDocPage(props: {
         encerrada={o.adesaoEncerrada}
         linkInscricao={o.adesaoToken ? `${base}/orcamento/adesao/${o.adesaoToken}` : null}
         linkPainel={o.adesaoPainelToken ? `${base}/orcamento/painel/${o.adesaoPainelToken}` : null}
+        linkPortaria={o.adesaoPortariaToken ? `${base}/orcamento/portaria/${o.adesaoPortariaToken}` : null}
         resumo={resumoDaAdesao}
       />
 

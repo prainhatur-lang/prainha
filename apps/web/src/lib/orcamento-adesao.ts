@@ -8,7 +8,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { db, schema } from '@concilia/db';
-import { and, asc, eq, gte, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm';
 import { queryPayment } from '@/lib/pagamento-online';
 import { primeiroNome } from '@/lib/identificar-cpf';
 import { baseUrlApp } from '@/lib/pix-comprovante-whatsapp';
@@ -36,6 +36,7 @@ export function tituloAdesao(o: Pick<Orcamento, 'adesaoTitulo' | 'clienteNome'>)
 
 export const linkInscricao = (token: string, base = baseUrlApp()) => `${base}/orcamento/adesao/${token}`;
 export const linkPainel = (token: string, base = baseUrlApp()) => `${base}/orcamento/painel/${token}`;
+export const linkPortaria = (token: string, base = baseUrlApp()) => `${base}/orcamento/portaria/${token}`;
 
 export interface LinhaAdesao {
   id: string;
@@ -229,4 +230,94 @@ export async function processarInscricaoPorPagamento(paymentId: string): Promise
     }
   }
   return true;
+}
+
+// ── Portaria (11/12/2026) ─────────────────────────────────────────────────
+// O caixa abre /orcamento/portaria/<token> e toca no nome de quem chega. A
+// baixa é atômica (só grava se ainda não entrou): dois aparelhos ou dois
+// toques não deixam a mesma inscrição entrar duas vezes.
+
+export interface LinhaPortaria {
+  id: string;
+  nome: string;
+  /** Final do celular (4 dígitos) pra separar nomes iguais. */
+  telFinal: string;
+  /** CPF mascarado (***.456.789-**) pra conferir com o documento. */
+  cpfMascara: string;
+  status: string;
+  chegouEm: string | null;
+  chegouObs: string | null;
+}
+
+const mascaraCpf = (c: string) => (c.length === 11 ? `***.${c.slice(3, 6)}.${c.slice(6, 9)}-**` : '');
+
+export async function listaPortaria(orcamentoId: string): Promise<LinhaPortaria[]> {
+  const rows = await db
+    .select()
+    .from(schema.orcamentoInscricao)
+    .where(eq(schema.orcamentoInscricao.orcamentoId, orcamentoId))
+    .orderBy(asc(schema.orcamentoInscricao.nome));
+  return rows
+    .filter((r) => r.status === 'pago' || r.status === 'inscrito')
+    .map((r) => ({
+      id: r.id,
+      nome: r.nome,
+      telFinal: r.telefone.slice(-4),
+      cpfMascara: mascaraCpf(r.cpf),
+      status: r.status,
+      chegouEm: r.chegouEm ? r.chegouEm.toISOString() : null,
+      chegouObs: r.chegouObs ?? null,
+    }));
+}
+
+export type ResultadoEntrada =
+  | { ok: true; chegouEm: string }
+  | { ok: false; motivo: 'ja_entrou'; chegouEm: string | null }
+  | { ok: false; motivo: 'nao_pagou' | 'nao_achei' };
+
+/** Dá entrada. Quem não pagou pelo link só entra com obs (ex.: "pagou no caixa"). */
+export async function darEntrada(
+  orcamentoId: string,
+  inscricaoId: string,
+  obs: string | null,
+): Promise<ResultadoEntrada> {
+  const [i] = await db
+    .select({ status: schema.orcamentoInscricao.status, chegouEm: schema.orcamentoInscricao.chegouEm })
+    .from(schema.orcamentoInscricao)
+    .where(and(eq(schema.orcamentoInscricao.id, inscricaoId), eq(schema.orcamentoInscricao.orcamentoId, orcamentoId)))
+    .limit(1);
+  if (!i || (i.status !== 'pago' && i.status !== 'inscrito')) return { ok: false, motivo: 'nao_achei' };
+  if (i.status !== 'pago' && !obs) return { ok: false, motivo: 'nao_pagou' };
+  const [r] = await db
+    .update(schema.orcamentoInscricao)
+    .set({ chegouEm: sql`now()`, chegouObs: obs ? obs.slice(0, 60) : null, atualizadoEm: sql`now()` })
+    .where(and(
+      eq(schema.orcamentoInscricao.id, inscricaoId),
+      eq(schema.orcamentoInscricao.orcamentoId, orcamentoId),
+      isNull(schema.orcamentoInscricao.chegouEm),
+    ))
+    .returning({ chegouEm: schema.orcamentoInscricao.chegouEm });
+  if (!r?.chegouEm) {
+    const [j] = await db
+      .select({ chegouEm: schema.orcamentoInscricao.chegouEm })
+      .from(schema.orcamentoInscricao)
+      .where(eq(schema.orcamentoInscricao.id, inscricaoId))
+      .limit(1);
+    return { ok: false, motivo: 'ja_entrou', chegouEm: j?.chegouEm ? j.chegouEm.toISOString() : null };
+  }
+  return { ok: true, chegouEm: r.chegouEm.toISOString() };
+}
+
+/** Desfaz uma entrada marcada por engano. */
+export async function desfazerEntrada(orcamentoId: string, inscricaoId: string): Promise<boolean> {
+  const r = await db
+    .update(schema.orcamentoInscricao)
+    .set({ chegouEm: null, chegouObs: null, atualizadoEm: sql`now()` })
+    .where(and(
+      eq(schema.orcamentoInscricao.id, inscricaoId),
+      eq(schema.orcamentoInscricao.orcamentoId, orcamentoId),
+      isNotNull(schema.orcamentoInscricao.chegouEm),
+    ))
+    .returning({ id: schema.orcamentoInscricao.id });
+  return r.length > 0;
 }
