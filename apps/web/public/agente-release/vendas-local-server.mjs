@@ -37848,8 +37848,27 @@ async function aguaSecoPasso() {
           if (novo) await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
             VALUES ('protecao_seco', ${n}, 'proteção a seco', 'loja', now(), ${'só aviso (sem comando): rodando com ' + medida(a)}, true)`;
         } else if (a.religar) {
-          if (!aguaTravaPode(n).ok) continue; // uma bomba por válvula: religa quando houver válvula pra ele
-          await aguaDisjMandar(n, true, 'Nova tentativa depois da espera (já desligou ' + s.tent + ' de ' + cfg.maxTent + ').', 'proteção a seco');
+          // uma bomba por válvula: com válvula livre, religa. Com outro poço ocupando a única válvula aberta (dono, 11/12/2026:
+          // "de vez em quando fazer um teste de água"), o teste troca com ele como o rodízio troca a vez — liga o do teste,
+          // confere, desliga o outro (fica 'vez' no rodízio, que o religa se o teste falhar). Só com o rodízio ligado e em Automático.
+          const tp = aguaTravaPode(n);
+          let cede = 0;
+          if (!tp.ok) {
+            const o = tp.outros && tp.outros.length === 1 && tp.limite === 1 ? tp.outros[0] : 0;
+            if (!o || aguaTroca || c.rodizio_ativo !== 1 || !AGUA_ROD_POCOS.includes(o) || (lei[o] && lei[o].manut) || await aguaModoLer()) continue;
+            await aguaRodizioCarregar();
+            if (!AGUA_ROD.st || !AGUA_ROD.st.p || !AGUA_ROD.st.p[o] || !AGUA_ROD.st.p[n]) continue;
+            cede = o;
+          }
+          const mot = 'Nova tentativa depois da espera (já desligou ' + s.tent + ' de ' + cfg.maxTent + ').';
+          await aguaDisjMandar(n, true, mot, 'proteção a seco', false, cede);
+          if (cede) {
+            const mt = 'Poço ' + n + ' em teste depois de rodar sem água: poço ' + cede + ' dá a vez (volta se o poço ' + n + ' seguir sem água).';
+            try { await aguaDisjMandar(cede, false, mt, 'proteção a seco'); }
+            catch (e) { try { await aguaDisjMandar(n, false, 'O poço ' + cede + ' não desligou pra dar a vez: teste desfeito.', 'proteção a seco'); } catch {} throw e; }
+            aguaRodizioFeito(AGUA_ROD.st, { ligar: n, fica: n, desligar: cede, tipo: 'vez', vez: n, motivo: mt }, {}, Date.now());
+            await aguaRodizioSalvar();
+          }
           aguaSecoFeito(S.st, a, cfg, Date.now()); mexeu = true;
           aguaEvento({ tipo: 'poco_seco_religou', bomba: n, valor: s.tent, por: 'proteção a seco', detalhe: 'Religado depois da espera pra tentar de novo (já desligou ' + s.tent + ' de ' + cfg.maxTent + ').' });
           await aguaFechar('seco_comando', n); await aguaFechar('seco_poco', n);
