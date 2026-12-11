@@ -34672,6 +34672,18 @@ async function initAgua() {
     ('cheia_desliga_ativa', 0, 'Desligar o poço pelo disjuntor com a caixa cheia (1 liga)'),
     ('cheia_troca_ativa', 1, 'Trocar a água de caixa sozinho (V1/V2) quando a térrea ou a intermediária enche (1 liga)')
     ON CONFLICT (chave) DO NOTHING`;
+  // dono, 11/12/2026: "regular as bombas para armar agora quando chegar a 80% do volume" "e desarmar qd chegar a 100%" —
+  // caixa cheia = 100% (antes 98%), o poço desligado por caixa cheia religa abaixo de 80% (antes 90%) e o desligar pelo
+  // disjuntor com a caixa cheia passa a LIGADO (nascia desligado). A troca V1/V2 segue antes: com a outra caixa com espaço,
+  // a água vai para ela e o poço continua. Uma vez só; depois vale o que estiver nas Configurações.
+  if ((await cfgGet('agua_cheia_100_1112', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 100 WHERE chave = 'caixa_cheia_pct'`;
+    await sql`UPDATE agua_config SET valor = 80 WHERE chave = 'caixa_cheia_religa_pct'`;
+    await sql`UPDATE agua_config SET valor = 1 WHERE chave = 'cheia_desliga_ativa'`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('caixa_cheia', 'ordem do dono (11/12/2026)', 'loja', now(), 'caixa cheia em 100% (antes 98%): poço desliga pelo disjuntor — LIGADO; religa abaixo de 80% (antes 90%)', true)`;
+    await cfgSet('agua_cheia_100_1112', '1');
+  }
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
