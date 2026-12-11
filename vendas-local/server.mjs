@@ -37408,11 +37408,14 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
     }
     return null;
   }
+  // dono, 11/12/2026: poço desligado (à mão, pelo botão ou de outro jeito) continua do automático — só o bloqueio (manutenção), a
+  // falta de água e a trava tiram. Sem marca do rodízio, entra quando há bomba rodando, caixa pedindo ou poço acusado de falta de água.
+  const livre = (m) => { const sm = st.p[m]; return sm.off === 'vez' || (!sm.off && (lei.pede === true || P.some(roda) || P.some((k) => !!L(k).acusado))); };
   // quem assume no lugar de n: um que já está ligado, senão o próximo da ordem que o rodízio desligou pela vez
   const reserva = (n) => {
     const ok = ordem(n).filter((m) => { const l = L(m), s = st.p[m];
       return !!l.fresca && !l.manut && (l.ligado === true || (l.ligado === false && !s.trav && s.off !== 'seco' && s.off !== 'falha'
-        && ((s.off === 'vez' && !l.fora) || l.porTrava))); });
+        && ((livre(m) && !l.fora) || l.porTrava))); });
     return ok.find((m) => L(m).ligado === true) || ok[0] || 0;
   };
   // poço seco (rodando abaixo do limite por 3 leituras) ou que não partiu (15 min parado com a caixa pedindo)
@@ -37437,7 +37440,7 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
         : ns ? 'Poço ' + n + ' rodando (' + L(n).amp + ' A) e a caixa ' + cx + ' não subiu em ' + Math.round(sobeMs / 60000) + ' min (' + lei.nivel + '%): desligado, poço ' + o + ' assume.'
         : 'Poço ' + n + ' não partiu (' + Math.round(partidaMs / 60000) + ' min parado com a caixa pedindo água): desligado, poço ' + o + ' assume.' };
   }
-  const eleg = (n) => { const l = L(n), s = st.p[n]; return !!l.fresca && !l.manut && !l.fora && !s.trav && s.off !== 'seco' && s.off !== 'falha' && (l.ligado === true || (l.ligado === false && s.off === 'vez')); };
+  const eleg = (n) => { const l = L(n), s = st.p[n]; return !!l.fresca && !l.manut && !l.fora && !s.trav && s.off !== 'seco' && s.off !== 'falha' && (l.ligado === true || (l.ligado === false && livre(n))); };
   // uma hora ligada sem parar: passa pro próximo poço, com a bomba rodando (liga o outro antes de desligar esta)
   const maxMs = cfg.maxLigadoMs !== undefined ? cfg.maxLigadoMs : (typeof AGUA_ROD_MAX_LIGADO_MS !== 'undefined' ? AGUA_ROD_MAX_LIGADO_MS : 0);
   if (maxMs > 0 && !(P.includes(cfg.fixo) && eleg(cfg.fixo))) {
@@ -37445,8 +37448,8 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
       const s = st.p[n];
       if (!roda(n) || L(n).manut || !s.lig1 || agora - s.lig1 < maxMs) continue;
       const o = ordem(n).find((m) => { const l = L(m), sm = st.p[m];
-        return !!l.fresca && l.ligado === false && !l.manut && !l.fora && !sm.trav && sm.off !== 'seco' && sm.off !== 'falha'
-          && (sm.off === 'vez' || l.porTrava); });
+        return !!l.fresca && l.ligado === false && !l.manut && !sm.trav && sm.off !== 'seco' && sm.off !== 'falha'
+          && ((livre(m) && !l.fora) || l.porTrava); });
       if (!o) continue;
       const mins = Math.round((agora - s.lig1) / 60000);
       return { ligar: o, fica: o, desligar: n, tipo: 'vez', tempo: true, vez: n === st.vez ? o : undefined,
@@ -37574,9 +37577,11 @@ async function aguaRodizioPasso() {
       Object.assign(lei[n], {
         manut: !!b.manutencao_desde,
         limite: AGUA_SECO.ativo || b.limite_corrente_baixa == null ? null : Number(b.limite_corrente_baixa),
-        fora: aguaSecoFora(n) || aguaCheiaDesligou(n) || aguaManDesligou(n) || aguaTravaDesligou(n),
+        // desligado pelo botão Desligar NÃO sai do automático (dono, 11/12/2026): só bloqueio, falta de água, caixa cheia e trava
+        fora: aguaSecoFora(n) || aguaCheiaDesligou(n) || aguaTravaDesligou(n),
+        acusado: aguaSecoFora(n),
         // desligado só pela trava (uma bomba por válvula): pode assumir quando o poço que roda falha
-        porTrava: aguaTravaDesligou(n) && !aguaSecoFora(n) && !aguaCheiaDesligou(n) && !aguaManDesligou(n),
+        porTrava: aguaTravaDesligou(n) && !aguaSecoFora(n) && !aguaCheiaDesligou(n),
       });
     }
     // caixa pedindo água: válvula dela aberta (lida) e nível abaixo de pede_agua_pct
