@@ -37280,7 +37280,7 @@ async function aguaDuasPasso() {
       const s = rs && rs.p ? rs.p[n] : null;
       const lg = aguaTravaLigado(n);
       pocos[n] = { ligado: n === 1 && lg === true && p1parado ? false : lg, manut: manut.has(n),
-        livre: !aguaSecoFora(n) && !aguaManDesligou(n) && !aguaCheiaDesligou(n)
+        livre: !aguaSecoFora(n) && !aguaManDesligou(n) && !aguaCheiaSegura(n)
           && !(s && (s.trav || s.off === 'seco' || s.off === 'falha'))
           && (aguaTravaDesligou(n) || !!(s && s.off === 'vez')) };
     }
@@ -37444,6 +37444,11 @@ const AGUA_ROD_PARTIDA_MS = 15 * 60000;
 // Enchendo, a térrea sobe 7 a 8 pontos a cada 20 min; no dia 09/12 o poço 1 rodou a 2,3 A e a térrea ficou parada em 10,4%.
 const AGUA_ROD_SOBE_MS = 20 * 60000;
 const AGUA_ROD_SOBE_PTS = 2;
+// Com a bomba 4 ligada a térrea perde água enquanto o poço põe (12/12/2026: poço 1 a 3,6 A, bomba 4 a 3,6 A, térrea parada em
+// 72% por 10 min e o sistema acusou o poço; a bomba 4 parou e a térrea subiu). Medido nesse dia: só a bomba 4, sem poço, a
+// térrea cai 12 pontos em 20 min; com o poço 1 mandando caiu 8 (os primeiros minutos sem a água chegar). Então, se a bomba 4 rodou nos 20 min, o poço só
+// é acusado quando a térrea caiu 10 pontos ou mais nesse tempo (caiu como se não houvesse poço). Menos que isso: recomeça a contar.
+const AGUA_ROD_SOBE_B4_CAI = 10;
 // tempo máximo de uma bomba ligada sem parar (dono, 10/12/2026: "1 hora" — pro poço não esvaziar rápido):
 // passou, o próximo poço da ordem que esteja desligado pela vez (ou pela trava) liga e só então esta desliga.
 // Sem poço pra assumir, segue rodando. Ajustável em agua_config rodizio_max_ligado_min (0 desliga a regra).
@@ -37467,6 +37472,7 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
   const ordem = (n) => { const i = P.indexOf(n); return P.map((_, k) => P[(i + 1 + k + P.length) % P.length]).filter((m) => m !== n); };
   const partidaMs = cfg.partidaMs || AGUA_ROD_PARTIDA_MS;
   const sobeMs = cfg.sobeMs || AGUA_ROD_SOBE_MS, sobePts = cfg.sobePts || AGUA_ROD_SOBE_PTS;
+  const b4Cai = cfg.sobeB4Cai || (typeof AGUA_ROD_SOBE_B4_CAI !== 'undefined' ? AGUA_ROD_SOBE_B4_CAI : 10);
   for (const n of P) {
     const s = st.p[n], l = L(n);
     if (l.fresca && l.ligado === true && s.off) s.off = null; // ligaram à mão: vale a mão
@@ -37478,11 +37484,12 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
       else { s.baixa = 0; s.boa++; if (s.boa >= 10 && s.tent && !s.trav && s.ultTipo !== 'sobe') s.tent = 0; }
       // a caixa que pede sobe? marca o começo e o nível mais baixo desde então; subiu 2 pontos, recomeça a contar
       if (lei.pede === true && lei.nivel != null && lei.caixa) {
-        if (!s.ns || s.nsCx !== lei.caixa) { s.ns = agora; s.nsBase = lei.nivel; s.nsCx = lei.caixa; }
+        if (!s.ns || s.nsCx !== lei.caixa) { s.ns = agora; s.nsBase = lei.nivel; s.nsCx = lei.caixa; s.nsIni = lei.nivel; s.nsB4 = false; }
         else if (lei.nivel >= s.nsBase + sobePts) {
-          s.ns = agora; s.nsBase = lei.nivel; s.nsAvisa = false;
+          s.ns = agora; s.nsBase = lei.nivel; s.nsAvisa = false; s.nsIni = lei.nivel; s.nsB4 = false;
           if (s.ultTipo === 'sobe' && s.tent && !s.trav) { s.tent = 0; s.ultTipo = null; } // voltou a encher: zera as tentativas
         } else if (lei.nivel < s.nsBase) s.nsBase = lei.nivel;
+        if (lei.caixa === 'terrea' && lei.b4 === true) s.nsB4 = true; // a bomba 4 tirou água da térrea nesta contagem
       } else { s.ns = 0; s.nsBase = null; s.nsCx = null; s.nsAvisa = false; }
     } else {
       s.baixa = 0; s.ns = 0; s.nsBase = null; s.nsCx = null; s.nsAvisa = false;
@@ -37511,18 +37518,27 @@ function aguaRodizioDecidir(st, lei, cfg, agora) {
   // poço seco (rodando abaixo do limite por 3 leituras) ou que não partiu (15 min parado com a caixa pedindo)
   for (const n of P) {
     const s = st.p[n];
-    const sobe = !!(s.ns && agora - s.ns >= sobeMs && roda(n) && !L(n).manut);
+    let sobe = !!(s.ns && agora - s.ns >= sobeMs && roda(n) && !L(n).manut);
+    // a bomba 4 rodou nesta contagem e a térrea não caiu como cairia sem poço: o poço está mandando água. Recomeça a contar.
+    if (sobe && s.nsCx === 'terrea' && s.nsB4 && lei.nivel != null && s.nsIni != null && s.nsIni - lei.nivel < b4Cai) {
+      s.ns = agora; s.nsBase = lei.nivel; s.nsIni = lei.nivel; s.nsB4 = lei.b4 === true; s.nsAvisa = false; sobe = false;
+    }
     const tipo = s.baixa >= 3 ? 'seco' : (s.np && agora - s.np >= partidaMs ? 'falha' : (sobe ? 'falha' : ''));
     if (!tipo) continue;
     const ns = tipo === 'falha' && !s.np; // falha por a caixa não subir (a bomba roda)
     const cx = s.nsCx === 'intermediaria' ? 'intermediária' : 'térrea';
     const o = reserva(n);
+    // sem reserva: fica escrito por que cada um dos outros poços não pôde assumir (dono, 12/12/2026: "que erro é esse?")
+    const pqNao = () => ordem(n).map((m) => { const l = L(m), sm = st.p[m];
+      return 'poço ' + m + ' ' + (!l.fresca ? 'sem leitura do disjuntor' : l.manut ? 'bloqueado (manutenção)' : sm.trav ? 'travado depois das tentativas'
+        : sm.off === 'seco' ? 'acusado de falta de água' : sm.off === 'falha' ? 'não partiu ou não encheu na última vez'
+        : l.fora && !l.porTrava ? 'desligado pela proteção (falta de água ou caixa cheia)' : 'desligado sem estar na vez'); }).join('; ');
     if (!o) {
-      if (ns) { s.ns = agora; s.nsBase = lei.nivel; } // só avisa; volta a contar pra não repetir a cada minuto
+      if (ns) { s.ns = agora; s.nsBase = lei.nivel; s.nsIni = lei.nivel; s.nsB4 = lei.b4 === true; } // só avisa; volta a contar pra não repetir a cada minuto
       if (ns) s.nsAvisa = true;
       return { alarme: 'sem_reserva', n, sobe: ns, motivo: tipo === 'seco'
         ? 'Poço ' + n + ' com corrente baixa (pode estar seco) e nenhum outro poço pode assumir. Nada foi desligado.'
-        : ns ? 'Poço ' + n + ' rodando (' + L(n).amp + ' A) há ' + Math.round(sobeMs / 60000) + ' min e a caixa ' + cx + ' não sobe (' + lei.nivel + '%), e nenhum outro poço pode assumir. Nada foi desligado.'
+        : ns ? 'Poço ' + n + ' rodando (' + L(n).amp + ' A) há ' + Math.round(sobeMs / 60000) + ' min e a caixa ' + cx + ' não sobe (' + lei.nivel + '%), e nenhum outro poço pode assumir (' + pqNao() + '). Nada foi desligado.'
         : 'Poço ' + n + ' com o disjuntor ligado e parado (0 A) há ' + Math.round(partidaMs / 60000) + ' min com a caixa pedindo água, e nenhum outro poço pode assumir. Nada foi desligado.' };
     }
     return { seco: n, ligar: L(o).ligado === false ? o : 0, fica: o, desligar: n, tipo, vez: o, sobe: ns,
@@ -37676,12 +37692,14 @@ async function aguaRodizioPasso() {
         manut: !!b.manutencao_desde,
         limite: AGUA_SECO.ativo || b.limite_corrente_baixa == null ? null : Number(b.limite_corrente_baixa),
         // desligado pelo botão Desligar NÃO sai do automático (dono, 11/12/2026): só bloqueio, falta de água, caixa cheia e trava
-        fora: aguaSecoFora(n) || aguaCheiaDesligou(n) || aguaTravaDesligou(n),
+        fora: aguaSecoFora(n) || aguaCheiaSegura(n) || aguaTravaDesligou(n),
         acusado: aguaSecoFora(n),
         // desligado só pela trava (uma bomba por válvula): pode assumir quando o poço que roda falha
-        porTrava: aguaTravaDesligou(n) && !aguaSecoFora(n) && !aguaCheiaDesligou(n),
+        porTrava: aguaTravaDesligou(n) && !aguaSecoFora(n) && !aguaCheiaSegura(n),
       });
     }
+    // a bomba 4 está tirando água da térrea? (true, false ou null = sem leitura) — entra na conta do "a caixa não sobe"
+    lei.b4 = aguaCheiaRoda(4, null, cfg.zero, agora, true);
     // caixa pedindo água: válvula dela aberta (lida) e nível abaixo de pede_agua_pct
     {
       const va = aguaTravaValvulas(agora);
@@ -38110,6 +38128,17 @@ const AGUA_CHEIA_CAIXAS = [['terrea', 'térrea', 1], ['intermediaria', 'intermed
 const AGUA_CHEIA = { st: null, salvo: '', ativo: false, cfg: null, lei: null, erro: null, rodando: false };
 function aguaCheiaNovo() { return { lido: 0, c: {}, p: {} }; }
 function aguaCheiaDesligou(n) { const s = AGUA_CHEIA.st && AGUA_CHEIA.st.p ? AGUA_CHEIA.st.p[n] : null; return !!(s && s.off); }
+// A caixa cheia ainda SEGURA o poço n? Só enquanto a caixa que encheu não baixou do nível de religar. Em 12/12/2026 a térrea
+// encheu, o poço 3 foi desligado, a caixa baixou de 80% e o poço 1 entrou pela vez; a religação do 3 esbarrou na trava de uma
+// bomba por válvula e a marca ficou: o 3 seguiu "fora" e não pôde assumir quando o rodízio procurou reserva. Caixa já baixa
+// (leitura de no máximo 10 min) = a marca não tira mais o poço do rodízio. Sem leitura, segura (não arrisca encher de novo).
+function aguaCheiaSegura(n) {
+  if (!aguaCheiaDesligou(n)) return false;
+  const S = AGUA_CHEIA, s = S.st.p[n], lei = S.lei, cfg = S.cfg;
+  if (!lei || !lei.fresca || !cfg || !Number.isFinite(cfg.religaPct) || !(Date.now() - lei.em < 600000)) return true;
+  const cx = (lei.caixas && lei.caixas[s.caixa]) || {};
+  return !(cx.nivel != null && cx.nivel < cfg.religaPct);
+}
 // Decisão pura (sem banco nem rede).
 // lei = { em, fresca, caixas: { terrea: { nivel, valv }, intermediaria: { nivel, valv }, superior: { nivel } },
 //         pocos: { n: { roda, manda, ligado, fresca, manut, fora } }, b4: { roda } }
