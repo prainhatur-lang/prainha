@@ -324,7 +324,9 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
         or(lte(c.dataVencimento, ate), sqlEhRescisao(c.id)),
       ),
     )
-    .orderBy(c.dataVencimento);
+    // Desempate fixo (12/12/2026): só pelo vencimento, contas do mesmo dia vinham
+    // na ordem que o banco quisesse — e a ordem mudava a cada pagamento.
+    .orderBy(c.dataVencimento, f.nome, c.id);
 
   // Pedido ligado, quem lançou e quem conferiu (dono 20/10/2026). Consulta à
   // parte: se falhar, a tela continua igual, só sem essas linhas.
@@ -635,7 +637,14 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
   }
 
   // mais atrasado primeiro
-  const lista = [...grupos.values()].sort((a, b) => a.contas[0]!.venc.localeCompare(b.contas[0]!.venc));
+  // Mesmo vencimento: ordem alfabética, sempre a mesma — pagou um, os de baixo
+  // só sobem, ninguém troca de lugar (dono 12/12/2026, folha semanal por Pix).
+  const lista = [...grupos.values()].sort(
+    (a, b) =>
+      a.contas[0]!.venc.localeCompare(b.contas[0]!.venc) ||
+      a.nome.localeCompare(b.nome, 'pt-BR') ||
+      a.contas[0]!.id.localeCompare(b.contas[0]!.id),
+  );
   // Conta já paga pela gêmea vinculada não soma no "a pagar".
   const total = lista.reduce((s, g) => s + g.contas.filter((x) => !x.jaPagaPorGemea).reduce((t, x) => t + x.saldo, 0), 0);
   const vencido = lista.reduce(
