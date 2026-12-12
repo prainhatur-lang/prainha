@@ -16,6 +16,8 @@ export interface PessoaPix {
   fornecedorId: string;
   nome: string;
   valor: number;
+  /** Folha semanal (12/12/2026): lançamentos da mesma pessoa que saem num Pix só. Sem isto, só a conta `id`. */
+  contaIds?: string[];
 }
 
 interface Linha {
@@ -33,7 +35,20 @@ const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const COR = { ok: 'text-emerald-700', espera: 'text-amber-800', erro: 'text-red-700' } as const;
 
-export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: PessoaPix[] }) {
+export function PagarTodosPix({
+  empresa,
+  pessoas,
+  lote13 = true,
+  titulo,
+  nota,
+}: {
+  empresa: string;
+  pessoas: PessoaPix[];
+  /** 13º (padrão): avisa a rota que o Pix entra no lugar do arquivo. Folha semanal passa false. */
+  lote13?: boolean;
+  titulo?: string;
+  nota?: string;
+}) {
   const router = useRouter();
   const [rodando, setRodando] = useState(false);
   const [agora, setAgora] = useState('');
@@ -46,9 +61,9 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
     if (trava.current) return;
     if (
       !window.confirm(
-        `Pagar ${pessoas.length} pessoas por Pix agora, saindo do Inter da ${empresa}?\n\n${pessoas
+        `Pagar ${pessoas.length} ${lote13 ? 'pessoas' : 'pagamentos'} por Pix agora, saindo do Inter da ${empresa}?\n\n${pessoas
           .map((p) => `${p.nome} — ${brl(p.valor)}`)
-          .join('\n')}\n\nTotal: ${brl(total)}\n\nQuem está em arquivo de folha registrado não entra nesta lista.`,
+          .join('\n')}\n\nTotal: ${brl(total)}${lote13 ? '\n\nQuem está em arquivo de folha registrado não entra nesta lista.' : ''}`,
       )
     )
       return;
@@ -75,9 +90,9 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
           body: JSON.stringify({
             filialId: p.filialId,
             fornecedorId: p.fornecedorId,
-            contaIds: [p.id],
+            contaIds: p.contaIds?.length ? p.contaIds : [p.id],
             valorConfirmado: p.valor,
-            lote13: true,
+            lote13: lote13 ? true : undefined,
           }),
         });
         const j = await res.json().catch(() => null);
@@ -119,11 +134,11 @@ export function PagarTodosPix({ empresa, pessoas }: { empresa: string; pessoas: 
   return (
     <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50 p-3">
       <p className="text-xs font-medium text-slate-900">
-        Pagar direto por Pix, sem arquivo: {pessoas.length} pessoas, {brl(total)}
+        {titulo ?? 'Pagar direto por Pix, sem arquivo'}: {pessoas.length} {lote13 ? 'pessoas' : 'pagamentos'}, {brl(total)}
       </p>
       <p className="mt-0.5 text-[11px] text-slate-600">
-        Um Pix por pessoa, na chave ou na conta Inter do cadastro, com comprovante e baixa de cada um. Quem está num
-        arquivo de folha não entra aqui, e quem sai por aqui não vai no arquivo.
+        {nota ??
+          'Um Pix por pessoa, na chave ou na conta Inter do cadastro, com comprovante e baixa de cada um. Quem está num arquivo de folha não entra aqui, e quem sai por aqui não vai no arquivo.'}
       </p>
       <button
         onClick={pagar}

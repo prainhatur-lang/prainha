@@ -41,6 +41,7 @@ import { conferirPixAbertosNoInter, situacaoPixDasContas } from '@/lib/pix-confe
 import { PixEnviados, type PixEnviado } from './pix-enviados';
 import { destinatarioDoPix, ROTULO_ORIGEM, ultimosEnviosComprovante } from '@/lib/pix-comprovante-whatsapp';
 import { SaldoInterFaixa } from './saldo-inter';
+import { PagarTodosPix, type PessoaPix } from '@/app/rh/decimo-terceiro/pagamentos/pagar-todos-pix';
 import { contasEmPixAberto, podePagarPix } from '@/lib/pix-pagamento';
 import { resolverCredenciaisInterPagamentos, buscarPagamentosInter } from '@/lib/inter';
 import {
@@ -428,7 +429,8 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
 
   // Folha semanal liberada, funcionário com chave Pix no cadastro (15/11/2026,
   // Antonio da Mar no Pix da esposa): entra como a folha mensal, pela chave.
-  for (const id of await folhaSemanalChavePixDasContas(linhas.map((l) => l.id)).catch(() => new Set<string>())) {
+  const semanaisChave = await folhaSemanalChavePixDasContas(linhas.map((l) => l.id)).catch(() => new Set<string>());
+  for (const id of semanaisChave) {
     if (!rescisoes.has(id)) rescisoes.set(id, { contaId: id, cpf: null });
   }
 
@@ -645,6 +647,43 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
       a.nome.localeCompare(b.nome, 'pt-BR') ||
       a.contas[0]!.id.localeCompare(b.contas[0]!.id),
   );
+  // Folha semanal liberada: "Pagar todos por Pix" (dono 12/12/2026, "cadê o botão
+  // que soma e paga tudo de uma vez?"). Um Pix por pessoa, pela mesma rota do
+  // botão de cada card, com as mesmas travas. Quem recebe na conta Inter leva os
+  // lançamentos juntos; quem recebe por chave, um Pix por lançamento (regra da rota).
+  // O botão de cada pessoa continua igual.
+  const folhaTodos: PessoaPix[] = [];
+  if (pagaPix && temInterPix) {
+    const travadasSet = new Set(travadas);
+    for (const g of lista) {
+      if (!g.fornecedorId) continue;
+      const temDestino = !!g.chavePix?.trim() || !!g.contaInterFolha;
+      if (!temDestino) continue;
+      const cs = g.contas.filter(
+        (x) =>
+          (semanais.has(x.id) || semanaisChave.has(x.id)) &&
+          !travadasSet.has(x.id) &&
+          x.forma !== 'boleto' &&
+          !x.jaPagaPorGemea &&
+          !(x.gemeas ?? []).some((y) => y.paga) &&
+          !x.aguardaMercadoria &&
+          !x.noArquivoFolha &&
+          !x.noArquivoSalario,
+      );
+      if (cs.length === 0) continue;
+      const juntas = cs.length > 1 && cs.every((x) => semanais.has(x.id));
+      for (const parte of juntas ? [cs] : cs.map((x) => [x])) {
+        folhaTodos.push({
+          id: parte[0]!.id,
+          filialId: escolhida.id,
+          fornecedorId: g.fornecedorId,
+          nome: g.nome,
+          valor: Math.round(parte.reduce((t, x) => t + x.saldo, 0) * 100) / 100,
+          contaIds: parte.map((x) => x.id),
+        });
+      }
+    }
+  }
   // Conta já paga pela gêmea vinculada não soma no "a pagar".
   const total = lista.reduce((s, g) => s + g.contas.filter((x) => !x.jaPagaPorGemea).reduce((t, x) => t + x.saldo, 0), 0);
   const vencido = lista.reduce(
@@ -810,6 +849,15 @@ export default async function PedidosPixPage(props: { searchParams: Promise<SP> 
           />
         </div>
         {pagaPix && temInterPix && <SaldoInterFaixa filialId={escolhida.id} />}
+        {folhaTodos.length > 1 && (
+          <PagarTodosPix
+            empresa={escolhida.nome}
+            pessoas={folhaTodos}
+            lote13={false}
+            titulo="Folha semanal por Pix"
+            nota="Um Pix por pessoa, na chave autorizada ou na conta Inter do cadastro, com comprovante e baixa de cada um. Só entra a folha semanal liberada; as outras contas da tela seguem no botão de cada card."
+          />
+        )}
         {!verTodas && escondidas > 0 && (
           <p className="mt-2 text-xs text-slate-500">
             {escondidas} conta(s) de boleto, guia ou nota faturada ficaram de fora —{' '}
