@@ -34693,6 +34693,15 @@ async function initAgua() {
       VALUES ('config', 'ordem do dono (11/12/2026)', 'loja', now(), 'caixa abaixo de 80% pede a válvula dela (antes 70%); duas abaixo de 80% = segunda válvula e segundo poço', true)`;
     await cfgSet('agua_duas_80_1112', '1');
   }
+  // dono, 12/12/2026: "esta em 100% e nao desliga" — a regra esperava 3 min de caixa cheia antes de agir e a térrea foi a
+  // 103% com o poço 3 ligado. Sem espera: a primeira leitura em 100% com a caixa recebendo água já troca de caixa ou
+  // desliga o poço. Uma vez só; depois vale o que estiver nas Configurações.
+  if ((await cfgGet('agua_cheia_sem_espera_1212', '0')) !== '1') {
+    await sql`UPDATE agua_config SET valor = 0 WHERE chave = 'minutos_caixa_cheia'`;
+    await sql`INSERT INTO agua_comandos (tipo, solicitado_por, origem, executado_em, resultado, ok)
+      VALUES ('config', 'ordem do dono (12/12/2026)', 'loja', now(), 'caixa cheia age na hora: minutos_caixa_cheia de 3 para 0 — bateu 100% com a caixa recebendo água, troca de caixa ou desliga o poço sem esperar', true)`;
+    await cfgSet('agua_cheia_sem_espera_1212', '1');
+  }
   aguaPronta = true;
   aguaTrocaRetomar().catch((e) => console.error('[agua] troca não retomou:', e && e.message));
   aguaTuyaRedeEscutar();
@@ -38247,7 +38256,7 @@ function aguaCheiaCfg(c) {
   const pct = Math.min(120, Math.max(50, num(c.caixa_cheia_pct, 98)));
   return {
     ativo: c.cheia_desliga_ativa === 1, pct, religaPct: Math.min(pct - 2, Math.max(20, num(c.caixa_cheia_religa_pct, 90))),
-    janMs: Math.max(1, num(c.minutos_caixa_cheia, 3)) * 60000, gapMs: 300000, minOffMs: 300000,
+    janMs: Math.max(0, num(c.minutos_caixa_cheia, 3)) * 60000, gapMs: 300000, minOffMs: 300000,
     zero: num(c.corrente_zero, 0.3), manda: AGUA_ROD_POCOS.slice(),
     pedePct: Number.isFinite(c.duas_caixas_pct) && c.duas_caixas_pct > 0 ? c.duas_caixas_pct : 70,
     trocaLigada: c.cheia_troca_ativa === 1, trocaAte: Math.max(20, pct - 5), trocaGapMs: 600000, troca: false,
@@ -38331,7 +38340,7 @@ async function aguaCheiaPasso(podeMandar) {
         if (a.alarme) {
           const k = a.alarme, nm = nomeCx(k), min = Math.round(cfg.janMs / 60000);
           const quem = a.bombas.map((n) => nomes[n] || 'Bomba ' + n).join(' e ');
-          let det = 'A caixa ' + nm + ' está em ' + pc(a.nivel) + ' (cheia a partir de ' + pc(cfg.pct) + ') há mais de ' + min + ' min e ' + quem + (a.bombas.length > 1 ? ' continuam rodando' : ' continua rodando') + '. ';
+          let det = 'A caixa ' + nm + ' está em ' + pc(a.nivel) + ' (cheia a partir de ' + pc(cfg.pct) + ')' + (min > 0 ? ' há mais de ' + min + ' min' : '') + ' e ' + quem + (a.bombas.length > 1 ? ' continuam rodando' : ' continua rodando') + '. ';
           if (k === 'superior') det += 'O sistema não desliga a bomba 4 sozinho: desligue pelo botão Desligar da bomba 4, aqui na tela, ou no quadro, e confira a boia da caixa superior.';
           else {
             const v = k === 'terrea' ? 'V1' : 'V2';
@@ -39353,7 +39362,7 @@ h1{color:#0b4f63;letter-spacing:.2px}
     if(!ch.avaliou)return '<div class="peq" style="margin:4px 0">Agora: aguardando a primeira conferência.</div>';
     if(!ruim&&!duv)x.push('<b>Nenhuma caixa cheia está recebendo água.</b>');
     return '<div class="peq" style="margin:4px 0"><b>Agora:</b> '+x.join(' ')+'</div>'})();
-   h+='<div class="peq">Só avisa (em tela cheia) quando uma caixa em '+Math.round(ch.pct)+'% ou mais continua recebendo água por '+ch.min+' min. Bomba ligada enchendo outra caixa não é aviso. Térrea: poços com a V1 aberta. Intermediária: poços com a V2 aberta. Superior: bomba 4.</div>';
+   h+='<div class="peq">Só avisa (em tela cheia) quando uma caixa em '+Math.round(ch.pct)+'% ou mais continua recebendo água'+(ch.min>0?' por '+ch.min+' min':'')+'. Bomba ligada enchendo outra caixa não é aviso. Térrea: poços com a V1 aberta. Intermediária: poços com a V2 aberta. Superior: bomba 4.</div>';
    (ch.caixas||[]).forEach(function(q){var ax=q.valvula?(q.aberta===true?' · V'+q.valvula+' aberta':(q.aberta===false?' · V'+q.valvula+' fechada':' · V'+q.valvula+' sem leitura')):'';
     h+='<div class="peq" style="margin-top:4px"><b>'+esc(q.nome.charAt(0).toUpperCase()+q.nome.slice(1))+'</b>: '+(q.nivel==null?'<b class="critico">sem leitura do nível: não dá para avisar</b>':Math.round(q.nivel)+'%'+(q.nivel>=ch.pct?' (cheia)':''))+ax+(q.alarme?' · <b class="critico">CHEIA E RECEBENDO ÁGUA</b>':(q.cheia_desde?' · cheia e recebendo água desde '+hora(q.cheia_desde):''))+'</div>'});
    h+='<div class="peq" style="margin-top:4px">Bombas agora: '+(ch.bombas||[]).map(function(q){return (q.bomba===4?'bomba 4':'poço '+q.bomba)+' '+(q.roda===true?'rodando':(q.roda===false?'parada':'sem leitura'))}).join(' · ')+'</div>';
