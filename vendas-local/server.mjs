@@ -34591,6 +34591,14 @@ async function initAgua() {
     ('placa_sem_resposta_min', 5, 'Minutos sem resposta da placa dos filtros para avisar'),
     ('filtros_instalados', 0, 'Válvulas dos filtros instaladas no campo (1 libera a retrolavagem pelo sistema)')
     ON CONFLICT (chave) DO NOTHING`;
+  // bomba 4 pelo relé 4 quando a boia não liga (dono, 11 e 12/12/2026) — nasce LIGADA: foi pedida
+  await sql`INSERT INTO agua_config (chave, valor, descricao) VALUES
+    ('b4_socorro_ativa', 1, 'Ligar a bomba 4 pelo relé 4 quando a superior baixa e a boia não liga (1 liga)'),
+    ('b4_socorro_pct', 80, 'Nível (%) da superior abaixo do qual o sistema liga a bomba 4 pelo relé 4, se a boia não ligar'),
+    ('b4_socorro_desliga_pct', 90, 'Nível (%) da superior em que o sistema desliga o relé 4 (a sonda não passa de ~93%)'),
+    ('b4_socorro_min', 3, 'Minutos com a superior baixa e a bomba 4 parada até ligar pelo relé 4'),
+    ('b4_socorro_max_min', 60, 'Máximo de minutos com a bomba 4 ligada pelo relé 4')
+    ON CONFLICT (chave) DO NOTHING`;
   aguaPlaca.vistaEm = Number(await cfgGet('agua_placa_vista_em', '0')) || 0;
   try { await aguaMovIniciar(); } catch (e) { console.error('[agua] histórico das válvulas não iniciou:', e && e.message); }
   try { await aguaRegIniciar(); } catch (e) { console.error('[agua] registro para estudos não iniciou:', e && e.message); }
@@ -34729,6 +34737,7 @@ async function initAgua() {
 // ligados); o v3 respondia 'R5 - fecha A', sem a marca, e filtrava com tudo
 // desligado. Relé cujo nome traz 'normal: LIGADO' fica ligado na posição de
 // filtrar; os outros, desligados. Sem nomes, vale o do documento (5 e 6).
+// (12/12/2026: o relé 4 também é usado pela regra da bomba 4 — aguaB4Passo — quando a superior baixa e a boia não liga.)
 // O relé 4 põe a bomba 4 em MODO RETROLAVAGEM (pula as boias da superior e
 // corta a dosadora) — por isso a retrolavagem pelo sistema fica travada até
 // alguém marcar que as válvulas dos filtros estão instaladas.
@@ -35250,7 +35259,8 @@ async function aguaPlacaAvaliar() {
       'A placa de controle avisou que não consegue acionar os relés. As válvulas dos filtros e a bomba 4 em retrolavagem podem não obedecer. Chame a manutenção do quadro.');
   } else await aguaFechar('placa_chip');
   const posicao = aguaPosicaoFiltrar(e);
-  const normal = e.reles.every((v, i) => i === 5 || v === posicao[i]);
+  // relé 4 ligado pela regra da bomba 4 (superior baixa e a boia não ligou) não é filtro fora de posição
+  const normal = e.reles.every((v, i) => i === 5 || v === posicao[i] || (i === 3 && !!(AGUA_B4.st && AGUA_B4.st.on)));
   // Filtro 1 em 2 relés (dono, 11/12/2026): relé 5 = A1 e B1, relé 1 = C1 e D1.
   if (aguaF1Pode()) {
     // placa ligou ou a energia voltou: assume FILTRAR (relé 5 ligado) na hora
@@ -35296,7 +35306,7 @@ async function loopAguaPlaca() {
 // (saída pra térrea); relé 1 (fio 611) = C1 e D1 (entrada da lavagem e descarte); relé 6 (fio 615)
 // = LIVRE e nunca mais é acionado aqui. Antes a B1 ficava no relé 6. Relé ligado = válvula
 // aberta; o giro leva 15 s. FILTRAR = 5 ligado, 1 desligado. LAVAR = 1 ligado, 5 desligado.
-// O relé 4 é da bomba 4 (Finder KA1) e NUNCA é usado aqui; o 2 e o 3 estão reservados pro filtro 3
+// O relé 4 é da bomba 4 (Finder KA1) e NUNCA é usado aqui (só a regra da bomba 4, aguaB4Passo, mexe nele); o 2 e o 3 estão reservados pro filtro 3
 // e ficam desligados. A sequência é desta loja, relé a relé
 // (/api/rele da placa), sempre abrindo o caminho novo antes de fechar o antigo:
 //   1) liga o 1 e espera 20 s  2) desliga o 5  3) conta o tempo de lavagem
@@ -36233,6 +36243,7 @@ async function apiAguaEstado() {
     duas: aguaDuasRetrato(),
     seco: aguaSecoRetrato(),
     cheia: aguaCheiaRetrato(),
+    b4_socorro: aguaB4Retrato(),
     disjuntor: aguaManRetrato(),
     troca: aguaTroca ? { ativa: true, destino: aguaTroca.destino, fase: aguaTroca.fase, por: aguaTroca.por, erro: aguaTroca.erro || null,
       faltaSeg: aguaTroca.fase === 'girar' ? Math.max(0, Math.round((aguaTroca.giroAte - Date.now()) / 1000)) : null } : null,
@@ -38533,6 +38544,206 @@ async function aguaModoLer() {
   return AGUA_MODO.manual === true;
 }
 function aguaModoRetrato() { return { manual: AGUA_MODO.manual === true, por: AGUA_MODO.por || null, em: AGUA_MODO.em ? new Date(AGUA_MODO.em).toISOString() : null }; }
+// ── BOMBA 4 PELO RELÉ 4 QUANDO A BOIA NÃO LIGA — dono, 11/12/2026: "baixou de 80 % tem que ligar" /
+// "só se a boia nao deixar" / relé 4 só liga a bomba 4, água pelo caminho normal: "isso".
+// Quem liga a bomba 4 continua sendo a boia da superior, no quadro. Só se a superior estiver abaixo de
+// b4_socorro_pct (80%) e a bomba 4 seguir parada por b4_socorro_min (3 min), o sistema liga o relé 4 da placa.
+// O relé 4 PULA AS BOIAS (inclusive a de caixa cheia), então quem desliga é o sistema:
+//   · superior em b4_socorro_desliga_pct (90%) — a sonda da superior nunca passou de ~93%: é onde a boia de cheia corta;
+//   · b4_socorro_max_min (60 min) ligado; térrea abaixo de terrea_minimo; superior ou térrea sem leitura;
+//   · bomba sem corrente por 5 min; nível parado 15 min já acima de 80%; modo manual; disjuntor da bomba 4 desligado; regra desligada.
+// Se a placa não confirmar o desligar por 2 min, corta o disjuntor da bomba 4 pela rede da loja (só desliga) e avisa.
+// Relé 4 ligado que não foi esta regra: não mexe. Boia ligou sozinha: não mexe. Nada aqui toca nos relés dos filtros.
+const AGUA_B4 = { st: null, salvo: '', lei: null, cfg: null, erro: '', rodando: false };
+function aguaB4Novo() { return { on: false, em: 0, desde: 0, ns0: null, pico: null, picoEm: 0, semCorr: 0, pausaAte: 0, tb: false, preso: 0, corte: false, ult: null }; }
+function aguaB4Cfg(c) {
+  const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const lim = (v, a, b) => Math.min(b, Math.max(a, v));
+  const pct = lim(num(c.b4_socorro_pct, 80), 20, 90);
+  return { ativa: c.b4_socorro_ativa === 1, pct, desliga: lim(num(c.b4_socorro_desliga_pct, 90), pct + 3, 100),
+    esperaMs: lim(num(c.b4_socorro_min, 3), 1, 30) * 60000, maxMs: lim(num(c.b4_socorro_max_min, 60), 5, 180) * 60000,
+    terreaMin: Math.max(5, num(c.terrea_minimo, 15)), zero: num(c.corrente_zero, 0.3),
+    semCorrMs: 5 * 60000, semSubirMs: 15 * 60000, pausaMs: 10 * 60000, pausaFalhaMs: 60 * 60000, presoMs: 2 * 60000 };
+}
+// Função pura: olha o estado (st), a leitura (lei) e a configuração; mexe só nos relógios de st e devolve o que fazer.
+// lei: { ns, nt (null = sem leitura boa), roda (true/false/null), disj (true/false/null), manDesligou, manual,
+//        rele4 (1/0/null = placa sem leitura), chip (false = placa avisou falha), ciclo }
+function aguaB4Decidir(st, lei, cfg, agora) {
+  const r = { acao: null, motivo: '', pausaMs: 0, alarme: null, espera: '' };
+  const ns = lei.ns, nt = lei.nt;
+  if (nt != null && nt >= cfg.terreaMin + 10) st.tb = false;
+  if (st.on) {
+    if (lei.rele4 === 0) { r.acao = 'soltou'; r.motivo = 'o relé 4 apareceu desligado sem comando desta regra (placa reiniciou ou alguém mandou voltar a filtrar)'; return r; }
+    if (lei.ciclo) { r.acao = 'soltou'; r.motivo = 'a placa começou um ciclo próprio: a regra larga o relé 4'; return r; }
+    const sai = (motivo, pausaMs = 0, alarme = null) => { r.acao = 'desligar'; r.motivo = motivo; r.pausaMs = pausaMs; r.alarme = alarme; return r; };
+    if (lei.manual) return sai('modo manual ligado');
+    if (!cfg.ativa) return sai('regra desligada');
+    if (lei.manDesligou || lei.disj === false) return sai('disjuntor da bomba 4 desligado');
+    if (ns == null) return sai('caixa superior sem leitura do nível', cfg.pausaMs, 'sonda');
+    if (ns >= cfg.desliga) return sai('caixa superior em ' + Math.round(ns) + '%');
+    if (nt == null) return sai('caixa térrea sem leitura do nível', cfg.pausaMs, 'sonda');
+    if (nt < cfg.terreaMin) { st.tb = true; return sai('caixa térrea em ' + Math.round(nt) + '%, abaixo do mínimo de ' + Math.round(cfg.terreaMin) + '%'); }
+    if (agora - st.em >= cfg.maxMs) return sai(Math.round(cfg.maxMs / 60000) + ' min ligada pelo sistema', cfg.pausaMs);
+    if (lei.roda === false) { if (!st.semCorr) st.semCorr = agora; if (agora - st.semCorr >= cfg.semCorrMs) return sai('relé 4 ligado e a bomba 4 sem corrente', cfg.pausaFalhaMs, 'parada'); }
+    else st.semCorr = 0;
+    if (st.pico == null || ns > st.pico) { st.pico = ns; st.picoEm = agora; }
+    // parada no mesmo nível JÁ ACIMA do liga: pode ser a caixa cheia com a sonda marcando menos — desliga (não religa: está acima do liga).
+    // Abaixo do liga a bomba segue ajudando mesmo sem o nível subir (consumo alto), até o tempo máximo.
+    else if (ns >= cfg.pct && agora - st.picoEm >= cfg.semSubirMs) return sai('a superior parou em ' + Math.round(ns) + '% por ' + Math.round(cfg.semSubirMs / 60000) + ' min com a bomba 4 ligada', cfg.pausaMs);
+    return r;
+  }
+  const nada = (txt) => { st.desde = 0; st.ns0 = null; r.espera = txt; return r; };
+  if (!cfg.ativa) return nada('regra desligada');
+  if (ns == null) return nada('caixa superior sem leitura do nível: o sistema não liga');
+  if (ns >= cfg.pct) return nada('');
+  if (lei.roda === true) return nada('a boia já ligou a bomba 4');
+  if (lei.manual) return nada('modo manual: o sistema não liga');
+  if (lei.manDesligou || lei.disj === false) return nada('disjuntor da bomba 4 desligado: o sistema não liga');
+  if (nt == null) return nada('caixa térrea sem leitura do nível: o sistema não liga');
+  if (nt < cfg.terreaMin || (st.tb && nt < cfg.terreaMin + 10)) { st.tb = true; return nada('térrea baixa (' + Math.round(nt) + '%): espera passar de ' + Math.round(cfg.terreaMin + 10) + '%'); }
+  if (lei.rele4 == null) return nada('placa dos relés sem resposta: o sistema não consegue ligar');
+  if (lei.chip === false) return nada('a placa avisou falha nos relés: o sistema não liga');
+  if (lei.ciclo) return nada('a placa está em ciclo próprio: o sistema não liga');
+  if (lei.rele4 === 1) return nada('o relé 4 já está ligado sem comando desta regra: o sistema não mexe');
+  if (agora < st.pausaAte) { r.espera = 'em pausa até ' + new Date(st.pausaAte).toLocaleTimeString('pt-BR', { timeZone: 'America/Maceio', hour: '2-digit', minute: '2-digit' }); return r; }
+  if (!st.desde) { st.desde = agora; st.ns0 = ns; }
+  let falta = cfg.esperaMs - (agora - st.desde);
+  if (lei.roda == null) { // sem leitura da corrente: só liga se o nível não estiver subindo, e espera o dobro
+    if (st.ns0 != null && ns > st.ns0) { st.desde = agora; st.ns0 = ns; }
+    falta = cfg.esperaMs * 2 - (agora - st.desde);
+  }
+  if (falta > 0) { r.espera = 'superior em ' + Math.round(ns) + '% e bomba 4 ' + (lei.roda === false ? 'parada' : 'sem leitura de corrente') + ': liga em ' + Math.ceil(falta / 60000) + ' min se a boia não ligar'; return r; }
+  r.acao = 'ligar'; r.motivo = 'superior em ' + Math.round(ns) + '% (abaixo de ' + Math.round(cfg.pct) + '%) e a boia não ligou a bomba 4';
+  return r;
+}
+async function aguaB4Carregar() {
+  const S = AGUA_B4;
+  if (S.st) return;
+  let st = null;
+  try { st = JSON.parse((await cfgGet('agua_b4_socorro', '')) || 'null'); } catch { st = null; }
+  S.st = Object.assign(aguaB4Novo(), st && typeof st === 'object' && !Array.isArray(st) ? st : {});
+  S.salvo = JSON.stringify(S.st);
+}
+async function aguaB4Salvar() {
+  const S = AGUA_B4;
+  if (!S.st) return;
+  const t = JSON.stringify(S.st);
+  if (t !== S.salvo) { await cfgSet('agua_b4_socorro', t); S.salvo = t; }
+}
+// liga/desliga só o relé 4 e confere na resposta da placa
+async function aguaB4Rele(v) {
+  let r = null, erro = '';
+  try { r = await aguaPlacaLer('/api/rele?n=4&v=' + v); } catch (x) { erro = String((x && x.message) || x).slice(0, 120); }
+  if (r && r.reles[3] === v) return;
+  aguaMovGravar({ grupo: 'filtro', valvula: 4, nome: (r && r.nomes && r.nomes[3]) || 'Relé 4', tipo: 'comando', para: v === 1, ok: false, por: 'bomba 4 pelo sistema',
+    origem: 'sistema', detalhe: 'O Concilia mandou ' + (v === 1 ? 'ligar' : 'desligar') + ' o relé 4 e a placa não confirmou' + (erro ? ' (' + erro + ')' : '') + '.' });
+  throw new Error('a placa não confirmou o relé 4' + (erro ? ' (' + erro + ')' : ''));
+}
+async function aguaB4Registrar(txt, ok) {
+  await sql`INSERT INTO agua_comandos (tipo, bomba_id, solicitado_por, origem, executado_em, resultado, ok)
+    VALUES ('b4_rele4', 4, 'bomba 4 pelo sistema', 'loja', now(), ${String(txt).slice(0, 300)}, ${!!ok})`;
+}
+async function aguaB4Passo(podeDisj) {
+  if (!aguaPronta || !aguaF1Pode()) return;
+  const S = AGUA_B4;
+  if (S.rodando) return;
+  S.rodando = true;
+  try {
+    await aguaB4Carregar();
+    await aguaManCarregar();
+    const st = S.st;
+    const cfg = S.cfg = aguaB4Cfg(await aguaCfg());
+    const agora = Date.now();
+    const u = (await sql`SELECT nivel_terrea, nivel_superior, corrente_4, extract(epoch FROM now() - criado_em) / 60 AS idade_min
+      FROM agua_leituras ORDER BY id DESC LIMIT 1`)[0] || null;
+    // o relé 4 pula as boias: leitura de nível com mais de 4 min não serve para esta regra
+    const fresca = !!u && Number(u.idade_min) <= 4;
+    const nv = (v) => (fresca && v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+    const e = aguaPlaca.estado && Array.isArray(aguaPlaca.estado.reles) && agora - aguaPlaca.lidoEm < 60000 ? aguaPlaca.estado : null;
+    const lei = S.lei = { ns: nv(u && u.nivel_superior), nt: nv(u && u.nivel_terrea), roda: aguaCheiaRoda(4, fresca ? u : null, cfg.zero, agora, true),
+      disj: aguaManLido(4), manDesligou: aguaManDesligou(4), manual: await aguaModoLer(),
+      rele4: e ? (e.reles[3] === 1 ? 1 : 0) : null, chip: e ? e.chip !== false : null, ciclo: !!(e && e.ciclo && e.ciclo.ativo) };
+    // o corte de emergência do disjuntor sai da conta quando alguém religa
+    if (st.corte && lei.disj === true) { st.corte = false; await aguaFechar('b4_disj_cortado', 4); }
+    const d = aguaB4Decidir(st, lei, cfg, agora);
+    S.espera = d.espera || '';
+    const nota = (texto) => { st.ult = { em: agora, texto: String(texto).slice(0, 200) }; };
+    if (d.acao === 'soltou') {
+      st.on = false; st.preso = 0; st.semCorr = 0; st.desde = 0; st.pausaAte = agora + cfg.pausaMs;
+      nota('Largou o relé 4: ' + d.motivo);
+      await aguaB4Registrar('largou o relé 4 · ' + d.motivo, true);
+      aguaEvento({ tipo: 'b4_socorro_desligou', bomba: 4, valor: lei.ns, valor2: lei.nt, por: 'sistema', detalhe: d.motivo });
+      await aguaFechar('b4_rele_preso', 4);
+    } else if (d.acao === 'ligar') {
+      try {
+        await aguaB4Rele(1);
+        st.on = true; st.em = agora; st.pico = lei.ns; st.picoEm = agora; st.semCorr = 0; st.desde = 0; st.preso = 0;
+        nota('Ligou a bomba 4 pelo relé 4: ' + d.motivo);
+        await aguaB4Registrar('ligou o relé 4 · ' + d.motivo, true);
+        aguaEvento({ tipo: 'b4_socorro_ligou', bomba: 4, valor: lei.ns, valor2: lei.nt, por: 'sistema', detalhe: d.motivo });
+        await aguaFechar('b4_socorro_falha', 4);
+      } catch (x) {
+        st.desde = 0; st.pausaAte = agora + cfg.pausaMs;
+        const er = String((x && x.message) || x).slice(0, 160);
+        nota('Tentou ligar a bomba 4 pelo relé 4 e não conseguiu: ' + er);
+        await aguaB4Registrar('falhou ao ligar o relé 4: ' + er + ' · ' + d.motivo, false);
+        await aguaAbrir('b4_socorro_falha', 'critico', 'Caixa superior baixa e o sistema não conseguiu ligar a bomba 4',
+          'A superior está abaixo de ' + Math.round(cfg.pct) + '%, a boia não ligou a bomba 4 e o relé 4 não respondeu (' + er + '). O sistema tenta de novo em ' + Math.round(cfg.pausaMs / 60000) + ' min. Confira a placa dos relés e a bomba 4 no quadro.', 4);
+      }
+    } else if (d.acao === 'desligar') {
+      try {
+        await aguaB4Rele(0);
+        st.on = false; st.preso = 0; st.semCorr = 0; st.desde = 0; if (d.pausaMs) st.pausaAte = agora + d.pausaMs;
+        nota('Desligou o relé 4: ' + d.motivo);
+        await aguaB4Registrar('desligou o relé 4 · ' + d.motivo, true);
+        aguaEvento({ tipo: 'b4_socorro_desligou', bomba: 4, valor: lei.ns, valor2: lei.nt, por: 'sistema', detalhe: d.motivo, dados: { minutos: Math.round((agora - st.em) / 60000) } });
+        await aguaFechar('b4_rele_preso', 4);
+        if (d.alarme === 'parada') await aguaAbrir('b4_socorro_falha', 'critico', 'Bomba 4 não partiu nem pelo relé 4',
+          'A superior está baixa, a boia não ligou e, com o relé 4 ligado por ' + Math.round(cfg.semCorrMs / 60000) + ' min, a bomba 4 seguiu sem corrente. O sistema desligou o relé e só tenta de novo em ' + Math.round(cfg.pausaFalhaMs / 60000) + ' min. Confira a bomba 4 e o quadro.', 4);
+        else if (d.alarme === 'sonda') await aguaAbrir('b4_socorro_falha', 'aviso', 'Bomba 4 desligada pelo sistema: caixa sem leitura',
+          'O sistema tinha ligado a bomba 4 pelo relé 4 e desligou porque ficou sem leitura do nível (' + d.motivo + '). Sem leitura ele não liga de novo; a boia do quadro segue valendo.', 4);
+      } catch (x) {
+        const er = String((x && x.message) || x).slice(0, 160);
+        if (!st.preso) { st.preso = agora; await aguaB4Registrar('falhou ao desligar o relé 4: ' + er + ' · ' + d.motivo, false); }
+        nota('Tentando desligar o relé 4 (' + d.motivo + '): ' + er);
+        await aguaAbrir('b4_rele_preso', 'critico', 'Relé 4 da bomba 4 não desligou',
+          'O sistema ligou a bomba 4 pelo relé 4 e precisa desligar (' + d.motivo + '), mas a placa não confirma. Com o relé 4 ligado a bomba 4 não obedece às boias: desligue a bomba 4 no quadro e confira a placa dos relés.', 4);
+        // dois minutos sem conseguir: corta o disjuntor da bomba 4 pela rede da loja (só desliga; religar é de quem conferir)
+        if (agora - st.preso >= cfg.presoMs && podeDisj && !st.corte && lei.disj !== false && aguaTrocaPode()) {
+          try {
+            await aguaDisjMandar(4, false, 'relé 4 não desligou (' + d.motivo + ')', 'bomba 4 pelo sistema', true);
+            st.corte = true;
+            await aguaAbrir('b4_disj_cortado', 'critico', 'Disjuntor da bomba 4 desligado pelo sistema',
+              'O relé 4 não desligou e o sistema cortou o disjuntor da bomba 4 para ela parar. Antes de religar, confira no quadro que o relé 4 (KA1) está desligado. Enquanto o disjuntor estiver desligado a superior não enche.', 4);
+          } catch (y) { console.error('[agua] bomba 4: corte pelo disjuntor falhou:', y && y.message); }
+        }
+      }
+    }
+    // alarme de falha some quando a bomba 4 roda ou a superior volta a ficar acima do liga
+    if (!st.on && (lei.roda === true || (lei.ns != null && lei.ns >= cfg.pct))) await aguaFechar('b4_socorro_falha', 4);
+    S.erro = '';
+  } catch (x) { S.erro = String((x && x.message) || x).slice(0, 200); console.error('[agua] bomba 4 pelo relé 4:', S.erro); }
+  finally { try { await aguaB4Salvar(); } catch {} S.rodando = false; }
+}
+// relógio de 1 min; pega a vez dos disjuntores só para poder fazer o corte de emergência
+async function aguaB4Relogio() {
+  if (!aguaPronta) return;
+  const preso = !!(AGUA_B4.st && AGUA_B4.st.preso);
+  if (!preso) return aguaB4Passo(false);
+  for (let i = 0; i < 6 && AGUA_DISJ.rodando; i++) await aguaEspera(5000);
+  if (AGUA_DISJ.rodando) return aguaB4Passo(false);
+  AGUA_DISJ.rodando = true;
+  try { await aguaB4Passo(true); } finally { AGUA_DISJ.rodando = false; }
+}
+function aguaB4Retrato() {
+  const S = AGUA_B4; const st = S.st; const cfg = S.cfg; const lei = S.lei;
+  return { pode: aguaF1Pode(), ativa: !!(cfg && cfg.ativa), pct: cfg ? cfg.pct : 80, desliga: cfg ? cfg.desliga : 90,
+    min: cfg ? Math.round(cfg.esperaMs / 60000) : 3, maxMin: cfg ? Math.round(cfg.maxMs / 60000) : 60, terreaMin: cfg ? cfg.terreaMin : 15,
+    ligado: !!(st && st.on), ligado_em: st && st.on && st.em ? new Date(st.em).toISOString() : null,
+    rele4: lei ? lei.rele4 : null, roda: lei ? lei.roda : null, espera: S.espera || '', corte: !!(st && st.corte),
+    pausa_ate: st && !st.on && st.pausaAte > Date.now() ? new Date(st.pausaAte).toISOString() : null,
+    ultimo: st && st.ult ? { em: new Date(st.ult.em).toISOString(), texto: st.ult.texto } : null, erro: S.erro || null, avaliou: !!lei };
+}
 async function apiAguaModo(b, quem) {
   if (!aguaPronta) return { ok: false, erro: 'água ainda não iniciada' + (aguaErroInicio ? ' — ' + aguaErroInicio : '') };
   if (!aguaTrocaPode()) return { ok: false, erro: 'Esta loja não comanda os disjuntores.' };
@@ -39372,6 +39583,16 @@ h1{color:#0b4f63;letter-spacing:.2px}
    if(se.erro)h+='<div class="peq"><b class="critico">'+esc(se.erro)+'</b></div>';
    h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+(se.ativa?'<button type="button" class="btn2 sec" data-acao="seco-off"'+dq+'>Desligar proteção a seco</button>':'<button type="button" class="btn2" data-acao="seco-on"'+dq+'>Ligar proteção a seco</button>')+'</div>';
    h+='<div class="peq" style="margin-top:6px">Vale o que acontecer primeiro: corrente ou potência abaixo do limite. A potência separa melhor a bomba com água da bomba a seco. A bomba 4 não entra (não é poço).</div></div>'}
+  // bomba 4 pelo relé 4 quando a boia não liga (dono, 12/12/2026) — só mostra; quem decide é o servidor da loja
+  if(d.b4_socorro&&d.b4_socorro.pode){var b4s=d.b4_socorro;
+   h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Bomba 4: liga pelo sistema se a boia não ligar</b><span class="tag '+(b4s.ligado?'aviso':(b4s.ativa?'ok':'fraco'))+'">'+(b4s.ligado?'Ligada pelo sistema':(b4s.ativa?'Vigiando':'Desligado'))+'</span></div>';
+   h+='<div class="peq">Superior abaixo de '+Math.round(b4s.pct)+'% e bomba 4 parada por '+b4s.min+' min: o sistema liga pelo relé 4. Desliga em '+Math.round(b4s.desliga)+'%, com '+b4s.maxMin+' min ligada, com a térrea abaixo de '+Math.round(b4s.terreaMin)+'% ou sem leitura do nível. Se a boia ligar sozinha, o sistema não mexe.</div>';
+   if(b4s.ligado)h+='<div class="peq"><b>Agora: bomba 4 ligada pelo sistema desde '+esc(hora(b4s.ligado_em))+'.</b>'+(b4s.roda===false?' <b class="critico">Sem corrente na bomba.</b>':'')+'</div>';
+   else if(b4s.espera)h+='<div class="peq"><b>Agora:</b> '+esc(b4s.espera)+'.</div>';
+   if(b4s.corte)h+='<div class="peq"><b class="critico">O relé 4 não desligou e o sistema cortou o disjuntor da bomba 4. Confira o quadro antes de religar.</b></div>';
+   if(b4s.ultimo)h+='<div class="peq">Último: '+esc(hora(b4s.ultimo.em))+' — '+esc(b4s.ultimo.texto)+'</div>';
+   if(b4s.erro)h+='<div class="peq"><b class="critico">'+esc(b4s.erro)+'</b></div>';
+   h+='</div>'}
   // caixa cheia com bomba ainda ligada (dono, 06/12/2026) — aviso sempre; desligar pelo disjuntor nasce desligado
   if(d.cheia){var ch=d.cheia,dc=OCUPADO?' disabled':'';
    h+='<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e3e8ea"><div class="linha"><b>Vigia: caixa cheia recebendo água</b>'+(function(){var i,a=ch.caixas||[];for(i=0;i<a.length;i++)if(a[i].alarme)return '<span class="tag critico">Caixa cheia recebendo água</span>';return '<span class="tag ok">Vigiando</span>'})()+'</div>';
@@ -41702,6 +41923,7 @@ async function main() {
   setInterval(() => aguaAvaliarTerreaVazia().catch((e) => console.error('[agua] térrea vazia:', e && e.message)), 60 * 1000);
   setInterval(() => aguaPedePasso().catch((e) => console.error('[agua] pede água:', e && e.message)), 60 * 1000);
   setInterval(() => aguaCheiaRelogio().catch((e) => console.error('[agua] caixa cheia:', e && e.message)), 60 * 1000);
+  setInterval(() => aguaB4Relogio().catch((e) => console.error('[agua] bomba 4 pelo relé 4:', e && e.message)), 60 * 1000);
   setTimeout(() => loopAguaPlaca(), 20 * 1000);
   setTimeout(() => loopAguaNuvem().catch(() => {}), 55 * 1000);
   setInterval(() => loopAguaNuvem().catch(() => {}), 60 * 1000);
